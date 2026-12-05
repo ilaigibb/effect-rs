@@ -1,0 +1,17 @@
+{
+	"$schema": "https://t3.codes/schema/t3.json",
+	"scripts": [
+		{
+			"name": "Test",
+			"command": "cargo test --workspace",
+			"icon": "test",
+			"runOnWorktreeCreate": false
+		},
+		{
+			"name": "Check",
+			"command": "cargo clippy --workspace --all-targets -- -D warnings",
+			"icon": "lint",
+			"runOnWorktreeCreate": false
+		}
+	]
+}

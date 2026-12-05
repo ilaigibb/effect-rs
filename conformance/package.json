@@ -1,0 +1,11 @@
+{
+	"name": "rsfx-conformance",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "vp test run"
+	},
+	"devDependencies": {
+		"effect": "4.2.0"
+	}
+}
