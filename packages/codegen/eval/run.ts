@@ -294,7 +294,8 @@ function cargo(args: ReadonlyArray<string>, cwd: string): string {
   }
 }
 
-const SHARDS = Math.min(8, Math.max(1, cpus().length));
+// Small shards keep each compiler process small; CARGO_JOBS bounds how many run at once.
+const SHARDS = 16;
 
 /**
  * Writes the runner: shard libraries that cargo builds in parallel, each holding some units and a
@@ -425,7 +426,7 @@ function assignShards(crate: string, units: ReadonlyArray<Unit>, shardOf: Map<st
 }
 
 /** Cargo runs at most this many compiler processes, so the eval never starves the machine. */
-const CARGO_JOBS = "3";
+const CARGO_JOBS = "2";
 
 /**
  * Generates each unit. Roots that fail are recorded and left out; returns the units that still
