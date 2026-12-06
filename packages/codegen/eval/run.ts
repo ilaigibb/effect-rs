@@ -424,12 +424,20 @@ function assignShards(crate: string, units: ReadonlyArray<Unit>, shardOf: Map<st
   }
 }
 
-/** Generates each unit; returns the errors of the units that failed. */
+/** Cargo runs at most this many compiler processes, so the eval never starves the machine. */
+const CARGO_JOBS = "3";
+
+/**
+ * Generates each unit. Roots that fail are recorded and left out; returns the units that still
+ * have roots, with their exports trimmed to match.
+ */
 function generateUnits(
   work: string,
   crate: string,
   units: ReadonlyArray<Unit>,
-): Map<string, Array<string>> {
+  results: Map<number, SchemaResult>,
+): Array<Unit> {
+  if (units.length === 0) return [];
   const input = join(work, "generate.json");
   writeFileSync(
     input,
@@ -439,6 +447,8 @@ function generateUnits(
     [
       "run",
       "--quiet",
+      "-j",
+      CARGO_JOBS,
       "-p",
       "rsfx-cli",
       "--example",
@@ -449,30 +459,55 @@ function generateUnits(
     ],
     root,
   );
-  const failures = JSON.parse(output.trim() || "[]") as Array<{
+  const report = JSON.parse(output.trim() || "[]") as Array<{
     unit: string;
-    errors: Array<string>;
+    failed: Array<{ index: number; errors: Array<string> }>;
   }>;
-  return new Map(failures.map(({ unit, errors }) => [unit, errors]));
+  const failedRoots = new Map(report.map(({ unit, failed }) => [unit, failed]));
+  return units.flatMap((unit) => {
+    const failed = failedRoots.get(unit.name) ?? [];
+    for (const { index, errors } of failed) {
+      const result = results.get(unit.ids[index]!)!;
+      result.stage = "generate";
+      fail(result, `generate: ${bucket(errors[0]!.replace(/^[^:]*: /, ""))}`, errors[0]!);
+    }
+    const keep = unit.ids
+      .map((_, index) => index)
+      .filter((index) => !failed.some((root) => root.index === index));
+    return keep.length === 0 ? [] : [subUnit(unit, unit.name, keep)];
+  });
+}
+
+/** The unit with only the roots at `indexes`; the references stay shared. */
+function subUnit(unit: Unit, name: string, indexes: ReadonlyArray<number>): Unit {
+  return {
+    name,
+    ids: indexes.map((index) => unit.ids[index]!),
+    export: {
+      names: indexes.map((index) => unit.export.names[index]!),
+      representations: indexes.map((index) => unit.export.representations[index]!),
+      references: unit.export.references,
+    },
+  };
 }
 
 /**
- * Builds the crate. A module unit that fails to compile is split into one unit per schema; a
- * schema unit that fails is dropped. Returns the runner binary and the units it holds.
+ * Builds the runner. A unit that fails to compile is cut in half until the failing schema is
+ * alone, then dropped; halving keeps the generated code from multiplying. Returns the binary and
+ * the units it holds.
  */
 function compile(
   repo: string,
   work: string,
   crate: string,
   units: Array<Unit>,
-  split: (unit: Unit) => Array<Unit>,
   results: Map<number, SchemaResult>,
 ): { readonly binary: string; readonly units: ReadonlyArray<Unit> } | undefined {
   const shardOf = new Map<string, number>();
   assignShards(crate, units, shardOf);
-  for (let round = 0; round < 10 && units.length > 0; round++) {
+  for (let round = 0; round < 16 && units.length > 0; round++) {
     writeCrate(repo, crate, units, shardOf);
-    const output = cargo(["build", "--quiet", "--message-format=json"], crate);
+    const output = cargo(["build", "--quiet", "-j", CARGO_JOBS, "--message-format=json"], crate);
     const failing = new Map<string, string>();
     let otherError: string | undefined;
     for (const line of output.split("\n")) {
@@ -487,9 +522,11 @@ function compile(
       };
       if (message.reason !== "compiler-message" || message.message?.level !== "error") continue;
       const span = message.message.spans[0];
-      const file = span?.file_name.match(/\b([ms]\d+)\.rs$/);
-      const fromMain = span?.text.map((text) => text.text.match(/\b([ms]\d+)::/)).find(Boolean);
-      const unit = file?.[1] ?? fromMain?.[1];
+      const file = span?.file_name.match(/\b([ms]\d+(?:_\d+)*)\.rs$/);
+      const fromShard = span?.text
+        .map((text) => text.text.match(/\b([ms]\d+(?:_\d+)*)::/))
+        .find(Boolean);
+      const unit = file?.[1] ?? fromShard?.[1];
       if (unit === undefined) otherError ??= message.message.message;
       else if (!failing.has(unit)) failing.set(unit, message.message.message);
     }
@@ -505,47 +542,30 @@ function compile(
         units,
       };
     }
-    const replacements: Array<Unit> = [];
+    const halves: Array<Unit> = [];
     for (const [name, message] of failing) {
       const unit = units.find((candidate) => candidate.name === name)!;
-      if (unit.name.startsWith("m")) {
-        // The schemas stay in their module's shard, so the other shards stay built.
-        const parts = split(unit);
-        for (const part of parts) shardOf.set(part.name, shardOf.get(unit.name)!);
-        replacements.push(...parts);
-        continue;
-      }
-      for (const id of unit.ids) {
-        const result = results.get(id)!;
+      if (unit.ids.length === 1) {
+        const result = results.get(unit.ids[0]!)!;
         result.stage = "compile";
         fail(result, `compile: ${bucket(message)}`, message);
+        continue;
+      }
+      const middle = Math.ceil(unit.ids.length / 2);
+      const indexes = unit.ids.map((_, index) => index);
+      for (const [part, slice] of [indexes.slice(0, middle), indexes.slice(middle)].entries()) {
+        const half = subUnit(unit, `${unit.name}_${part}`, slice);
+        // A half stays in its unit's shard, so the other shards stay built.
+        shardOf.set(half.name, shardOf.get(unit.name)!);
+        halves.push(half);
       }
     }
-    const generateFailures = generateUnits(work, crate, replacements);
-    for (const [name, errors] of generateFailures)
-      failGenerate(
-        results,
-        replacements.find((unit) => unit.name === name)!,
-        errors,
-      );
     units = [
       ...units.filter((unit) => !failing.has(unit.name)),
-      ...replacements.filter((unit) => !generateFailures.has(unit.name)),
+      ...generateUnits(work, crate, halves, results),
     ];
   }
   return undefined;
-}
-
-function failGenerate(
-  results: Map<number, SchemaResult>,
-  unit: Unit,
-  errors: ReadonlyArray<string>,
-) {
-  for (const id of unit.ids) {
-    const result = results.get(id)!;
-    result.stage = "generate";
-    fail(result, `generate: ${bucket(errors[0]!.replace(/^[^:]*: /, ""))}`, errors[0]!);
-  }
 }
 
 function crateName(repo: string): string {
@@ -601,7 +621,7 @@ export async function evalRepo(target: string, options: { readonly reuse?: boole
   );
   const inspected = await pool(
     files,
-    Math.max(2, Math.floor(cpus().length / 2)),
+    Math.min(4, Math.max(2, Math.floor(cpus().length / 2))),
     async (file, index) => {
       const out = join(work, "inspect", `${index}.json`);
       if (reuse && existsSync(out)) return readJson<Inspected>(out)!;
@@ -649,45 +669,38 @@ export async function evalRepo(target: string, options: { readonly reuse?: boole
   const loaded = inspected.filter((module) => !module.loadError).length;
   console.log(`${repo}: ${loaded}/${files.length} modules loaded, ${results.size} schemas`);
 
-  // Generate Rust, one module per TS module so its schemas share their types. A module that fails
-  // is split into one module per schema, so a failure stays with its schema.
+  // Generate Rust, one module per TS module so its schemas share their types.
   const crate = join(work, "crate");
   mkdirSync(join(crate, "units"), { recursive: true });
   const done = (id: number) => results.get(id)!.stage === "done";
-  const schemaUnit = (id: number): Unit => {
-    const exported = schemaData.get(id)!.export!;
-    return { name: `s${id}`, ids: [id], export: { ...exported, names: [`R${id}`] } };
-  };
-  const split = (unit: Unit) => unit.ids.filter(done).map(schemaUnit);
   const moduleUnits = moduleExports.flatMap(({ name, ids, export: exported }): Array<Unit> => {
-    const unitIds = exported.names.map((schemaName) => ids.get(schemaName)!);
-    return unitIds.some(done)
-      ? [
-          {
-            name,
-            ids: unitIds.filter(done),
-            export: { ...exported, names: unitIds.map((id) => `R${id}`) },
-          },
-        ]
-      : [];
+    const unit: Unit = {
+      name,
+      ids: exported.names.map((schemaName) => ids.get(schemaName)!),
+      export: exported,
+    };
+    const keep = unit.ids.map((_, index) => index).filter((index) => done(unit.ids[index]!));
+    return keep.length === 0 ? [] : [subUnit(unit, name, keep)];
   });
   const covered = new Set(moduleUnits.flatMap((unit) => unit.ids));
-  const lone = [...schemaData.keys()].filter((id) => done(id) && !covered.has(id)).map(schemaUnit);
-  const moduleFailures = generateUnits(work, crate, [...moduleUnits, ...lone]);
-  const retried = moduleUnits.filter((unit) => moduleFailures.has(unit.name)).flatMap(split);
-  const retryFailures = generateUnits(work, crate, retried);
-  for (const unit of lone)
-    if (moduleFailures.has(unit.name)) failGenerate(results, unit, moduleFailures.get(unit.name)!);
-  for (const unit of retried)
-    if (retryFailures.has(unit.name)) failGenerate(results, unit, retryFailures.get(unit.name)!);
-  const units = [...moduleUnits, ...lone, ...retried].filter(
-    (unit) => !moduleFailures.has(unit.name) && !retryFailures.has(unit.name),
+  // Schemas whose module could not be documented as a whole stand alone.
+  const lone = [...schemaData.keys()]
+    .filter((id) => done(id) && !covered.has(id))
+    .map((id): Unit => ({ name: `s${id}`, ids: [id], export: schemaData.get(id)!.export! }));
+  const units = generateUnits(
+    work,
+    crate,
+    [...moduleUnits, ...lone].map((unit) => ({
+      ...unit,
+      export: { ...unit.export, names: unit.ids.map((id) => `R${id}`) },
+    })),
+    results,
   );
   const compiled = new Set(units.flatMap((unit) => unit.ids));
   if (!existsSync(join(crate, "Cargo.lock")))
     writeFileSync(join(crate, "Cargo.lock"), readFileSync(join(root, "Cargo.lock")));
   console.log(`${repo}: compiling ${compiled.size} generated schemas`);
-  const built = compiled.size > 0 ? compile(repo, work, crate, units, split, results) : undefined;
+  const built = compiled.size > 0 ? compile(repo, work, crate, units, results) : undefined;
   const binary = built?.binary;
   compiled.clear();
   for (const unit of built?.units ?? []) for (const id of unit.ids) compiled.add(id);
