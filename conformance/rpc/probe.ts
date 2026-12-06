@@ -369,9 +369,9 @@ const runHttp = async (
 };
 
 /**
- * An unframed HTTP response holds every reply in one array, in the order the requests finished,
- * which is not part of the contract. Splitting it keeps each element's exact text while letting
- * the comparison group replies per request.
+ * An unframed HTTP response or a JSON-RPC batch reply holds several replies in one array, in the
+ * order the requests finished, which is not part of the contract. Splitting it keeps each
+ * element's exact text while letting the comparison group replies per request.
  */
 const splitArray = (text: string): Array<string> => {
   if (!text.startsWith("[") || !text.endsWith("]") || text === "[]") return [text];
@@ -421,13 +421,23 @@ const decodeKey = (frame: string, serialization: SerializationName): string => {
   }
 };
 
+/** One websocket frame can carry a whole batch reply: lines when framed, else an array. */
+const splitFrame = (frame: string, serialization: SerializationName): Array<string> => {
+  if (frame.startsWith("<")) return [frame];
+  if (!serializations[serialization].includesFraming) return splitArray(frame);
+  const lines = frame.split("\n").filter((line) => line.length > 0);
+  return lines.length > 1 ? ["<lines>", ...lines] : [frame];
+};
+
 /** A window in comparable form: replies grouped per request, each request's replies in order. */
 export const canonicalWindow = (
   window: Window,
   serialization: SerializationName,
   sentText: string,
 ) => {
-  const received = window.received.map((frame) => normalize(frame, sentText));
+  const received = window.received
+    .flatMap((frame) => splitFrame(frame, serialization))
+    .map((frame) => normalize(frame, sentText));
   const keyed = received.map((frame, index) => ({
     key: decodeKey(frame, serialization),
     index,
