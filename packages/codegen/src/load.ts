@@ -14,6 +14,8 @@ const effectRoot = dirname(require.resolve("effect/package.json"));
 export interface LoadOptions {
   /** Packages that cannot be resolved are replaced by inert stubs instead of failing the load. */
   readonly stubUnresolved?: boolean;
+  /** Extra `node_modules` folders to resolve bare imports from, e.g. a repo's linked workspace packages. */
+  readonly nodePaths?: ReadonlyArray<string>;
 }
 
 /**
@@ -36,6 +38,7 @@ export async function loadModule(
     logLevel: "silent",
     conditions: ["source", "bun", "import", "module", "default"],
     alias: { effect: effectRoot },
+    nodePaths: [...(options.nodePaths ?? [])],
     plugins: [
       {
         name: "rsfx-resolve",
@@ -47,7 +50,11 @@ export async function loadModule(
           if (!options.stubUnresolved) return;
           builder.onResolve({ filter: /^[^./]/ }, async (args) => {
             if (args.path.startsWith("node:") || args.pluginData === "stub-probe") return undefined;
-            const resolved = await builder.resolve(args.path, { kind: args.kind, resolveDir: args.resolveDir, pluginData: "stub-probe" });
+            const resolved = await builder.resolve(args.path, {
+              kind: args.kind,
+              resolveDir: args.resolveDir,
+              pluginData: "stub-probe",
+            });
             if (resolved.errors.length === 0) return undefined;
             stubbed.add(args.path);
             return { path: args.path, namespace: "rsfx-stub" };
@@ -64,7 +71,8 @@ export async function loadModule(
   const out = join(directory, "module.mjs");
   try {
     const banner = `import { createRequire as __rsfxCreateRequire } from "node:module"; const require = __rsfxCreateRequire(${JSON.stringify(pathToFileURL(file).href)});\n`;
-    writeFileSync(out, banner + result.outputFiles[0]!.text);
+    // A shebang must be the first line, and nothing runs this file as a script.
+    writeFileSync(out, banner + result.outputFiles[0]!.text.replace(/^#!.*/, ""));
     const exports = (await import(pathToFileURL(out).href)) as Record<string, unknown>;
     return { exports, stubbed: [...stubbed] };
   } finally {
@@ -72,9 +80,13 @@ export async function loadModule(
   }
 }
 
-// Any property access, call or construction on the stub yields another stub.
+// Any property access, call or construction on the stub yields another stub. esbuild copies a CJS
+// module into a fresh object that inherits the module's prototype, so named imports find the stub
+// through `getPrototypeOf`.
 const STUB_MODULE = `
+const named = new Proxy({}, { get: (_, key) => (key === "then" ? undefined : stub) });
 const handler = {
+  getPrototypeOf() { return named; },
   get(target, key) {
     if (key === Symbol.toPrimitive) return () => "";
     if (key === "then") return undefined;

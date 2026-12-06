@@ -1,6 +1,12 @@
 // JSON helpers for the eval: deterministic mutations and structural equality.
 
-export type Json = null | boolean | number | string | ReadonlyArray<Json> | { readonly [key: string]: Json };
+export type Json =
+  | null
+  | boolean
+  | number
+  | string
+  | ReadonlyArray<Json>
+  | { readonly [key: string]: Json };
 
 /** A small deterministic PRNG (mulberry32), so every run mutates the same way. */
 export function random(seed: number): () => number {
@@ -19,7 +25,8 @@ type Path = ReadonlyArray<string | number>;
 function paths(value: Json, prefix: Path = [], out: Array<Path> = []): Array<Path> {
   out.push(prefix);
   if (Array.isArray(value)) value.forEach((item, index) => paths(item, [...prefix, index], out));
-  else if (value !== null && typeof value === "object") for (const [key, item] of Object.entries(value)) paths(item, [...prefix, key], out);
+  else if (value !== null && typeof value === "object")
+    for (const [key, item] of Object.entries(value)) paths(item, [...prefix, key], out);
   return out;
 }
 
@@ -29,18 +36,35 @@ function update(value: Json, path: Path, replace: (old: Json) => Json | undefine
   if (Array.isArray(value)) {
     const copy = [...value];
     const next = update(copy[head as number]!, rest, replace);
-    if (rest.length === 0 && replace(copy[head as number]!) === undefined) copy.splice(head as number, 1);
+    if (rest.length === 0 && replace(copy[head as number]!) === undefined)
+      copy.splice(head as number, 1);
     else copy[head as number] = next;
     return copy;
   }
   const record = { ...(value as Record<string, Json>) };
-  if (rest.length === 0 && replace(record[head as string]!) === undefined) delete record[head as string];
+  if (rest.length === 0 && replace(record[head as string]!) === undefined)
+    delete record[head as string];
   else record[head as string] = update(record[head as string]!, rest, replace);
   return record;
 }
 
 const REPLACEMENTS: ReadonlyArray<Json | undefined> = [
-  null, 0, -1, 1.5, 1e21, 9007199254740993, "", "x", "NaN", "2020-01-01", "AQ==", "-1", true, [], {}, undefined,
+  null,
+  0,
+  -1,
+  1.5,
+  1e21,
+  2 ** 53,
+  "",
+  "x",
+  "NaN",
+  "2020-01-01",
+  "AQ==",
+  "-1",
+  true,
+  [],
+  {},
+  undefined,
 ];
 
 /** Values near `value` that may or may not still be valid: each changes one place. */
@@ -53,20 +77,32 @@ export function mutations(value: Json, count: number, next: () => number): Array
     if (path.length === 0 && replacement === undefined) continue;
     out.push(update(value, path, () => replacement));
   }
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) out.push({ ...value, rsfxUnknownKey: 1 });
+  if (value !== null && typeof value === "object" && !Array.isArray(value))
+    out.push({ ...value, rsfxUnknownKey: 1 });
   return out;
 }
 
 export function deepEqual(left: unknown, right: unknown): boolean {
   if (left === right) return true;
   if (typeof left !== typeof right || left === null || right === null || typeof left !== "object") {
-    return typeof left === "number" && typeof right === "number" && Number.isNaN(left) && Number.isNaN(right);
+    return (
+      typeof left === "number" &&
+      typeof right === "number" &&
+      Number.isNaN(left) &&
+      Number.isNaN(right)
+    );
   }
   if (Array.isArray(left) !== Array.isArray(right)) return false;
   const leftKeys = Object.keys(left as object);
   const rightKeys = Object.keys(right as object);
-  return leftKeys.length === rightKeys.length &&
-    leftKeys.every((key) => Object.hasOwn(right as object, key) && deepEqual((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]));
+  return (
+    leftKeys.length === rightKeys.length &&
+    leftKeys.every(
+      (key) =>
+        Object.hasOwn(right as object, key) &&
+        deepEqual((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key]),
+    )
+  );
 }
 
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
@@ -75,13 +111,20 @@ const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[
 export function hasLoneSurrogate(value: unknown): boolean {
   if (typeof value === "string") return LONE_SURROGATE.test(value);
   if (Array.isArray(value)) return value.some(hasLoneSurrogate);
-  if (value !== null && typeof value === "object") return Object.entries(value).some(([key, item]) => LONE_SURROGATE.test(key) || hasLoneSurrogate(item));
+  if (value !== null && typeof value === "object")
+    return Object.entries(value).some(
+      ([key, item]) => LONE_SURROGATE.test(key) || hasLoneSurrogate(item),
+    );
   return false;
 }
 
 /** A document's root with references unfolded, annotations dropped and properties sorted: what
  *  two documents must agree on to describe the same JSON with the same rules. */
-export function canonical(node: unknown, references: Record<string, unknown>, path: ReadonlyArray<string> = []): unknown {
+export function canonical(
+  node: unknown,
+  references: Record<string, unknown>,
+  path: ReadonlyArray<string> = [],
+): unknown {
   if (Array.isArray(node)) return node.map((item) => canonical(item, references, path));
   if (node === null || typeof node !== "object") return node;
   const record = node as Record<string, unknown>;
@@ -98,23 +141,32 @@ export function canonical(node: unknown, references: Record<string, unknown>, pa
     out[key] = canonical(value, references, path);
   }
   if (Array.isArray(out.propertySignatures)) {
-    out.propertySignatures = [...(out.propertySignatures as Array<{ name: { value: string } }>)].sort((a, b) =>
-      String(a.name.value).localeCompare(String(b.name.value)),
-    );
+    out.propertySignatures = [
+      ...(out.propertySignatures as Array<{ name: { value: string } }>),
+    ].sort((a, b) => String(a.name.value).localeCompare(String(b.name.value)));
   }
   return out;
 }
 
 export function firstDifference(left: unknown, right: unknown, path = "$"): string | undefined {
   if (deepEqual(left, right)) return undefined;
-  if (left && right && typeof left === "object" && typeof right === "object" && Array.isArray(left) === Array.isArray(right)) {
+  if (
+    left &&
+    right &&
+    typeof left === "object" &&
+    typeof right === "object" &&
+    Array.isArray(left) === Array.isArray(right)
+  ) {
     const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
     for (const key of keys) {
-      const found = firstDifference((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key], `${path}.${key}`);
+      const found = firstDifference(
+        (left as Record<string, unknown>)[key],
+        (right as Record<string, unknown>)[key],
+        `${path}.${key}`,
+      );
       if (found) return found;
     }
   }
   const show = (value: unknown) => JSON.stringify(value)?.slice(0, 120);
   return `${path}: TypeScript ${show(left)} vs Rust ${show(right)}`;
 }
-

@@ -30,7 +30,12 @@ describe("TypeScript contracts in Rust", () => {
 
   it("every generated Rust type describes the original document", () => {
     const differences = report.results
-      .filter((result) => !result.document?.equivalent || !result.document.effectReads || !result.document.typescript)
+      .filter(
+        (result) =>
+          !result.document?.equivalent ||
+          !result.document.effectReads ||
+          !result.document.typescript,
+      )
       .map((result) => `${result.name}: ${result.document?.difference ?? "no document"}`);
     expect(differences).toEqual([]);
   });

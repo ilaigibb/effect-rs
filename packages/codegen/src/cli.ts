@@ -18,9 +18,12 @@ async function main(): Promise<void> {
       const [file, ...names] = args;
       if (!file) throw new Error("usage: rsfx-codegen dump <module.ts> [Name ...]");
       const { exports } = await loadModule(resolve(file));
-      const schemas = collectSchemas(exports).filter((entry) => names.length === 0 || names.includes(entry.name));
+      const schemas = collectSchemas(exports).filter(
+        (entry) => names.length === 0 || names.includes(entry.name),
+      );
       const missing = names.filter((name) => !schemas.some((entry) => entry.name === name));
-      if (missing.length > 0) throw new Error(`${file} exports no schema named ${missing.join(", ")}`);
+      if (missing.length > 0)
+        throw new Error(`${file} exports no schema named ${missing.join(", ")}`);
       process.stdout.write(JSON.stringify(toExport(schemas)));
       return;
     }

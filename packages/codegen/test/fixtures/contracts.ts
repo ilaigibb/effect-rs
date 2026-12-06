@@ -3,7 +3,9 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 
-export const UserId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand("UserId")).annotate({ identifier: "UserId" });
+export const UserId = Schema.String.check(Schema.isUUID())
+  .pipe(Schema.brand("UserId"))
+  .annotate({ identifier: "UserId" });
 
 export class User extends Schema.Class<User>("User")({
   id: UserId,
@@ -22,7 +24,9 @@ export class User extends Schema.Class<User>("User")({
   role: Schema.Literals(["admin", "member", "guest"]),
 }) {}
 
-export class UserNotFound extends Schema.TaggedError<UserNotFound>()("UserNotFound", { id: UserId }) {}
+export class UserNotFound extends Schema.TaggedError<UserNotFound>()("UserNotFound", {
+  id: UserId,
+}) {}
 
 export const Shape = Schema.Union([
   Schema.TaggedStruct("Circle", { radius: Schema.Number.check(Schema.isGreaterThan(0)) }),
@@ -32,19 +36,41 @@ export const Shape = Schema.Union([
 
 export const Event = Schema.Union([
   Schema.Struct({ type: Schema.Literal("created"), user: User }),
-  Schema.Struct({ type: Schema.Literal("deleted"), id: UserId, reason: Schema.optional(Schema.String) }),
+  Schema.Struct({
+    type: Schema.Literal("deleted"),
+    id: UserId,
+    reason: Schema.optional(Schema.String),
+  }),
 ]);
 
 export const Scalar = Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Null]);
-export const Scores = Schema.Record(Schema.String, Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)));
+export const Scores = Schema.Record(
+  Schema.String,
+  Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+);
 export const Point = Schema.Tuple([Schema.Number, Schema.Number]);
 export const Tags = Schema.NonEmptyArray(Schema.String);
-export const Blob = Schema.Struct({ data: Schema.Uint8Array, size: Schema.BigInt, checksum: Schema.optional(Schema.String.check(Schema.isBase64())) });
-export const Settings = Schema.Struct({ theme: Schema.Option(Schema.Literals(["dark", "light"])), token: Schema.Redacted(Schema.String), extra: Schema.Unknown, raw: Schema.Json });
+export const Blob = Schema.Struct({
+  data: Schema.Uint8Array,
+  size: Schema.BigInt,
+  checksum: Schema.optional(Schema.String.check(Schema.isBase64())),
+});
+export const Settings = Schema.Struct({
+  theme: Schema.Option(Schema.Literals(["dark", "light"])),
+  token: Schema.Redacted(Schema.String),
+  extra: Schema.Unknown,
+  raw: Schema.Json,
+});
 export const Port = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 }));
-export const Slug = Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), Schema.isMaxLength(40));
+export const Slug = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
+  Schema.isMaxLength(40),
+);
 
-interface Category { readonly name: string; readonly children: ReadonlyArray<Category> }
+interface Category {
+  readonly name: string;
+  readonly children: ReadonlyArray<Category>;
+}
 export const Category = Schema.Struct({
   name: Schema.String,
   children: Schema.Array(Schema.suspend((): Schema.Codec<Category> => Category)),
@@ -52,5 +78,10 @@ export const Category = Schema.Struct({
 
 export const Users = RpcGroup.make(
   Rpc.make("GetUser", { payload: { id: UserId }, success: User, error: UserNotFound }),
-  Rpc.make("ListUsers", { payload: { limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))) }, success: Schema.Array(User) }),
+  Rpc.make("ListUsers", {
+    payload: {
+      limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+    },
+    success: Schema.Array(User),
+  }),
 );

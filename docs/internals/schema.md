@@ -1,0 +1,20 @@
+# Schemas across the bridge
+
+## The document is the contract
+
+A type crosses as Effect's own `SchemaRepresentation` document (the persistent JSON of `toJsonMultiDocument`), never as a format of ours. TypeScript produces it with `SchemaRepresentation.toRepresentations`, Rust produces it from `#[derive(Schema)]`, and each side generates its code from the other's document: Rust through [`rsfx::codegen`](../../crates/rsfx/src/codegen.rs), TypeScript through Effect's own `Codegen`. A document describes the encoded side, which is exactly what crosses the wire, so a `Schema.Class` arrives in Rust as a plain struct of its JSON form.
+
+## Rust holds values to Effect's rules, not serde's
+
+serde alone cannot say what Effect says: excess keys are ignored and dropped, `null` is a valid value for an optional key, and checks (`isMinLength`, `isPattern`, ...) reject values that type fine. So [`schema::decode`](../../crates/rsfx/src/schema.rs) first runs the type's document over the JSON ([`parser.rs`](../../crates/rsfx/src/schema/parser.rs)), strips excess keys, then hands the result to serde. `schema::encode` runs the same check on what serde wrote, so Rust never sends a value Effect would reject. The derive reads serde's attributes so the document always describes what serde actually writes, and fails at compile time on attributes it cannot describe (`deny_unknown_fields`, `with` without `#[schema(as = ...)]`).
+
+JavaScript regexes in `isPattern` are translated to `regex-lite` ([`js_regex.rs`](../../crates/rsfx/src/schema/js_regex.rs)); what has no translation (lookaround, backreferences, `\p{...}`) fails when the parser is built, not when a value arrives.
+
+## Accepted gaps
+
+Each is a place where Rust cannot or should not match Effect. The eval counts them separately instead of as failures.
+
+- `Schema.Number` is `f64`, so Effect's `"NaN"` and `"Infinity"` encodings are rejected.
+- Rust `String` cannot hold a lone UTF-16 surrogate.
+- `Schema.optional(T)` becomes `Option<T>` with the key skipped, so `{ a: undefined }` comes back as `{}`. Effect calls these different values.
+- Dates are read as ISO 8601 only. Effect also accepts whatever `new Date(text)` guesses, in the sender's local time zone.

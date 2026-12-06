@@ -21,13 +21,23 @@ function streamParts(schema: Schema.Top): ReadonlyArray<readonly [string, Schema
   const stream = schema as unknown as Record<string, unknown>;
   const success = asSchema(stream.success);
   const error = asSchema(stream.error);
-  if (success === undefined || error === undefined || !Object.getOwnPropertySymbols(stream).some((symbol) => String(symbol).includes("Stream"))) {
+  if (
+    success === undefined ||
+    error === undefined ||
+    !Object.getOwnPropertySymbols(stream).some((symbol) => String(symbol).includes("Stream"))
+  ) {
     return undefined;
   }
-  return [["streamSuccess", success], ["streamError", error]];
+  return [
+    ["streamSuccess", success],
+    ["streamError", error],
+  ];
 }
 
-function rpcGroupSchemas(name: string, value: Record<string, unknown>): Array<NamedSchema> | undefined {
+function rpcGroupSchemas(
+  name: string,
+  value: Record<string, unknown>,
+): Array<NamedSchema> | undefined {
   const requests = value.requests;
   if (!(requests instanceof Map)) return undefined;
   const out: Array<NamedSchema> = [];
@@ -38,7 +48,8 @@ function rpcGroupSchemas(name: string, value: Record<string, unknown>): Array<Na
       if (schema === undefined) continue;
       const stream = part === "success" ? streamParts(schema) : undefined;
       if (stream) {
-        for (const [streamPart, streamSchema] of stream) out.push({ name: `${name}.${tag}.${streamPart}`, schema: streamSchema });
+        for (const [streamPart, streamSchema] of stream)
+          out.push({ name: `${name}.${tag}.${streamPart}`, schema: streamSchema });
       } else {
         out.push({ name: `${name}.${tag}.${part}`, schema });
       }
@@ -56,7 +67,7 @@ function endpointSchemas(name: string, endpoint: Record<string, unknown>): Array
   if (endpoint.payload instanceof Map) {
     let index = 0;
     for (const entry of endpoint.payload.values()) {
-      for (const schema of (isRecord(entry) && Array.isArray(entry.schemas) ? entry.schemas : [])) {
+      for (const schema of isRecord(entry) && Array.isArray(entry.schemas) ? entry.schemas : []) {
         if (Schema.isSchema(schema)) out.push({ name: `${name}.payload${index++}`, schema });
       }
     }
@@ -65,19 +76,26 @@ function endpointSchemas(name: string, endpoint: Record<string, unknown>): Array
     const set = endpoint[part];
     if (!(set instanceof Set)) continue;
     let index = 0;
-    for (const schema of set) if (Schema.isSchema(schema)) out.push({ name: `${name}.${part}${index++}`, schema });
+    for (const schema of set)
+      if (Schema.isSchema(schema)) out.push({ name: `${name}.${part}${index++}`, schema });
   }
   return out;
 }
 
-function httpGroupSchemas(name: string, value: Record<string, unknown>): Array<NamedSchema> | undefined {
+function httpGroupSchemas(
+  name: string,
+  value: Record<string, unknown>,
+): Array<NamedSchema> | undefined {
   if (!isRecord(value.endpoints) || Schema.isSchema(value)) return undefined;
   return Object.entries(value.endpoints).flatMap(([key, endpoint]) =>
     isRecord(endpoint) ? endpointSchemas(`${name}.${key}`, endpoint) : [],
   );
 }
 
-function httpApiSchemas(name: string, value: Record<string, unknown>): Array<NamedSchema> | undefined {
+function httpApiSchemas(
+  name: string,
+  value: Record<string, unknown>,
+): Array<NamedSchema> | undefined {
   if (!isRecord(value.groups) || Schema.isSchema(value)) return undefined;
   return Object.entries(value.groups).flatMap(([key, group]) =>
     isRecord(group) ? (httpGroupSchemas(`${name}.${key}`, group) ?? []) : [],
@@ -101,7 +119,10 @@ export function collectSchemas(exports: Record<string, unknown>): Array<NamedSch
     }
     if (!isRecord(value)) continue;
     const record = value;
-    for (const entry of rpcGroupSchemas(name, record) ?? httpApiSchemas(name, record) ?? httpGroupSchemas(name, record) ?? []) {
+    for (const entry of rpcGroupSchemas(name, record) ??
+      httpApiSchemas(name, record) ??
+      httpGroupSchemas(name, record) ??
+      []) {
       add(entry);
     }
   }

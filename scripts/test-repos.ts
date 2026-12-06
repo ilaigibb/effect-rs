@@ -26,12 +26,16 @@ const isRepoId = (id: string): id is RepoId => id in repos;
 const requested = process.argv.slice(2);
 const unknown = requested.filter((id) => !isRepoId(id));
 if (unknown.length > 0) {
-  console.error(`Unknown test repo: ${unknown.join(", ")}. Expected one of: ${Object.keys(repos).join(", ")}.`);
+  console.error(
+    `Unknown test repo: ${unknown.join(", ")}. Expected one of: ${Object.keys(repos).join(", ")}.`,
+  );
   process.exit(1);
 }
 
 mkdirSync(reposDir, { recursive: true });
-for (const id of requested.length > 0 ? requested.filter(isRepoId) : Object.keys(repos).filter(isRepoId)) {
+for (const id of requested.length > 0
+  ? requested.filter(isRepoId)
+  : Object.keys(repos).filter(isRepoId)) {
   const target = join(reposDir, id);
   if (existsSync(join(target, ".git", "HEAD")) && existsSync(join(target, "package.json"))) {
     console.log(`${id}: present`);

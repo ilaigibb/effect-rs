@@ -12,14 +12,17 @@ import { toExport } from "../src/document.ts";
 import { loadModule } from "../src/load.ts";
 import { mutations, random, type Json } from "./values.ts";
 
+// The repo's workspace packages, linked by the parent so they resolve without an install.
+const nodePaths = process.env.RSFX_NODE_PATH ? [process.env.RSFX_NODE_PATH] : [];
 const SAMPLES = 24;
 const MUTATED_SAMPLES = 8;
 const MUTATIONS_PER_SAMPLE = 6;
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error)).split("\n")[0]!.slice(0, 300);
+const message = (error: unknown) =>
+  (error instanceof Error ? error.message : String(error)).split("\n")[0]!.slice(0, 300);
 
 async function inspect(file: string): Promise<unknown> {
-  const { exports, stubbed } = await loadModule(file, { stubUnresolved: true });
+  const { exports, stubbed } = await loadModule(file, { stubUnresolved: true, nodePaths });
   const schemas = [];
   for (const { name, schema } of collectSchemas(exports)) {
     const entry: Record<string, unknown> = { name };
@@ -35,7 +38,9 @@ async function inspect(file: string): Promise<unknown> {
       const encode = Schema.encodeUnknownExit(codec);
       const decode = Schema.decodeUnknownExit(codec);
       const values = await Effect.runPromise(
-        Arbitrary.sampleEffect(Arbitrary.schema(schema), { count: SAMPLES, seed: 7 }).pipe(Effect.timeout("10 seconds")),
+        Arbitrary.sampleEffect(Arbitrary.schema(schema), { count: SAMPLES, seed: 7 }).pipe(
+          Effect.timeout("10 seconds"),
+        ),
       );
       const samples: Array<Json> = [];
       let encodeFailures = 0;
@@ -48,7 +53,10 @@ async function inspect(file: string): Promise<unknown> {
       entry.encodeFailures = encodeFailures;
       const next = random(11);
       entry.mutations = samples.slice(0, MUTATED_SAMPLES).flatMap((sample) =>
-        mutations(sample, MUTATIONS_PER_SAMPLE, next).map((json) => ({ json, effect: Exit.isSuccess(decode(json)) })),
+        mutations(sample, MUTATIONS_PER_SAMPLE, next).map((json) => ({
+          json,
+          effect: Exit.isSuccess(decode(json)),
+        })),
       );
     } catch (error) {
       entry.sampleError = message(error);
@@ -58,9 +66,13 @@ async function inspect(file: string): Promise<unknown> {
 }
 
 async function judge(file: string, input: string): Promise<unknown> {
-  const { exports } = await loadModule(file, { stubUnresolved: true });
+  const { exports } = await loadModule(file, { stubUnresolved: true, nodePaths });
   const byName = new Map(collectSchemas(exports).map((entry) => [entry.name, entry.schema]));
-  const cases = JSON.parse(readFileSync(input, "utf8")) as Array<{ name: string; original: Json; rust: Json }>;
+  const cases = JSON.parse(readFileSync(input, "utf8")) as Array<{
+    name: string;
+    original: Json;
+    rust: Json;
+  }>;
   return cases.map(({ name, original, rust }) => {
     const schema = byName.get(name);
     if (!schema) return { name, verdict: "schema-missing" };
@@ -69,7 +81,10 @@ async function judge(file: string, input: string): Promise<unknown> {
     if (Exit.isFailure(fromRust)) return { name, verdict: "effect-rejects-rust-output" };
     const fromOriginal = decode(original);
     if (Exit.isFailure(fromOriginal)) return { name, verdict: "effect-rejects-own-output" };
-    const equivalent = Schema.toEquivalence(schema as Schema.Codec<unknown>)(fromOriginal.value, fromRust.value);
+    const equivalent = Schema.toEquivalence(schema as Schema.Codec<unknown>)(
+      fromOriginal.value,
+      fromRust.value,
+    );
     return { name, verdict: equivalent ? "equivalent" : "different-value" };
   });
 }

@@ -1,12 +1,12 @@
 {
   "name": "@rsfx/codegen",
   "private": true,
+  "bin": {
+    "rsfx-codegen": "./src/cli.ts"
+  },
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
-  },
-  "bin": {
-    "rsfx-codegen": "./src/cli.ts"
   },
   "scripts": {
     "test": "vp test run"
