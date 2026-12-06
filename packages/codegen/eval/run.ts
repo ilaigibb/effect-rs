@@ -492,6 +492,52 @@ function subUnit(unit: Unit, name: string, indexes: ReadonlyArray<number>): Unit
   };
 }
 
+function halve(unit: Unit): [Unit, Unit] {
+  const indexes = unit.ids.map((_, index) => index);
+  const middle = Math.ceil(indexes.length / 2);
+  return [
+    subUnit(unit, `${unit.name}_0`, indexes.slice(0, middle)),
+    subUnit(unit, `${unit.name}_1`, indexes.slice(middle)),
+  ];
+}
+
+/** Generated Rust above this many bytes per unit takes rustc past ~1 GB. */
+const MAX_UNIT_BYTES = 600_000;
+
+/**
+ * Halves units whose generated Rust is too big to compile within the eval's memory budget. A
+ * single schema still too big is reported, not compiled.
+ */
+function shrink(
+  work: string,
+  crate: string,
+  units: ReadonlyArray<Unit>,
+  results: Map<number, SchemaResult>,
+): Array<Unit> {
+  const size = (unit: Unit) => statSync(join(crate, "units", `${unit.name}.rs`)).size;
+  const fit: Array<Unit> = [];
+  let pending = [...units];
+  while (pending.length > 0) {
+    const halves: Array<Unit> = [];
+    for (const unit of pending) {
+      const bytes = size(unit);
+      if (bytes <= MAX_UNIT_BYTES) fit.push(unit);
+      else if (unit.ids.length > 1) halves.push(...halve(unit));
+      else {
+        const result = results.get(unit.ids[0]!)!;
+        result.stage = "compile";
+        fail(
+          result,
+          "compile: generated Rust too large for the eval's memory budget",
+          `${bytes} bytes`,
+        );
+      }
+    }
+    pending = generateUnits(work, crate, halves, results);
+  }
+  return fit;
+}
+
 /**
  * Builds the runner. A unit that fails to compile is cut in half until the failing schema is
  * alone, then dropped; halving keeps the generated code from multiplying. Returns the binary and
@@ -504,6 +550,7 @@ function compile(
   units: Array<Unit>,
   results: Map<number, SchemaResult>,
 ): { readonly binary: string; readonly units: ReadonlyArray<Unit> } | undefined {
+  units = shrink(work, crate, units, results);
   const shardOf = new Map<string, number>();
   assignShards(crate, units, shardOf);
   for (let round = 0; round < 16 && units.length > 0; round++) {
@@ -552,10 +599,7 @@ function compile(
         fail(result, `compile: ${bucket(message)}`, message);
         continue;
       }
-      const middle = Math.ceil(unit.ids.length / 2);
-      const indexes = unit.ids.map((_, index) => index);
-      for (const [part, slice] of [indexes.slice(0, middle), indexes.slice(middle)].entries()) {
-        const half = subUnit(unit, `${unit.name}_${part}`, slice);
+      for (const half of halve(unit)) {
         // A half stays in its unit's shard, so the other shards stay built.
         shardOf.set(half.name, shardOf.get(unit.name)!);
         halves.push(half);
