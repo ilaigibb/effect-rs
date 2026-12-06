@@ -17,8 +17,11 @@ mod rpc_server;
 pub use rsfx::{Cause, Defect, Exit, Never, Reason, Redacted};
 pub use rsfx_macros::rpc;
 
+/// The `http` crate, for the request parts and status codes of [`Routes`] callbacks.
 #[cfg(feature = "http")]
-pub use protocol::router::{Routes, serve};
+pub use hyper::http;
+#[cfg(feature = "http")]
+pub use protocol::router::{Routes, serve, serve_connection};
 pub use rpc::{Member, Rpc, RpcGroup, RpcInfo, RpcKind, Streaming, Unary};
 pub use rpc_client::{CallOptions, RpcClient, RpcError, RpcStream};
 pub use rpc_client_error::RpcClientError;

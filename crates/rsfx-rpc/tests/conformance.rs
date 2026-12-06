@@ -84,6 +84,26 @@ fn http(server: &Server, serialization: Serialization) -> RpcClient<Conformance>
     .unwrap()
 }
 
+fn as_ann() -> rsfx_rpc::Headers {
+    let mut headers = rsfx_rpc::Headers::default();
+    headers.set("x-user", "ann");
+    headers
+}
+
+/// Headers sent with the upgrade or the POST reach every request, as Effect prepends them.
+async fn check_connection_headers(server: &Server, serialization: Serialization) {
+    let url = format!("ws://127.0.0.1:{}/rpc", server.port);
+    let client: RpcClient<Conformance> =
+        RpcClient::websocket_with_headers(&url, serialization, &as_ann())
+            .await
+            .unwrap();
+    assert_eq!(client.call(WhoAmI).await, Ok("ann".into()));
+    let url = format!("http://127.0.0.1:{}/http", server.port);
+    let client: RpcClient<Conformance> =
+        RpcClient::http_with_headers(&url, serialization, as_ann()).unwrap();
+    assert_eq!(client.call(WhoAmI).await, Ok("ann".into()));
+}
+
 static RUN: AtomicU64 = AtomicU64::new(0);
 
 /// Gate and log keys unique to this call, so runs never share server state.
@@ -207,6 +227,7 @@ async fn effect_server_over_http() {
         check_calls(&client).await;
         check_streams(&client).await;
         check_span(&client, false).await;
+        check_connection_headers(&server, serialization).await;
     }
 }
 
@@ -230,6 +251,7 @@ async fn rust_server_over_http() {
         check_calls(&client).await;
         check_streams(&client).await;
         check_span(&client, false).await;
+        check_connection_headers(&server, serialization).await;
     }
 }
 

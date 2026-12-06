@@ -73,3 +73,61 @@ async fn disable_tracing_leaves_requests_without_a_span() {
     let untraced = RpcClient::<Notes>::memory(&server(options));
     assert_eq!(untraced.call(Traced {}).await, Ok(false));
 }
+
+/// A server per websocket, built for the caller its `authorization` names, served over sockets
+/// a byte-copying proxy hands over.
+#[tokio::test]
+async fn per_client_servers_behind_a_proxy() {
+    use rsfx_rpc::http::StatusCode;
+    use rsfx_rpc::{Headers, Routes, Serialization};
+    use tokio::net::{TcpListener, TcpStream};
+
+    let routes = Routes::new().websocket_per_client("/rpc", Serialization::Json, |request| {
+        let user = request
+            .headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(str::to_owned);
+        async move {
+            let user = user.ok_or(StatusCode::UNAUTHORIZED)?;
+            Ok(RpcServer::builder::<Notes>()
+                .handle(move |GetNote { id }, _| {
+                    let user = user.clone();
+                    async move { Ok(format!("{user}'s note {id}")) }
+                })
+                .handle(|Traced {}, _| async { Ok(false) })
+                .build()
+                .unwrap())
+        }
+    });
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_address = server.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = server.accept().await.unwrap();
+            tokio::spawn(rsfx_rpc::serve_connection(stream, routes.clone()));
+        }
+    });
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/rpc", proxy.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut inbound, _) = proxy.accept().await.unwrap();
+            let mut outbound = TcpStream::connect(server_address).await.unwrap();
+            tokio::spawn(async move {
+                let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+            });
+        }
+    });
+
+    let refused = RpcClient::<Notes>::websocket(&url, Serialization::Json).await;
+    assert!(refused.is_err());
+    let mut headers = Headers::default();
+    headers.set("authorization", "Bearer ann");
+    let client = RpcClient::<Notes>::websocket_with_headers(&url, Serialization::Json, &headers)
+        .await
+        .unwrap();
+    let note = client.call(GetNote { id: "a".into() }).await;
+    assert_eq!(note, Ok("ann's note a".to_owned()));
+}

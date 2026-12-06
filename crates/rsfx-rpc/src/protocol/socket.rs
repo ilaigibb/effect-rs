@@ -10,6 +10,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_util::sync::CancellationToken;
@@ -17,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::rpc_client::{Dispatcher, Transport};
 use crate::rpc_middleware::BoxFuture;
 use crate::rpc_server::{ConnectionOptions, Outgoing};
-use crate::{RpcClient, RpcClientError, RpcGroup, RpcServer, Serialization};
+use crate::{Headers, RpcClient, RpcClientError, RpcGroup, RpcServer, Serialization};
 
 fn frame_text(message: Message) -> Option<String> {
     match message {
@@ -125,11 +127,28 @@ impl<G: RpcGroup> RpcClient<G> {
         url: &str,
         serialization: Serialization,
     ) -> Result<Self, RpcClientError> {
-        let (socket, _) = tokio_tungstenite::connect_async(url)
+        Self::websocket_with_headers(url, serialization, &Headers::default()).await
+    }
+
+    /// [`websocket`](Self::websocket), sending `headers` with the upgrade request, such as the
+    /// `authorization` a server checks before it accepts the socket.
+    pub async fn websocket_with_headers(
+        url: &str,
+        serialization: Serialization,
+        headers: &Headers,
+    ) -> Result<Self, RpcClientError> {
+        let connect = |error: &dyn std::fmt::Display| RpcClientError::Connect {
+            message: error.to_string(),
+        };
+        let mut request = url.into_client_request().map_err(|e| connect(&e))?;
+        for (name, value) in headers.iter() {
+            let name = HeaderName::from_bytes(name.as_bytes()).map_err(|e| connect(&e))?;
+            let value = HeaderValue::from_str(value).map_err(|e| connect(&e))?;
+            request.headers_mut().append(name, value);
+        }
+        let (socket, _) = tokio_tungstenite::connect_async(request)
             .await
-            .map_err(|error| RpcClientError::Connect {
-                message: error.to_string(),
-            })?;
+            .map_err(|e| connect(&e))?;
         let (mut sink, mut source) = socket.split();
         let (frames, mut outgoing) = mpsc::unbounded_channel::<String>();
         tokio::spawn(async move {

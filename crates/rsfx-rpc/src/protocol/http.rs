@@ -21,7 +21,7 @@ use crate::rpc_client::{Dispatcher, Transport};
 use crate::rpc_message::RequestId;
 use crate::rpc_middleware::BoxFuture;
 use crate::rpc_server::{ConnectionOptions, Outgoing};
-use crate::{RpcClient, RpcClientError, RpcGroup, RpcServer, Serialization};
+use crate::{Headers, RpcClient, RpcClientError, RpcGroup, RpcServer, Serialization};
 
 pub(crate) type Body = BoxBody<Bytes, Infallible>;
 
@@ -95,6 +95,7 @@ pub(crate) async fn serve_post(
 struct HttpTransport {
     uri: Uri,
     serialization: Serialization,
+    headers: Headers,
     dispatcher: Dispatcher,
 }
 
@@ -106,10 +107,11 @@ impl Transport for HttpTransport {
         }
         let uri = self.uri.clone();
         let serialization = self.serialization;
+        let headers = self.headers.clone();
         let dispatcher = self.dispatcher.clone();
         Box::pin(async move {
             let request_id = message.get("id").and_then(RequestId::from_value);
-            match exchange(&uri, serialization, &dispatcher, &message).await? {
+            match exchange(&uri, serialization, &headers, &dispatcher, &message).await? {
                 Exchange::Empty => protocol_error("Received empty HTTP response from RPC server"),
                 Exchange::Finished(pending)
                     if request_id.as_ref().is_some_and(|id| pending.contains(id)) =>
@@ -141,6 +143,7 @@ enum Exchange {
 async fn exchange(
     uri: &Uri,
     serialization: Serialization,
+    headers: &Headers,
     dispatcher: &Dispatcher,
     request: &Value,
 ) -> Result<Exchange, RpcClientError> {
@@ -159,11 +162,13 @@ async fn exchange(
 
     let mut parser = serialization.parser();
     let body = parser.encode(request).unwrap_or_default();
-    let http_request = Request::post(uri.path_and_query().map_or("/", |p| p.as_str()))
+    let mut http_request = Request::post(uri.path_and_query().map_or("/", |p| p.as_str()))
         .header("host", uri.authority().map_or(host, |a| a.as_str()))
-        .header("content-type", serialization.content_type())
-        .body(full(body))
-        .expect("valid request");
+        .header("content-type", serialization.content_type());
+    for (name, value) in headers.iter() {
+        http_request = http_request.header(name, value);
+    }
+    let http_request = http_request.body(full(body)).map_err(|e| connect(&e))?;
     let response = sender
         .send_request(http_request)
         .await
@@ -224,6 +229,16 @@ async fn exchange(
 impl<G: RpcGroup> RpcClient<G> {
     /// A client that POSTs each request to `url`, as Effect's `RpcClient.layerProtocolHttp`.
     pub fn http(url: &str, serialization: Serialization) -> Result<Self, RpcClientError> {
+        Self::http_with_headers(url, serialization, Headers::default())
+    }
+
+    /// [`http`](Self::http), sending `headers` with every POST, such as an `authorization`
+    /// the server's HTTP layer checks.
+    pub fn http_with_headers(
+        url: &str,
+        serialization: Serialization,
+        headers: Headers,
+    ) -> Result<Self, RpcClientError> {
         let uri: Uri =
             url.parse().map_err(
                 |error: hyper::http::uri::InvalidUri| RpcClientError::Connect {
@@ -234,6 +249,7 @@ impl<G: RpcGroup> RpcClient<G> {
         let transport = HttpTransport {
             uri,
             serialization,
+            headers,
             dispatcher: dispatcher.clone(),
         };
         Ok(Self::from_transport(Arc::new(transport), dispatcher))
