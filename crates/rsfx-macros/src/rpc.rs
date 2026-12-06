@@ -81,18 +81,18 @@ fn try_expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream, Error
 fn item_name(item: &TokenStream) -> Result<Ident, Error> {
     let mut tokens = item.clone().into_iter();
     while let Some(token) = tokens.next() {
-        if let TokenTree::Ident(keyword) = &token {
-            if matches!(keyword.to_string().as_str(), "struct" | "enum") {
-                let Some(TokenTree::Ident(name)) = tokens.next() else {
-                    break;
-                };
-                if let Some(TokenTree::Punct(punct)) = tokens.next() {
-                    if punct.as_char() == '<' {
-                        return Err(("`rpc` payload types cannot be generic".into(), name.span()));
-                    }
-                }
-                return Ok(name);
+        if let TokenTree::Ident(keyword) = &token
+            && matches!(keyword.to_string().as_str(), "struct" | "enum")
+        {
+            let Some(TokenTree::Ident(name)) = tokens.next() else {
+                break;
+            };
+            if let Some(TokenTree::Punct(punct)) = tokens.next()
+                && punct.as_char() == '<'
+            {
+                return Err(("`rpc` payload types cannot be generic".into(), name.span()));
             }
+            return Ok(name);
         }
     }
     Err((

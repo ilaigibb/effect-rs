@@ -307,17 +307,17 @@ impl<F: Future> Future for Uninterruptible<F> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let this = self.project();
-        if this.control.is_none() {
-            if let Some(control) = current() {
-                control.uninterruptible.fetch_add(1, Ordering::AcqRel);
-                *this.control = Some(control);
-            }
+        if this.control.is_none()
+            && let Some(control) = current()
+        {
+            control.uninterruptible.fetch_add(1, Ordering::AcqRel);
+            *this.control = Some(control);
         }
         let output = this.future.poll(cx);
-        if output.is_ready() {
-            if let Some(control) = this.control.take() {
-                control.uninterruptible.fetch_sub(1, Ordering::AcqRel);
-            }
+        if output.is_ready()
+            && let Some(control) = this.control.take()
+        {
+            control.uninterruptible.fetch_sub(1, Ordering::AcqRel);
         }
         output
     }
@@ -384,16 +384,16 @@ impl<F: Future> Future for Ensuring<F> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let this = self.project();
         if this.output.is_none() {
-            if let Finalizer::Pending(_) = this.finalizer {
-                if let Some(control) = current() {
-                    let Finalizer::Pending(finalizer) =
-                        std::mem::replace(this.finalizer, Finalizer::Done)
-                    else {
-                        unreachable!()
-                    };
-                    let slot = control.push_finalizer(finalizer);
-                    *this.finalizer = Finalizer::Registered(control, slot);
-                }
+            if let Finalizer::Pending(_) = this.finalizer
+                && let Some(control) = current()
+            {
+                let Finalizer::Pending(finalizer) =
+                    std::mem::replace(this.finalizer, Finalizer::Done)
+                else {
+                    unreachable!()
+                };
+                let slot = control.push_finalizer(finalizer);
+                *this.finalizer = Finalizer::Registered(control, slot);
             }
             let Poll::Ready(output) = this.future.poll(cx) else {
                 return Poll::Pending;

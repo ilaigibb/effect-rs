@@ -28,6 +28,7 @@ impl Defect {
 
     /// The defect for a panic payload. A panic is Rust's thrown exception, so it crosses the wire
     /// the way Effect sends a crashing handler: `{"name":"Error","message":<panic message>}`.
+    /// Only with `panic = "unwind"`: under `panic = "abort"` the process exits instead.
     pub fn from_panic(payload: Box<dyn Any + Send>) -> Self {
         let payload = match payload.downcast::<Die>() {
             Ok(die) => return die.0,
@@ -82,6 +83,7 @@ struct Die(Defect);
 
 /// Fails the current fiber with a defect, like `Effect.die`. Use it for broken invariants a
 /// caller cannot handle. A plain `panic!` is a crash and crosses as an `Error` defect instead.
+/// It unwinds, so under `panic = "abort"` it ends the process like any panic.
 pub fn die(defect: impl Into<Defect>) -> ! {
     std::panic::panic_any(Die(defect.into()))
 }
