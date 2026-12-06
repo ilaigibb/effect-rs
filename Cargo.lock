@@ -441,10 +441,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsfx-build"
+version = "0.1.0"
+dependencies = [
+ "rsfx",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rsfx-cli"
 version = "0.1.0"
 dependencies = [
  "rsfx",
+ "rsfx-build",
  "serde_json",
 ]
 
@@ -520,6 +530,15 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+]
+
+[[package]]
+name = "rsfx-ts"
+version = "0.1.0"
+dependencies = [
+ "rsfx",
+ "rsfx-build",
+ "serde",
 ]
 
 [[package]]

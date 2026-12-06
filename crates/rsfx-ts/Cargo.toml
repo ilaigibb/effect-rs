@@ -1,0 +1,15 @@
+[package]
+name = "rsfx-ts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The Rust copy of the TypeScript contracts a workspace imports with `rsfx::import!`."
+
+[dependencies]
+rsfx.workspace = true
+serde.workspace = true
+
+[build-dependencies]
+rsfx-build.workspace = true

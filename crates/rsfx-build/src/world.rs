@@ -1,0 +1,84 @@
+//! What `@rsfx/codegen import` reports about the configured packages: every TypeScript file their
+//! exports reach, what each file exports, and one schema document for all of it. Mirrors
+//! `packages/codegen/src/import.ts`.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct World {
+    pub packages: Vec<Package>,
+    pub files: Vec<File>,
+    pub items: Vec<Item>,
+    pub representations: Vec<Value>,
+    pub references: serde_json::Map<String, Value>,
+    /// Every file the load read. The cache is stale when one of them changes.
+    pub inputs: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Package {
+    pub name: String,
+    pub dir: PathBuf,
+    /// Export subpath (`.`, `./todos`) to the file it resolves to, relative to `dir`.
+    pub exports: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct File {
+    pub package: usize,
+    /// Relative to the package directory, with `/` separators.
+    pub file: String,
+    pub exports: Vec<Export>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Export {
+    Item {
+        name: String,
+        item: usize,
+    },
+    Unsupported {
+        name: String,
+        unsupported: Unsupported,
+        detail: String,
+    },
+}
+
+impl Export {
+    pub fn name(&self) -> &str {
+        match self {
+            Export::Item { name, .. } | Export::Unsupported { name, .. } => name,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unsupported {
+    Schema,
+    Function,
+    RpcGroup,
+    HttpApi,
+    Value,
+}
+
+/// A schema or constant, defined once in its home file and re-exported by the others.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Item {
+    pub name: String,
+    pub home: usize,
+    #[serde(flatten)]
+    pub kind: ItemKind,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ItemKind {
+    Schema { representation: usize },
+    Constant { value: Value },
+}
