@@ -134,11 +134,25 @@ fn number_and_boolean_literals_pick_union_members() {
     assert!(schema::decode::<Versioned>(json!({ "version": 3 })).is_err());
 }
 
+#[derive(Schema, Serialize, Deserialize, Debug)]
+struct Reading {
+    #[serde(with = "rsfx::schema::number")]
+    value: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "rsfx::schema::number")]
+    previous: Option<f64>,
+    #[serde(with = "rsfx::schema::number")]
+    history: Vec<f64>,
+}
+
 #[test]
-fn numbers_accept_effect_non_finite_strings_but_serde_cannot_hold_them() {
-    let parser = schema::parser::<f64>().unwrap();
-    assert!(parser.validate(&json!("NaN")).is_ok());
-    assert!(schema::decode::<f64>(json!("NaN")).is_err());
+fn non_finite_numbers_cross_as_effect_strings() {
+    let wire = json!({ "value": "NaN", "previous": "-Infinity", "history": [1.5, "Infinity"] });
+    let reading: Reading = schema::decode(wire.clone()).unwrap();
+    assert!(reading.value.is_nan());
+    assert_eq!(reading.previous, Some(f64::NEG_INFINITY));
+    assert_eq!(schema::encode(&reading).unwrap(), wire);
+    // Without the module serde writes `null`, which Effect would reject.
+    assert!(schema::encode(&f64::NAN).is_err());
 }
 
 #[test]

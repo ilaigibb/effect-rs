@@ -164,7 +164,7 @@ impl<'a> Generator<'a> {
                     }
                     let map = self.record(name, index, path)?;
                     let rest = fields.allocate("rest");
-                    body.push_str(&format!("    #[serde(flatten)]\n{}    pub {rest}: {},\n", safe_int_attr(map.wide), map.ty));
+                    body.push_str(&format!("    #[serde(flatten)]\n{}    pub {rest}: {},\n", value_attrs(map.wide, &map.ty), map.ty));
                 }
                 let (serde_attr, serde_name) = match &tag {
                     Some((key, value)) => (format!("#[serde(tag = {key:?}, rename = {value:?})]\n"), value.clone()),
@@ -202,7 +202,7 @@ impl<'a> Generator<'a> {
                     for (index, member) in types.iter().enumerate() {
                         let mapped = self.nested(member, &format!("{name}Member{index}"), false, &format!("{path}.{index}"))?;
                         let variant = variant_names.allocate_variant(&variant_label(member, &mapped.ty, self.references));
-                        variants.push_str(&format!("    {}{variant}({}),\n", safe_int_attr(mapped.wide), mapped.ty));
+                        variants.push_str(&format!("    {}{variant}({}),\n", value_attrs(mapped.wide, &mapped.ty), mapped.ty));
                     }
                     self.items.push(format!(
                         "{DERIVES}\n#[serde(untagged)]\n{}{container_checks}pub enum {name} {{\n{variants}}}\n",
@@ -221,7 +221,7 @@ impl<'a> Generator<'a> {
                 self.items.push(format!(
                     "{DERIVES}\n#[serde(transparent)]\n{}{checks}pub struct {name}({}pub {});\n",
                     identifier_attr(name),
-                    match mapped.wide { true => "#[schema(safe_int)] ", false => "" },
+                    value_attrs(mapped.wide, &mapped.ty),
                     mapped.ty
                 ));
             }
@@ -343,6 +343,10 @@ impl<'a> Generator<'a> {
         if wide {
             attrs.push("#[schema(safe_int)]".into());
         }
+        // `double_option` already owns this field's serde; `Option<Option<f64>>` keeps serde's numbers.
+        if holds_numbers(&ty) && !attrs.iter().any(|attr| attr.contains("double_option")) {
+            attrs.push(NUMBER_ATTR.into());
+        }
         if !checks.is_empty() {
             attrs.push(format!("#[schema(check({}))]", checks.join(", ")));
         }
@@ -374,7 +378,7 @@ impl<'a> Generator<'a> {
         self.items.push(format!(
             "{DERIVES}\n#[serde(transparent)]\n#[schema(check({}))]\npub struct {name}({}pub {});\n",
             mapped.checks.join(", "),
-            match mapped.wide { true => "#[schema(safe_int)] ", false => "" },
+            value_attrs(mapped.wide, &mapped.ty),
             mapped.ty
         ));
         Ok(Mapped::plain(name))
@@ -567,8 +571,37 @@ fn bigint_type(checks: &[Check], path: &str) -> Result<Mapped> {
     Ok(Mapped { ty: "::rsfx::schema::BigInt".into(), checks: check_exprs(checks, path)?, wide: false })
 }
 
-fn safe_int_attr(wide: bool) -> &'static str {
-    if wide { "#[schema(safe_int)] " } else { "" }
+/// Attributes a field or newtype of type `ty` needs: `safe_int` for 64-bit integers, and the
+/// `number` codec so `NaN` and infinities cross as Effect's strings.
+fn value_attrs(wide: bool, ty: &str) -> String {
+    let mut attrs = String::new();
+    if wide {
+        attrs.push_str("#[schema(safe_int)] ");
+    }
+    if holds_numbers(ty) {
+        attrs.push_str(NUMBER_ATTR);
+        attrs.push(' ');
+    }
+    attrs
+}
+
+const NUMBER_ATTR: &str = "#[serde(with = \"::rsfx::schema::number\")]";
+
+/// `f64`, alone or in the containers `rsfx::schema::number` reads.
+fn holds_numbers(ty: &str) -> bool {
+    if ty == "f64" {
+        return true;
+    }
+    if let Some(items) = ty.strip_prefix('(').and_then(|rest| rest.strip_suffix(')')) {
+        // Tuples of up to 4 numbers. Splitting at a nested ", " leaves a malformed piece, never numbers.
+        let items: Vec<&str> = items.split(", ").map(|item| item.trim_end_matches(',')).collect();
+        return items.len() <= 4 && items.iter().all(|item| holds_numbers(item));
+    }
+    let inner = |prefix: &str| ty.strip_prefix(prefix).and_then(|rest| rest.strip_suffix('>'));
+    if let Some(inner) = inner("Option<").or_else(|| inner("Box<")).or_else(|| inner("Vec<")) {
+        return holds_numbers(inner);
+    }
+    inner("::std::collections::BTreeMap<").and_then(|entry| entry.split_once(", ")).is_some_and(|(_, value)| holds_numbers(value))
 }
 
 fn checks_attr(checks: &[Check], path: &str) -> Result<String> {

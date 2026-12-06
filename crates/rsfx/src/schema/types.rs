@@ -43,7 +43,8 @@ impl Schema for bool {
     }
 }
 
-/// `Schema.Number`. Serde cannot write `NaN` or infinities, so [`super::encode`] rejects them.
+/// `Schema.Number`. Serde alone writes `NaN` and infinities as `null`, which [`super::encode`]
+/// rejects; fields that may hold them use [`number`] to write Effect's strings.
 impl Schema for f64 {
     fn representation(_: &mut DocumentBuilder) -> Representation {
         Representation::number()
@@ -525,6 +526,157 @@ pub mod double_option {
 
     pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<T>>, D::Error> {
         Option::<T>::deserialize(deserializer).map(Some)
+    }
+}
+
+/// serde `with` module for `Schema.Number` fields: Effect writes `NaN` and the infinities as the
+/// strings `"NaN"`, `"Infinity"` and `"-Infinity"`, where serde alone writes `null` and cannot read
+/// them back. Works on `f64` and on `Option`, `Vec`, `Box` and `BTreeMap` values of it.
+pub mod number {
+    use std::collections::BTreeMap;
+    use std::fmt;
+
+    use serde::de::{self, DeserializeOwned, Visitor};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Numbers, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
+        value.serialize_numbers(serializer)
+    }
+
+    pub fn deserialize<'de, T: Numbers, D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error> {
+        T::deserialize_numbers(deserializer)
+    }
+
+    /// A value holding `Schema.Number`s.
+    pub trait Numbers: Sized {
+        fn serialize_numbers<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error>;
+        fn deserialize_numbers<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error>;
+    }
+
+    struct Ref<'a, T>(&'a T);
+
+    impl<T: Numbers> Serialize for Ref<'_, T> {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.0.serialize_numbers(serializer)
+        }
+    }
+
+    struct Owned<T>(T);
+
+    impl<'de, T: Numbers> Deserialize<'de> for Owned<T> {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            T::deserialize_numbers(deserializer).map(Owned)
+        }
+    }
+
+    impl Numbers for f64 {
+        fn serialize_numbers<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            match *self {
+                value if value.is_finite() => serializer.serialize_f64(value),
+                value if value.is_nan() => serializer.serialize_str("NaN"),
+                value if value > 0.0 => serializer.serialize_str("Infinity"),
+                _ => serializer.serialize_str("-Infinity"),
+            }
+        }
+
+        fn deserialize_numbers<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_any(NumberVisitor)
+        }
+    }
+
+    struct NumberVisitor;
+
+    impl Visitor<'_> for NumberVisitor {
+        type Value = f64;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            formatter.write_str("a number, \"NaN\", \"Infinity\" or \"-Infinity\"")
+        }
+
+        fn visit_f64<E>(self, value: f64) -> Result<f64, E> {
+            Ok(value)
+        }
+
+        fn visit_i64<E>(self, value: i64) -> Result<f64, E> {
+            Ok(value as f64)
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<f64, E> {
+            Ok(value as f64)
+        }
+
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<f64, E> {
+            match value {
+                "NaN" => Ok(f64::NAN),
+                "Infinity" => Ok(f64::INFINITY),
+                "-Infinity" => Ok(f64::NEG_INFINITY),
+                _ => Err(E::invalid_value(de::Unexpected::Str(value), &self)),
+            }
+        }
+    }
+
+    impl<T: Numbers> Numbers for Option<T> {
+        fn serialize_numbers<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            match self {
+                Some(value) => serializer.serialize_some(&Ref(value)),
+                None => serializer.serialize_none(),
+            }
+        }
+
+        fn deserialize_numbers<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            Option::<Owned<T>>::deserialize(deserializer).map(|value| value.map(|Owned(value)| value))
+        }
+    }
+
+    impl<T: Numbers> Numbers for Box<T> {
+        fn serialize_numbers<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            (**self).serialize_numbers(serializer)
+        }
+
+        fn deserialize_numbers<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            T::deserialize_numbers(deserializer).map(Box::new)
+        }
+    }
+
+    impl<T: Numbers> Numbers for Vec<T> {
+        fn serialize_numbers<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(self.iter().map(Ref))
+        }
+
+        fn deserialize_numbers<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            Vec::<Owned<T>>::deserialize(deserializer).map(|items| items.into_iter().map(|Owned(item)| item).collect())
+        }
+    }
+
+    macro_rules! tuple {
+        ($($name:ident $index:tt),+) => {
+            impl<$($name: Numbers),+> Numbers for ($($name,)+) {
+                fn serialize_numbers<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                    ($(Ref(&self.$index),)+).serialize(serializer)
+                }
+
+                fn deserialize_numbers<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                    let value = <($(Owned<$name>,)+)>::deserialize(deserializer)?;
+                    Ok(($(value.$index.0,)+))
+                }
+            }
+        };
+    }
+
+    tuple!(T0 0);
+    tuple!(T0 0, T1 1);
+    tuple!(T0 0, T1 1, T2 2);
+    tuple!(T0 0, T1 1, T2 2, T3 3);
+
+    impl<K: Serialize + DeserializeOwned + Ord, T: Numbers> Numbers for BTreeMap<K, T> {
+        fn serialize_numbers<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_map(self.iter().map(|(key, value)| (key, Ref(value))))
+        }
+
+        fn deserialize_numbers<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let entries = BTreeMap::<K, Owned<T>>::deserialize(deserializer)?;
+            Ok(entries.into_iter().map(|(key, Owned(value))| (key, value)).collect())
+        }
     }
 }
 

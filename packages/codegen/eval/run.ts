@@ -488,7 +488,7 @@ function withoutNullKeysMissingIn(original: Json, rust: Json): Json {
   return out;
 }
 
-/** Rust's `f64` (the locked type of `Schema.Number`) cannot hold Effect's "NaN" and "Infinity". */
+/** Serde reading Effect's "NaN"/"Infinity" into an `f64` that `rsfx::schema::number` does not cover. */
 const NON_FINITE = /string "(NaN|-?Infinity)", expected f64/;
 /** Rust reads dates as ISO 8601 only; Effect also takes whatever `new Date(text)` guesses in local time. */
 const INFORMAL_DATE = /Expected a valid date string/;
@@ -850,7 +850,7 @@ function render(reports: ReadonlyArray<RepoReport>): string {
   }
   lines.push(
     "",
-    'Samples skipped as known, locked gaps: lone UTF-16 surrogates (no Rust `String` holds them) and non-finite numbers (`Schema.Number` is `f64`, which cannot hold "NaN"/"Infinity"):',
+    'Samples skipped as known gaps: lone UTF-16 surrogates (no Rust `String` holds them) and "NaN"/"Infinity" where `rsfx::schema::number` does not reach (tuples mixing numbers with other types, `optional(NullOr(Number))`):',
     "",
   );
   for (const report of reports)

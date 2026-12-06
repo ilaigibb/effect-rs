@@ -14,7 +14,7 @@ serde alone cannot say what Effect says: excess keys are ignored and dropped, `n
 
 Each is a place where Rust cannot or should not match Effect. The eval counts them separately instead of as failures.
 
-- `Schema.Number` is `f64`, so Effect's `"NaN"` and `"Infinity"` encodings are rejected.
+- `Schema.Number` is `f64`, and serde writes a non-finite `f64` as `null`. Generated code reads and writes Effect's `"NaN"`/`"Infinity"` through `rsfx::schema::number`, which covers `f64` inside `Option`, `Vec`, `Box`, maps and all-number tuples, but not tuples mixing numbers with other types or `optional(NullOr(Number))`.
 - Rust `String` cannot hold a lone UTF-16 surrogate.
 - `Schema.optional(T)` becomes `Option<T>` with the key skipped, so `{ a: undefined }` comes back as `{}`. Effect calls these different values.
 - Dates are read as ISO 8601 only. Effect also accepts whatever `new Date(text)` guesses, in the sender's local time zone.
