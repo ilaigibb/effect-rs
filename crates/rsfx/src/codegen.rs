@@ -65,6 +65,8 @@ struct Generator<'a> {
     /// Rust item name for each reference, assigned on first use.
     reference_names: HashMap<String, String>,
     taken: HashSet<String>,
+    /// Generated string types, which also derive `Eq`, `Hash` and `Ord` so they can key maps.
+    ordered: HashSet<String>,
     items: Vec<String>,
 }
 
@@ -75,10 +77,12 @@ fn fail<T>(path: &str, message: impl Into<String>) -> Result<T> {
 }
 
 const DERIVES: &str = "#[derive(Clone, Debug, PartialEq, ::serde::Serialize, ::serde::Deserialize, ::rsfx::schema::Schema)]";
+const ORDERED_DERIVES: &str =
+    "#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::serde::Serialize, ::serde::Deserialize, ::rsfx::schema::Schema)]";
 
 impl<'a> Generator<'a> {
     fn new(document: &'a MultiDocument) -> Self {
-        Self { references: &document.references, reference_names: HashMap::new(), taken: HashSet::new(), items: Vec::new() }
+        Self { references: &document.references, reference_names: HashMap::new(), taken: HashSet::new(), ordered: HashSet::new(), items: Vec::new() }
     }
 
     fn finish(self) -> String {
@@ -218,8 +222,9 @@ impl<'a> Generator<'a> {
                     true => String::new(),
                     false => format!("#[schema(check({}))]\n", checks.join(", ")),
                 };
+                let derives = self.newtype_derives(name, &mapped.ty);
                 self.items.push(format!(
-                    "{DERIVES}\n#[serde(transparent)]\n{}{checks}pub struct {name}({}pub {});\n",
+                    "{derives}\n#[serde(transparent)]\n{}{checks}pub struct {name}({}pub {});\n",
                     identifier_attr(name),
                     value_attrs(mapped.wide, &mapped.ty),
                     mapped.ty
@@ -229,6 +234,15 @@ impl<'a> Generator<'a> {
         Ok(())
     }
 
+    /// A newtype over a string orders like its string.
+    fn newtype_derives(&mut self, name: &str, inner: &str) -> &'static str {
+        if inner == "String" || self.ordered.contains(inner) {
+            self.ordered.insert(name.to_string());
+            return ORDERED_DERIVES;
+        }
+        DERIVES
+    }
+
     fn string_enum(&mut self, name: &str, values: &[String], identifier_attr: &str, checks: &str) {
         let mut variants = String::new();
         let mut names = FieldNames::default();
@@ -236,7 +250,8 @@ impl<'a> Generator<'a> {
             let variant = names.allocate_variant(value);
             variants.push_str(&format!("    #[serde(rename = {value:?})]\n    {variant},\n"));
         }
-        self.items.push(format!("{DERIVES}\n{identifier_attr}{checks}pub enum {name} {{\n{variants}}}\n"));
+        self.ordered.insert(name.to_string());
+        self.items.push(format!("{ORDERED_DERIVES}\n{identifier_attr}{checks}pub enum {name} {{\n{variants}}}\n"));
     }
 
     /// A union whose members are all objects with one string-literal key of distinct values
@@ -375,8 +390,9 @@ impl<'a> Generator<'a> {
             return Ok(mapped);
         }
         let name = self.allocate(hint);
+        let derives = self.newtype_derives(&name, &mapped.ty);
         self.items.push(format!(
-            "{DERIVES}\n#[serde(transparent)]\n#[schema(check({}))]\npub struct {name}({}pub {});\n",
+            "{derives}\n#[serde(transparent)]\n#[schema(check({}))]\npub struct {name}({}pub {});\n",
             mapped.checks.join(", "),
             value_attrs(mapped.wide, &mapped.ty),
             mapped.ty
