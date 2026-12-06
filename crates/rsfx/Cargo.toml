@@ -8,7 +8,9 @@ homepage.workspace = true
 description = "Rust Effects: idiomatic Effect patterns for Rust with native effect/rpc and effect/Schema interop."
 
 [dependencies]
+pin-project-lite = "0.2"
 serde.workspace = true
+# Effect writes object keys in insertion order; so must we.
+serde_json = { workspace = true, features = ["preserve_order"] }
 tokio.workspace = true
-tokio-util.workspace = true
 tracing.workspace = true
