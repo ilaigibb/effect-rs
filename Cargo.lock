@@ -447,6 +447,7 @@ dependencies = [
  "hyper-util",
  "rsfx",
  "rsfx-macros",
+ "rsfx-rpc",
  "ryu",
  "serde",
  "serde_json",

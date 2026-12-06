@@ -33,6 +33,8 @@ hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"], optional = true }
 
 [dev-dependencies]
+# The conformance tests talk to real servers over websockets and HTTP.
+rsfx-rpc = { path = ".", features = ["websocket"] }
 serde = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["full"] }
 

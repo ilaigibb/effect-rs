@@ -1,0 +1,243 @@
+//! The Rust RpcClient against the real Effect RpcServer (conformance/rpc/server.ts, run with node)
+//! and against the Rust conformance server, with the same assertions for both.
+
+#[path = "../examples/conformance/contract.rs"]
+mod contract;
+#[path = "../examples/conformance/handlers.rs"]
+mod handlers;
+
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use contract::*;
+use futures_util::StreamExt;
+use rsfx_rpc::{
+    CallOptions, Defect, Routes, RpcClient, RpcError, RpcServerOptions, Serialization, TraceContext,
+};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, Command};
+
+const SERIALIZATIONS: [Serialization; 4] = [
+    Serialization::Json,
+    Serialization::Ndjson,
+    Serialization::JsonRpc,
+    Serialization::NdJsonRpc,
+];
+
+/// A conformance server on an ephemeral port, stopped on drop.
+struct Server {
+    port: u16,
+    _child: Option<Child>,
+}
+
+async fn effect_server(serialization: Serialization) -> Server {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut child = Command::new("node")
+        .arg(root.join("conformance/rpc/server.ts"))
+        .arg(serialization.name())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("node runs the Effect conformance server; install Node and `pnpm install`");
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let line = lines
+        .next_line()
+        .await
+        .unwrap()
+        .expect("the Effect server prints its port");
+    let port: serde_json::Value = serde_json::from_str(&line).unwrap();
+    Server {
+        port: port["port"].as_u64().unwrap() as u16,
+        _child: Some(child),
+    }
+}
+
+async fn rust_server(serialization: Serialization) -> Server {
+    let server = handlers::server(RpcServerOptions::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let routes = Routes::new()
+        .websocket("/rpc", server.clone(), serialization)
+        .http("/http", server, serialization);
+    tokio::spawn(rsfx_rpc::serve(listener, routes));
+    Server { port, _child: None }
+}
+
+async fn websocket(server: &Server, serialization: Serialization) -> RpcClient<Conformance> {
+    RpcClient::websocket(
+        &format!("ws://127.0.0.1:{}/rpc", server.port),
+        serialization,
+    )
+    .await
+    .unwrap()
+}
+
+fn http(server: &Server, serialization: Serialization) -> RpcClient<Conformance> {
+    RpcClient::http(
+        &format!("http://127.0.0.1:{}/http", server.port),
+        serialization,
+    )
+    .unwrap()
+}
+
+static RUN: AtomicU64 = AtomicU64::new(0);
+
+/// Gate and log keys unique to this call, so runs never share server state.
+fn key(name: &str) -> String {
+    format!("rust-client-{name}-{}", RUN.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Everything a client sees, over any transport.
+async fn check_calls(client: &RpcClient<Conformance>) {
+    let reply = client
+        .call(Echo {
+            message: "hi".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply.message, "hi");
+    assert_eq!(
+        client.call(Add { a: 0.1, b: 0.2 }).await,
+        Ok(0.30000000000000004)
+    );
+    assert_eq!(client.call(Void).await, Ok(()));
+    assert_eq!(
+        client
+            .call(Fail {
+                message: "bad".into()
+            })
+            .await,
+        Err(RpcError::Failure(TestError {
+            message: "bad".into()
+        }))
+    );
+    assert_eq!(
+        client.call(Die).await,
+        Err(RpcError::Defect(Defect(json!("boom"))))
+    );
+    assert_eq!(
+        client.call(Crash).await,
+        Err(RpcError::Defect(Defect::error(
+            "Error",
+            "secret crash detail"
+        )))
+    );
+
+    let headers = client
+        .call_with(Headers, CallOptions::default().header("X-A", "1"))
+        .await
+        .unwrap();
+    assert!(headers.contains(&("x-a".into(), "1".into())), "{headers:?}");
+    let as_ann = CallOptions::default().header("x-user", "ann");
+    assert_eq!(client.call_with(WhoAmI, as_ann).await, Ok("ann".into()));
+    assert_eq!(
+        client.call(WhoAmI).await,
+        Err(RpcError::Failure(Unauthorized {}))
+    );
+}
+
+async fn check_streams(client: &RpcClient<Conformance>) {
+    let count: Vec<_> = client.stream(StreamCount { count: 3 }).collect().await;
+    assert_eq!(count, vec![Ok(0), Ok(1), Ok(2)]);
+    let each: Vec<_> = client.stream(StreamEach { count: 40 }).collect().await;
+    assert_eq!(each, (0..40).map(Ok).collect::<Vec<_>>());
+    let empty: Vec<_> = client.stream(StreamEmpty).collect().await;
+    assert_eq!(empty, vec![]);
+    let failed: Vec<_> = client.stream(StreamFail { count: 2 }).collect().await;
+    let failure = RpcError::Failure(TestError {
+        message: "stream failed".into(),
+    });
+    assert_eq!(failed, vec![Ok(0), Ok(1), Err(failure)]);
+}
+
+async fn check_span(client: &RpcClient<Conformance>, propagates: bool) {
+    let parent = TraceContext::new_root();
+    let options = CallOptions::default().parent(parent.clone());
+    let span = client.call_with(Span, options).await.unwrap();
+    assert_eq!(span.trace_id == parent.trace_id, propagates, "{span:?}");
+    assert_eq!(span.parent_span_id.is_some(), propagates, "{span:?}");
+}
+
+/// Dropping a call interrupts it on the server, whose finalizer still runs.
+async fn check_interrupt(client: &RpcClient<Conformance>) {
+    let key = key("interrupt");
+    let call = tokio::spawn({
+        let client = client.clone();
+        let key = key.clone();
+        async move { client.call(SlowEnsuring { key }).await }
+    });
+    let started = format!("{key}:started");
+    client.call(Wait { key: started }).await.unwrap();
+    call.abort();
+    let release = format!("{key}:release");
+    client.call(Release { key: release }).await.unwrap();
+    // The interrupt is fire and forget, as in Effect, so wait for the finalizer's log entry.
+    for _ in 0..1000 {
+        let log = client.call(GetLog { key: key.clone() }).await.unwrap();
+        if !log.is_empty() {
+            assert_eq!(log, vec!["finalized".to_owned()]);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("the finalizer never ran");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn effect_server_over_websocket() {
+    for serialization in SERIALIZATIONS {
+        let server = effect_server(serialization).await;
+        let client = websocket(&server, serialization).await;
+        check_calls(&client).await;
+        check_streams(&client).await;
+        check_span(&client, true).await;
+        check_interrupt(&client).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn effect_server_over_http() {
+    for serialization in SERIALIZATIONS {
+        let server = effect_server(serialization).await;
+        let client = http(&server, serialization);
+        check_calls(&client).await;
+        check_streams(&client).await;
+        check_span(&client, false).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_server_over_websocket() {
+    for serialization in SERIALIZATIONS {
+        let server = rust_server(serialization).await;
+        let client = websocket(&server, serialization).await;
+        check_calls(&client).await;
+        check_streams(&client).await;
+        check_span(&client, true).await;
+        check_interrupt(&client).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_server_over_http() {
+    for serialization in SERIALIZATIONS {
+        let server = rust_server(serialization).await;
+        let client = http(&server, serialization);
+        check_calls(&client).await;
+        check_streams(&client).await;
+        check_span(&client, false).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_server_in_memory() {
+    let client = RpcClient::memory(&handlers::server(RpcServerOptions::default()));
+    check_calls(&client).await;
+    check_streams(&client).await;
+    check_span(&client, true).await;
+    check_interrupt(&client).await;
+}
