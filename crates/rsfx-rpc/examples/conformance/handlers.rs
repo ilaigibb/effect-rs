@@ -188,7 +188,9 @@ pub fn server(options: RpcServerOptions) -> RpcServer {
                 .collect())
         })
         .handle(|Span, context| async move {
-            let span = context.span();
+            let span = context
+                .span()
+                .expect("the conformance server traces requests");
             Ok(SpanInfo {
                 trace_id: span.trace_id.clone(),
                 parent_span_id: span.parent_span_id.clone(),

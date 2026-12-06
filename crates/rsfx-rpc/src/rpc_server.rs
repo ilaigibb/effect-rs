@@ -68,6 +68,9 @@ pub struct RpcServerOptions {
     pub concurrency: Option<usize>,
     /// Prefix for the request span name, as Effect's `spanPrefix`.
     pub span_prefix: Option<String>,
+    /// No span per request, as Effect's `disableTracing`: [`RpcContext::span`] is `None` and
+    /// no `rpc.server` tracing span is entered.
+    pub disable_tracing: bool,
 }
 
 /// Builds an [`RpcServer`] for group `G`, as `group.toLayer({...})` in Effect.
@@ -386,6 +389,16 @@ impl Conn {
     }
 }
 
+/// `success`, `failure`, `interrupt` or `defect`, for the `rpc.outcome` span field.
+fn outcome(exit: &Exit<Value, Failure>) -> &'static str {
+    match exit {
+        Exit::Success { .. } => "success",
+        Exit::Failure { cause } if cause.has_interrupts() => "interrupt",
+        Exit::Failure { cause } if cause.has_dies() => "defect",
+        Exit::Failure { .. } => "failure",
+    }
+}
+
 fn die_exit(defect: impl Into<Value>) -> Value {
     json!({ "_tag": "Failure", "cause": [{ "_tag": "Die", "defect": defect.into() }] })
 }
@@ -507,13 +520,15 @@ impl Connection {
         }
         let headers = Headers::from_value(&wire_headers);
 
-        let span = if conn.options.supports_span_propagation {
+        let span = if inner.options.disable_tracing {
+            None
+        } else if conn.options.supports_span_propagation {
             match (
                 message.get("traceId").and_then(Value::as_str),
                 message.get("spanId").and_then(Value::as_str),
             ) {
                 (Some(trace_id), Some(span_id)) if !trace_id.is_empty() && !span_id.is_empty() => {
-                    RpcSpan {
+                    Some(RpcSpan {
                         trace_id: trace_id.to_owned(),
                         span_id: random_hex(16),
                         parent_span_id: Some(span_id.to_owned()),
@@ -521,13 +536,20 @@ impl Connection {
                             .get("sampled")
                             .and_then(Value::as_bool)
                             .unwrap_or(true),
-                    }
+                    })
                 }
-                _ => RpcSpan::root(),
+                _ => Some(RpcSpan::root()),
             }
         } else {
-            RpcSpan::root()
+            Some(RpcSpan::root())
         };
+        let payload = message.get("payload").cloned().unwrap_or(Value::Null);
+        let middlewares: Vec<_> = inner
+            .middlewares
+            .iter()
+            .filter(|(only, _)| only.is_none_or(|only| only == tag))
+            .map(|(_, middleware)| Arc::clone(middleware))
+            .collect();
         let scope = Scope::new();
         let context = RpcContext {
             client_id: conn.id,
@@ -535,10 +557,14 @@ impl Connection {
             tag,
             headers: headers.clone().unwrap_or_default(),
             span,
+            payload: if middlewares.is_empty() {
+                Value::Null
+            } else {
+                payload.clone()
+            },
             scope: scope.clone(),
             extensions: HashMap::new(),
         };
-        let payload = message.get("payload").cloned().unwrap_or(Value::Null);
         let prepared = match (handler.decode)(payload) {
             Ok(prepared) => prepared,
             Err(issue) => return reject(issue),
@@ -573,22 +599,22 @@ impl Connection {
             is_discard,
             acknowledged: AtomicBool::new(false),
         });
-        let middlewares: Vec<_> = inner
-            .middlewares
-            .iter()
-            .filter(|(only, _)| only.is_none_or(|only| only == tag))
-            .map(|(_, middleware)| Arc::clone(middleware))
-            .collect();
-        let tracing_span = tracing::info_span!(
-            "rpc.server",
-            otel.name = %inner.options.span_prefix.as_deref().map_or_else(|| tag.to_owned(), |prefix| format!("{prefix}.{tag}")),
-            otel.kind = "server",
-            rpc.system.name = "effect_rpc",
-            rpc.method = tag,
-            trace_id = %context.span.trace_id,
-            span_id = %context.span.span_id,
-            parent_span_id = context.span.parent_span_id.as_deref(),
-        );
+        // Wrapping a call for spans or metrics is a `tracing` layer on this span.
+        let tracing_span = match &context.span {
+            None => tracing::Span::none(),
+            Some(span) => tracing::info_span!(
+                "rpc.server",
+                otel.name = %inner.options.span_prefix.as_deref().map_or_else(|| tag.to_owned(), |prefix| format!("{prefix}.{tag}")),
+                otel.kind = "server",
+                rpc.system.name = "effect_rpc",
+                rpc.method = tag,
+                rpc.outcome = tracing::field::Empty,
+                trace_id = %span.trace_id,
+                span_id = %span.span_id,
+                parent_span_id = span.parent_span_id.as_deref(),
+            ),
+        };
+        let outcome_span = tracing_span.clone();
         let semaphore = inner.semaphore.clone();
         let body = {
             let conn = Arc::clone(conn);
@@ -628,6 +654,7 @@ impl Connection {
         let fatal_defects = !inner.options.disable_fatal_defects;
         self.server.tasks().spawn(async move {
             let exit = fiber.join().await;
+            outcome_span.record("rpc.outcome", outcome(&exit));
             conn.finish(&request, exit, fatal_defects);
             scope.close().await;
             let mut state = conn.state.lock().unwrap();
@@ -837,7 +864,8 @@ pub struct RpcContext {
     request_id: RequestId,
     tag: &'static str,
     headers: Headers,
-    span: RpcSpan,
+    span: Option<RpcSpan>,
+    payload: Value,
     scope: Scope,
     extensions: Extensions,
 }
@@ -859,8 +887,15 @@ impl RpcContext {
         &self.headers
     }
 
-    pub fn span(&self) -> &RpcSpan {
-        &self.span
+    /// The request's span, unless the server runs with `disable_tracing`.
+    pub fn span(&self) -> Option<&RpcSpan> {
+        self.span.as_ref()
+    }
+
+    /// The payload as JSON, already validated against the RPC's payload type. Set for
+    /// middleware, which may branch on it as Effect's do; handlers get the typed payload.
+    pub fn payload(&self) -> &Value {
+        &self.payload
     }
 
     /// The request's scope. It closes after the request's `Exit` is sent, as in Effect; use
