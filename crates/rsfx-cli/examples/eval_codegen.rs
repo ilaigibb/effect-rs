@@ -53,7 +53,13 @@ fn main() {
             };
             let kept_names: Vec<String> = keep.iter().map(|&index| names[index].clone()).collect();
             match rsfx::codegen::generate(&kept, &kept_names) {
-                Ok(source) => std::fs::write(format!("{out_dir}/{unit}.rs"), source).expect("write"),
+                Ok(source) => {
+                    // An unchanged file keeps its timestamp, so cargo does not rebuild it.
+                    let path = format!("{out_dir}/{unit}.rs");
+                    if std::fs::read_to_string(&path).ok().as_deref() != Some(source.as_str()) {
+                        std::fs::write(path, source).expect("write");
+                    }
+                }
                 Err(errors) => {
                     // Roots that generate alone but not together: report them all with the shared error.
                     let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();

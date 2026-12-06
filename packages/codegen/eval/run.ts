@@ -294,8 +294,15 @@ function cargo(args: ReadonlyArray<string>, cwd: string): string {
   }
 }
 
-// Small shards keep each compiler process small and let cargo build them in parallel.
+// Small shards keep each compiler process small and let cargo build them in parallel. Their
+// package names carry the repo: cargo hashes path packages by relative path, so `shards/s0` of
+// two repos would share one artifact in the shared target folder.
 const SHARDS = 16;
+
+/** Leaves the file alone when its text is unchanged, so cargo does not rebuild that shard. */
+function writeIfChanged(path: string, text: string) {
+  if (!existsSync(path) || readFileSync(path, "utf8") !== text) writeFileSync(path, text);
+}
 
 /**
  * Writes the runner: shard libraries that cargo builds in parallel, each holding some units and a
@@ -318,10 +325,10 @@ serde_json = "1"
   shards.forEach((shardUnits, shard) => {
     const dir = join(crate, "shards", `s${shard}`);
     mkdirSync(join(dir, "src"), { recursive: true });
-    writeFileSync(
+    writeIfChanged(
       join(dir, "Cargo.toml"),
       `[package]
-name = "shard-${shard}"
+name = "${crateName(repo)}-shard-${shard}"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -337,7 +344,7 @@ ${dependencies}`,
         unit.ids.map((id) => `        ${id} => run::<${unit.name}::R${id}>(op, text),`),
       )
       .join("\n");
-    writeFileSync(
+    writeIfChanged(
       join(dir, "src", "lib.rs"),
       `${modules}
 
@@ -362,9 +369,9 @@ ${arms}
   });
   const members = shards.map((_, shard) => `"shards/s${shard}"`).join(", ");
   const shardDependencies = shards
-    .map((_, shard) => `shard-${shard} = { path = "shards/s${shard}" }`)
+    .map((_, shard) => `${crateName(repo)}-shard-${shard} = { path = "shards/s${shard}" }`)
     .join("\n");
-  writeFileSync(
+  writeIfChanged(
     join(crate, "Cargo.toml"),
     `[package]
 name = "${crateName(repo)}"
@@ -380,10 +387,11 @@ ${dependencies}${shardDependencies}
 `,
   );
   const shardCalls = shards.map(
-    (_, shard) => `        .or_else(|| shard_${shard}::dispatch(id, op, text))`,
+    (_, shard) =>
+      `        .or_else(|| ${crateName(repo).replaceAll("-", "_")}_shard_${shard}::dispatch(id, op, text))`,
   );
   mkdirSync(join(crate, "src"), { recursive: true });
-  writeFileSync(
+  writeIfChanged(
     join(crate, "src", "main.rs"),
     `use std::io::{BufRead, Write};
 
@@ -548,7 +556,7 @@ function compile(
   units = shrink(work, crate, units, results);
   const shardOf = new Map<string, number>();
   assignShards(crate, units, shardOf);
-  for (let round = 0; round < 16 && units.length > 0; round++) {
+  for (let round = 0; round < 64 && units.length > 0; round++) {
     writeCrate(repo, crate, units, shardOf);
     const output = cargo(["build", "--quiet", "--message-format=json"], crate);
     const failing = new Map<string, string>();
@@ -605,6 +613,7 @@ function compile(
       ...generateUnits(work, crate, halves, results),
     ];
   }
+  console.error(`  ${repo}: the runner did not build; no schema was run`);
   return undefined;
 }
 
@@ -652,7 +661,8 @@ export async function evalRepo(target: string, options: { readonly reuse?: boole
   const manifest = join(work, "files.json");
   const reuse =
     options.reuse === true && JSON.stringify(readJson(manifest)) === JSON.stringify(files);
-  rmSync(reuse ? join(work, "crate") : work, { recursive: true, force: true });
+  // Reuse keeps the crate too: unchanged files keep cargo's build, and unused ones are never compiled.
+  if (!reuse) rmSync(work, { recursive: true, force: true });
   mkdirSync(join(work, "inspect"), { recursive: true });
   writeFileSync(manifest, JSON.stringify(files));
   childNodePath = linkWorkspace(repoDir, work);
