@@ -339,7 +339,7 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
 
 /// Strict standard base64 with padding, as Effect's `Uint8Array` JSON codec requires.
 pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    if text.len() % 4 != 0 {
+    if !text.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity(text.len() / 4 * 3);

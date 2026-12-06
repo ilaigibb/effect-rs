@@ -91,14 +91,14 @@ fn roundtrip<T: Schema + Serialize + serde::de::DeserializeOwned + 'static>(text
 
 fn main() {
     let export = Export::new()
-        .add::<User>("User")
-        .add::<Shape>("Shape")
-        .add::<Mode>("Mode")
-        .add::<Event>("Event")
-        .add::<Adjacent>("Adjacent")
-        .add::<NotFound>("NotFound")
-        .add::<Tree>("Tree")
-        .add::<Wire>("Wire");
+        .schema::<User>("User")
+        .schema::<Shape>("Shape")
+        .schema::<Mode>("Mode")
+        .schema::<Event>("Event")
+        .schema::<Adjacent>("Adjacent")
+        .schema::<NotFound>("NotFound")
+        .schema::<Tree>("Tree")
+        .schema::<Wire>("Wire");
     match std::env::args().nth(1).as_deref() {
         Some("export") => export.print(),
         Some("roundtrip") => {

@@ -164,7 +164,7 @@ impl Export {
     }
 
     /// Adds `T` under the name the other language should use for it.
-    pub fn add<T: Schema + ?Sized>(mut self, name: &str) -> Self {
+    pub fn schema<T: Schema + ?Sized>(mut self, name: &str) -> Self {
         let representation = T::representation(&mut self.builder);
         self.names.push(name.to_string());
         self.representations.push(representation);

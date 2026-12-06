@@ -6,6 +6,7 @@
 //! nullable key, a failed check).
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt;
 
 use regex_lite::Regex;
@@ -233,9 +234,9 @@ impl Parser {
             Representation::Suspend { thunk, .. } => self.prepare(thunk)?,
             Representation::TemplateLiteral { parts, .. } => {
                 let source = format!("^{}$", template_literal_pattern(parts, &self.document.references)?);
-                if !self.patterns.contains_key(&source) {
-                    let regex = js_regex::compile(&source, "")?;
-                    self.patterns.insert(source, regex);
+                if let Entry::Vacant(entry) = self.patterns.entry(source) {
+                    let regex = js_regex::compile(entry.key(), "")?;
+                    entry.insert(regex);
                 }
             }
             Representation::Arrays { elements, rest, .. } => {
@@ -295,9 +296,8 @@ impl Parser {
                     let source = representation.payload["source"].as_str().unwrap_or_default();
                     let flags = representation.payload["flags"].as_str().unwrap_or_default();
                     let key = pattern_key(source, flags);
-                    if !self.patterns.contains_key(&key) {
-                        let regex = js_regex::compile(source, flags)?;
-                        self.patterns.insert(key, regex);
+                    if let Entry::Vacant(entry) = self.patterns.entry(key) {
+                        entry.insert(js_regex::compile(source, flags)?);
                     }
                 }
                 Ok(())
@@ -776,7 +776,7 @@ fn is_base64_shape(text: &str, url: bool) -> bool {
     let alphabet_ok = body.bytes().all(|byte| {
         byte.is_ascii_alphanumeric() || if url { byte == b'-' || byte == b'_' } else { byte == b'+' || byte == b'/' }
     });
-    alphabet_ok && padding <= 2 && (url || text.len() % 4 == 0)
+    alphabet_ok && padding <= 2 && (url || text.len().is_multiple_of(4))
 }
 
 fn looks_like_url(text: &str) -> bool {

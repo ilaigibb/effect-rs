@@ -175,7 +175,7 @@ use std::io::{BufRead, Write};
 
 fn run<T: rsfx::schema::Schema + serde::Serialize + serde::de::DeserializeOwned + 'static>(op: &str, text: &str) -> Result<String, String> {
     match op {
-        "document" => Ok(rsfx::schema::Export::new().add::<T>("Root").to_json().to_string()),
+        "document" => Ok(rsfx::schema::Export::new().schema::<T>("Root").to_json().to_string()),
         _ => {
             let value: T = rsfx::schema::decode_str(text).map_err(|error| error.to_string())?;
             rsfx::schema::encode(&value).map(|json| json.to_string()).map_err(|error| error.to_string())
