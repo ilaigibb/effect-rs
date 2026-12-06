@@ -1,0 +1,195 @@
+//! The Rust twin of conformance/rpc/handlers.ts.
+
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+
+use futures_util::stream::{self, StreamExt};
+use rsfx_rpc::{RpcContext, RpcMiddleware, RpcServer, RpcServerOptions};
+use tokio::sync::Notify;
+
+use super::contract::*;
+
+/// A latch per key: `Wait` blocks until `Release` opens it.
+#[derive(Default)]
+struct Gate {
+    open: Mutex<bool>,
+    notify: Notify,
+}
+
+static GATES: LazyLock<Mutex<HashMap<String, Arc<Gate>>>> = LazyLock::new(Default::default);
+static LOGS: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Default::default);
+
+fn gate(key: &str) -> Arc<Gate> {
+    Arc::clone(GATES.lock().unwrap().entry(key.to_owned()).or_default())
+}
+
+async fn wait(key: &str) {
+    let gate = gate(key);
+    loop {
+        let notified = gate.notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if *gate.open.lock().unwrap() {
+            return;
+        }
+        notified.await;
+    }
+}
+
+fn release(key: &str) {
+    let gate = gate(key);
+    *gate.open.lock().unwrap() = true;
+    gate.notify.notify_waiters();
+}
+
+fn record(key: &str, entry: &str) {
+    LOGS.lock()
+        .unwrap()
+        .entry(key.to_owned())
+        .or_default()
+        .push(entry.to_owned());
+}
+
+struct CurrentUser(String);
+
+struct Auth;
+
+impl RpcMiddleware for Auth {
+    type Error = Unauthorized;
+
+    async fn call(&self, context: &mut RpcContext) -> Result<(), Unauthorized> {
+        let name = context
+            .headers()
+            .get("x-user")
+            .ok_or(Unauthorized {})?
+            .to_owned();
+        context.provide(CurrentUser(name));
+        Ok(())
+    }
+}
+
+/// Records `entry` when dropped: a stream's synchronous cleanup.
+struct RecordOnDrop(String, &'static str);
+
+impl Drop for RecordOnDrop {
+    fn drop(&mut self) {
+        record(&self.0, self.1);
+    }
+}
+
+async fn never<T>() -> T {
+    std::future::pending().await
+}
+
+pub fn server(options: RpcServerOptions) -> RpcServer {
+    RpcServer::builder::<Conformance>()
+        .handle(|Echo { message }, _| async move { Ok(EchoReply { message }) })
+        .handle(|Add { a, b }, _| async move { Ok(a + b) })
+        .handle(|Void, _| async { Ok(()) })
+        .handle(|Fail { message }, _| async move { Err(TestError { message }) })
+        .handle(|Die, _| async { rsfx::die("boom") })
+        .handle(|Crash, _| async {
+            if true {
+                panic!("secret crash detail");
+            }
+            Ok(())
+        })
+        .handle_stream(|StreamCount { count }, _| stream::iter((0..count).map(Ok)))
+        // One chunk per value: yield between them so each is its own pull.
+        .handle_stream(|StreamEach { count }, _| {
+            stream::iter(0..count).then(|value| async move {
+                tokio::task::yield_now().await;
+                Ok(value)
+            })
+        })
+        .handle_stream(|StreamFail { count }, _| {
+            stream::iter((0..count).map(Ok)).chain(stream::once(async {
+                Err(TestError {
+                    message: "stream failed".into(),
+                })
+            }))
+        })
+        .handle_stream(|StreamEmpty, _| stream::empty())
+        .handle_stream(|StreamNever { key }, _| {
+            let guard = RecordOnDrop(key.clone(), "finalized");
+            stream::iter([Ok(0)]).chain(stream::once(async move {
+                let _guard = guard;
+                record(&key, "started");
+                release(&format!("{key}:started"));
+                never().await
+            }))
+        })
+        .handle(|SlowEnsuring { key }, _| {
+            let finalizer_key = key.clone();
+            rsfx::ensuring(
+                async move {
+                    release(&format!("{key}:started"));
+                    never().await
+                },
+                async move {
+                    wait(&format!("{finalizer_key}:release")).await;
+                    record(&finalizer_key, "finalized");
+                },
+            )
+        })
+        .handle(|SlowScoped { key }, context| async move {
+            let finalizer_key = key.clone();
+            context.scope().add_finalizer(async move {
+                wait(&format!("{finalizer_key}:release")).await;
+                record(&finalizer_key, "finalized");
+            });
+            release(&format!("{key}:started"));
+            never().await
+        })
+        .handle(|Uninterruptible { key }, _| async move {
+            rsfx::uninterruptible(async {
+                release(&format!("{key}:started"));
+                wait(&format!("{key}:release")).await;
+                record(&key, "completed");
+            })
+            .await;
+            Ok("done".to_owned())
+        })
+        .handle(|Wait { key }, _| async move {
+            wait(&key).await;
+            Ok(key)
+        })
+        .handle(|Release { key }, _| async move {
+            release(&key);
+            Ok(())
+        })
+        .handle(|Record { key }, _| async move {
+            record(&key, "recorded");
+            Ok(())
+        })
+        .handle(|GetLog { key }, _| async move {
+            Ok(LOGS.lock().unwrap().get(&key).cloned().unwrap_or_default())
+        })
+        .handle(|Headers, context| async move {
+            Ok(context
+                .headers()
+                .iter()
+                .filter(|(name, _)| name.starts_with("x-"))
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect())
+        })
+        .handle(|Span, context| async move {
+            let span = context.span();
+            Ok(SpanInfo {
+                trace_id: span.trace_id.clone(),
+                parent_span_id: span.parent_span_id.clone(),
+                sampled: span.sampled,
+            })
+        })
+        .handle(|WhoAmI, context| async move {
+            Ok(context
+                .get::<CurrentUser>()
+                .expect("provided by Auth")
+                .0
+                .clone())
+        })
+        .middleware_for::<WhoAmI>(Auth)
+        .options(options)
+        .build()
+        .expect("every conformance RPC has a handler")
+}

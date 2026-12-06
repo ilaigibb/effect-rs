@@ -1,0 +1,18 @@
+{
+  "description": "An empty batch and a bare number get no reply.",
+  "transports": ["websocket"],
+  "serializations": ["jsonRpc", "ndJsonRpc"],
+  "steps": [
+    {
+      "sendRaw": "[]\n"
+    },
+    {
+      "sendRaw": "5\n"
+    },
+    {
+      "await": {
+        "pong": true
+      }
+    }
+  ]
+}

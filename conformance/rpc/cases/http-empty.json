@@ -1,0 +1,9 @@
+{
+  "description": "An HTTP body with no requests.",
+  "transports": ["http"],
+  "steps": [
+    {
+      "sendRaw": "[]"
+    }
+  ]
+}

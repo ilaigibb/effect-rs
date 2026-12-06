@@ -1,0 +1,38 @@
+{
+  "description": "A request after Eof while another is live makes the server stop reading and close the socket.",
+  "transports": ["websocket"],
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Wait",
+        "payload": {
+          "key": "$RUN:never"
+        },
+        "headers": []
+      }
+    },
+    {
+      "send": {
+        "_tag": "Eof"
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 2,
+        "tag": "Echo",
+        "payload": {
+          "message": "dropped"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "close": true
+      }
+    }
+  ]
+}

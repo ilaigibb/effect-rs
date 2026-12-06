@@ -1,0 +1,14 @@
+{
+  "description": "A JSON-RPC batch is answered as one array, in request order.",
+  "serializations": ["jsonRpc", "ndJsonRpc"],
+  "steps": [
+    {
+      "sendRaw": "[{\"jsonrpc\":\"2.0\",\"method\":\"Echo\",\"params\":{\"message\":\"a\"},\"id\":1,\"headers\":[]},{\"jsonrpc\":\"2.0\",\"method\":\"Add\",\"params\":{\"a\":1,\"b\":2},\"id\":2,\"headers\":[]}]\n"
+    },
+    {
+      "await": {
+        "messages": 1
+      }
+    }
+  ]
+}

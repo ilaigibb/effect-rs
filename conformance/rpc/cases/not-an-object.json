@@ -1,0 +1,15 @@
+{
+  "description": "A JSON value that is not a message has no tag.",
+  "transports": ["websocket"],
+  "serializations": ["json", "ndjson"],
+  "steps": [
+    {
+      "sendRaw": "5\n"
+    },
+    {
+      "await": {
+        "messages": 1
+      }
+    }
+  ]
+}

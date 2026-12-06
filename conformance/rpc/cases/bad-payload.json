@@ -1,0 +1,22 @@
+{
+  "description": "A payload that does not decode dies.",
+  "knownDiff": "The Die message is a schema issue: Effect formats it with its schema formatter, Rust with serde.",
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Echo",
+        "payload": {
+          "message": 5
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [1]
+      }
+    }
+  ]
+}

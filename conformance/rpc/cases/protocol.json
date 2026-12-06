@@ -1,0 +1,35 @@
+{
+  "description": "An unknown message tag and an invalid request id are defects.",
+  "transports": ["websocket"],
+  "steps": [
+    {
+      "send": {
+        "_tag": "Bogus"
+      }
+    },
+    {
+      "await": {
+        "messages": 1
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": {
+          "x": 1
+        },
+        "tag": "Echo",
+        "payload": {
+          "message": "a"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "messages": 1
+      }
+    }
+  ],
+  "serializations": ["json", "ndjson"]
+}

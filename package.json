@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "sync:repos": "node scripts/sync-repos.ts"
+    "sync:repos": "node scripts/sync-repos.ts",
+    "rpc:call": "node conformance/rpc/call.ts",
+    "rpc:diff": "node conformance/rpc/diff.ts"
   },
   "devDependencies": {
     "vite-plus": "1.9.0"

@@ -1,0 +1,119 @@
+//! The Rust twin of conformance/rpc/contract.ts. Shared by the conformance server example and the
+//! tests that call the real Effect server.
+
+use rsfx_rpc::{rpc, rpc_group};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "_tag")]
+pub struct TestError {
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "_tag")]
+pub struct Unauthorized {}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EchoReply {
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpanInfo {
+    pub trace_id: String,
+    pub parent_span_id: Option<String>,
+    pub sampled: bool,
+}
+
+#[rpc(success = EchoReply)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Echo {
+    pub message: String,
+}
+
+#[rpc(success = f64)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Add {
+    pub a: f64,
+    pub b: f64,
+}
+
+#[rpc]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Void;
+
+#[rpc(error = TestError)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Fail {
+    pub message: String,
+}
+
+#[rpc]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Die;
+
+#[rpc]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Crash;
+
+#[rpc(stream, success = u32)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamCount {
+    pub count: u32,
+}
+
+#[rpc(stream, success = u32)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamEach {
+    pub count: u32,
+}
+
+#[rpc(stream, success = u32, error = TestError)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamFail {
+    pub count: u32,
+}
+
+#[rpc(stream, success = u32)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StreamEmpty;
+
+macro_rules! keyed {
+    ($($(#[$rpc:meta])* $name:ident),* $(,)?) => {$(
+        $(#[$rpc])*
+        #[derive(Debug, Clone, Serialize, Deserialize)]
+        pub struct $name {
+            pub key: String,
+        }
+    )*};
+}
+
+keyed! {
+    #[rpc(stream, success = u32)] StreamNever,
+    #[rpc] SlowEnsuring,
+    #[rpc] SlowScoped,
+    #[rpc(success = String)] Uninterruptible,
+    #[rpc(success = String)] Wait,
+    #[rpc] Release,
+    #[rpc] Record,
+    #[rpc(success = Vec<String>)] GetLog,
+}
+
+#[rpc(success = Vec<(String, String)>)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Headers;
+
+#[rpc(success = SpanInfo)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Span;
+
+#[rpc(success = String, error = Unauthorized)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WhoAmI;
+
+rpc_group!(pub struct Conformance {
+    Echo, Add, Void, Fail, Die, Crash, StreamCount, StreamEach, StreamFail, StreamEmpty, StreamNever,
+    SlowEnsuring, SlowScoped, Uninterruptible, Wait, Release, Record, GetLog, Headers, Span, WhoAmI,
+});

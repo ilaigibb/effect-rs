@@ -1,0 +1,23 @@
+{
+  "description": "Over HTTP spans are never propagated.",
+  "transports": ["http"],
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Span",
+        "payload": null,
+        "headers": [],
+        "traceId": "aaaabbbbccccddddeeeeffff00001111",
+        "spanId": "1234567812345678",
+        "sampled": true
+      }
+    },
+    {
+      "await": {
+        "exits": [1]
+      }
+    }
+  ]
+}
