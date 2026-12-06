@@ -15,7 +15,8 @@ struct MemoryTransport {
 
 impl Transport for MemoryTransport {
     fn send(&self, message: Value) -> BoxFuture<'static, Result<(), RpcClientError>> {
-        self.connection.lock().unwrap().receive(message);
+        // The client never sends after `Eof`, so the connection never asks to stop.
+        let _ = self.connection.lock().unwrap().receive(message);
         Box::pin(std::future::ready(Ok(())))
     }
 

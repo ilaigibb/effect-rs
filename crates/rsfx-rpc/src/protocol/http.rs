@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::convert::Infallible;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -42,13 +43,18 @@ pub(crate) async fn serve_post(
     };
     let (connection, mut outbox) = server.connect(options);
     let mut parser = serialization.parser();
-    match parser.decode(&body) {
+    let received = match parser.decode(&body) {
         Ok(messages) => messages
             .into_iter()
-            .for_each(|message| connection.receive(message)),
-        Err(error) => connection.defect(error.0),
+            .try_for_each(|message| connection.receive(message)),
+        Err(error) => {
+            connection.defect(error.0);
+            ControlFlow::Continue(())
+        }
+    };
+    if received.is_continue() {
+        let _ = connection.receive(json!({ "_tag": "Eof" }));
     }
-    connection.receive(json!({ "_tag": "Eof" }));
     let response = Response::builder().header("content-type", serialization.content_type());
 
     if !serialization.includes_framing() {

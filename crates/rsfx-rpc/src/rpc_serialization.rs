@@ -146,32 +146,28 @@ impl Parser {
     /// Encodes several messages into one frame, as the HTTP protocol does for unframed
     /// serializations.
     pub fn encode_many(&self, messages: &[Value]) -> Option<String> {
-        if messages.is_empty() {
-            return None;
-        }
         self.encode_value(&Value::Array(messages.to_vec()), true)
     }
 
     fn encode_value(&self, message: &Value, many: bool) -> Option<String> {
         match self.serialization {
             Serialization::Json => Some(stringify(message)),
-            Serialization::Ndjson => match message {
-                Value::Array(items) if many => {
-                    Some(items.iter().map(|item| stringify(item) + "\n").collect())
-                }
-                message => Some(stringify(message) + "\n"),
-            },
+            Serialization::Ndjson => ndjson_lines(message),
             Serialization::JsonRpc => encode_json_rpc_response(message, many, &self.batches)
                 .map(|value| stringify(&value)),
-            Serialization::NdJsonRpc => {
-                encode_json_rpc_response(message, many, &self.batches).map(|value| match value {
-                    Value::Array(items) if many => {
-                        items.iter().map(|item| stringify(item) + "\n").collect()
-                    }
-                    value => stringify(&value) + "\n",
-                })
-            }
+            Serialization::NdJsonRpc => encode_json_rpc_response(message, many, &self.batches)
+                .and_then(|value| ndjson_lines(&value)),
         }
+    }
+}
+
+/// Effect's ndjson encoder writes an array, such as a finished JSON-RPC batch, as one line per
+/// item.
+fn ndjson_lines(message: &Value) -> Option<String> {
+    match message {
+        Value::Array(items) if items.is_empty() => None,
+        Value::Array(items) => Some(items.iter().map(|item| stringify(item) + "\n").collect()),
+        message => Some(stringify(message) + "\n"),
     }
 }
 

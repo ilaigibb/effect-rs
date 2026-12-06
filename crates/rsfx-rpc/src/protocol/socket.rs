@@ -1,6 +1,7 @@
 //! The websocket protocol: Effect's `RpcServer.layerProtocolWebsocket` and
 //! `RpcClient.layerProtocolSocket`. One frame per encoded message, acks supported.
 
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 
 use futures_util::{SinkExt, StreamExt};
@@ -9,6 +10,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_util::sync::CancellationToken;
 
 use crate::rpc_client::{Dispatcher, Transport};
 use crate::rpc_middleware::BoxFuture;
@@ -43,10 +47,18 @@ pub(crate) async fn serve_socket<S>(
     // One parser per connection: JSON-RPC answers a batch with one frame, so encoding needs to
     // know what decoding saw.
     let parser = Arc::new(Mutex::new(serialization.parser()));
+    let stop = CancellationToken::new();
     let writer = tokio::spawn({
         let parser = Arc::clone(&parser);
+        let stop = stop.clone();
         async move {
-            while let Some(outgoing) = outbox.recv().await {
+            loop {
+                let outgoing = tokio::select! {
+                    // Once reading stops nothing new is sent, so flush what is already queued.
+                    _ = stop.cancelled() => outbox.try_recv().ok(),
+                    outgoing = outbox.recv() => outgoing,
+                };
+                let Some(outgoing) = outgoing else { break };
                 let Outgoing::Message(message) = outgoing else {
                     continue;
                 };
@@ -54,9 +66,15 @@ pub(crate) async fn serve_socket<S>(
                     continue;
                 };
                 if sink.send(Message::text(frame)).await.is_err() {
-                    break;
+                    return;
                 }
             }
+            // Effect's socket closes as "going away" when the server stops reading it.
+            let close = CloseFrame {
+                code: CloseCode::Away,
+                reason: "".into(),
+            };
+            let _ = sink.send(Message::Close(Some(close))).await;
         }
     });
     while let Some(Ok(frame)) = source.next().await {
@@ -64,15 +82,22 @@ pub(crate) async fn serve_socket<S>(
             continue;
         };
         let decoded = parser.lock().unwrap().decode(&text);
-        match decoded {
+        let received = match decoded {
             Ok(messages) => messages
                 .into_iter()
-                .for_each(|message| connection.receive(message)),
-            Err(error) => connection.defect(error.0),
+                .try_for_each(|message| connection.receive(message)),
+            Err(error) => {
+                connection.defect(error.0);
+                ControlFlow::Continue(())
+            }
+        };
+        if received.is_break() {
+            break;
         }
     }
     drop(connection);
-    writer.abort();
+    stop.cancel();
+    let _ = writer.await;
 }
 
 struct SocketTransport {

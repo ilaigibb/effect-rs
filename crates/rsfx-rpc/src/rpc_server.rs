@@ -9,6 +9,7 @@ use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::marker::PhantomData;
+use std::ops::ControlFlow;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -284,6 +285,7 @@ impl RpcServer {
             outbox,
             options,
             interruptor,
+            disconnected: AtomicBool::new(false),
             state: Mutex::new(ConnState::default()),
         });
         self.inner
@@ -335,6 +337,9 @@ struct Conn {
     outbox: mpsc::UnboundedSender<Outgoing>,
     options: ConnectionOptions,
     interruptor: FiberId,
+    /// Set when the transport drops the connection. Like Effect, nothing is sent after that,
+    /// not even the Exits of the requests it interrupts.
+    disconnected: AtomicBool,
     state: Mutex<ConnState>,
 }
 
@@ -350,6 +355,9 @@ struct ConnState {
 
 impl Conn {
     fn send(&self, message: Value) {
+        if self.disconnected.load(Ordering::Acquire) {
+            return;
+        }
         let _ = self.outbox.send(Outgoing::Message(message));
     }
 
@@ -393,15 +401,18 @@ impl Connection {
     }
 
     /// Handles one decoded client message. Call it in the order messages arrived.
-    pub fn receive(&self, message: Value) {
+    ///
+    /// `Break` means Effect would stop reading this connection: the client sent something
+    /// after `Eof` that it cannot take. The transport should close it.
+    pub fn receive(&self, message: Value) -> ControlFlow<()> {
         let tag = message.get("_tag");
         match tag.and_then(Value::as_str) {
-            Some("Request") => self.request(message),
+            Some("Request") => return self.request(message),
             Some("Ping") => self.conn.send(json!({ "_tag": "Pong" })),
             Some("Eof") => {
                 let mut state = self.conn.state.lock().unwrap();
                 if self.dropped_after_end(&state, None) {
-                    return;
+                    return ControlFlow::Break(());
                 }
                 state.ended = true;
                 if state.fibers.is_empty() {
@@ -412,7 +423,7 @@ impl Connection {
                 let request_id = message.get("requestId").and_then(RequestId::from_value);
                 let state = self.conn.state.lock().unwrap();
                 if self.dropped_after_end(&state, request_id.as_ref()) {
-                    return;
+                    return ControlFlow::Break(());
                 }
                 if let Some(latch) = request_id.and_then(|id| state.latches.get(&id)) {
                     latch.open();
@@ -422,7 +433,7 @@ impl Connection {
                 let request_id = message.get("requestId").and_then(RequestId::from_value);
                 let state = self.conn.state.lock().unwrap();
                 if self.dropped_after_end(&state, request_id.as_ref()) {
-                    return;
+                    return ControlFlow::Break(());
                 }
                 // With no request to interrupt, Effect's reply has no encoder and is dropped.
                 if let Some(fiber) = request_id.and_then(|id| state.fibers.get(&id)) {
@@ -433,15 +444,16 @@ impl Connection {
                 .conn
                 .send_defect(format!("Unknown request tag: {}", js_display(tag)).into()),
         }
+        ControlFlow::Continue(())
     }
 
-    /// After `Eof`, Effect ignores everything except acks and interrupts for live requests.
+    /// After `Eof`, Effect takes nothing but acks and interrupts for live requests.
     fn dropped_after_end(&self, state: &ConnState, request_id: Option<&RequestId>) -> bool {
         self.server.inner.shutdown.load(Ordering::Acquire)
             || (state.ended && request_id.is_none_or(|id| !state.fibers.contains_key(id)))
     }
 
-    fn request(&self, message: Value) {
+    fn request(&self, message: Value) -> ControlFlow<()> {
         let conn = &self.conn;
         let inner = &self.server.inner;
         let is_notification = message.get("isNotification") == Some(&Value::Bool(true));
@@ -455,7 +467,8 @@ impl Connection {
                 Some(id) => id,
                 None => {
                     let id = js_display(message.get("id"));
-                    return conn.send_defect(format!("Invalid request id: {id}").into());
+                    conn.send_defect(format!("Invalid request id: {id}").into());
+                    return ControlFlow::Continue(());
                 }
             }
         };
@@ -466,6 +479,7 @@ impl Connection {
             } else {
                 conn.send_exit(&request_id, die_exit(defect));
             }
+            ControlFlow::Continue(())
         };
         let Some((&tag, handler)) = tag_value
             .as_str()
@@ -537,8 +551,11 @@ impl Connection {
         if !is_notification {
             state.pending.insert(request_id.clone());
         }
-        if self.dropped_after_end(&state, None) || state.fibers.contains_key(&request_id) {
-            return;
+        if self.dropped_after_end(&state, None) {
+            return ControlFlow::Break(());
+        }
+        if state.fibers.contains_key(&request_id) {
+            return ControlFlow::Continue(());
         }
         let is_discard = !is_notification && message.get("discard") == Some(&Value::Bool(true));
         let silent = is_notification || is_discard;
@@ -620,11 +637,13 @@ impl Connection {
                 conn.end_client(&mut state);
             }
         });
+        ControlFlow::Continue(())
     }
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
+        self.conn.disconnected.store(true, Ordering::Release);
         self.conn.interrupt_all();
         self.server
             .inner
