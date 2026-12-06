@@ -543,7 +543,10 @@ impl Connection {
         } else {
             Some(RpcSpan::root())
         };
-        let payload = message.get("payload").cloned().unwrap_or(Value::Null);
+        // Effect decodes an absent payload as `undefined`, which even a void payload rejects.
+        let Some(payload) = message.get("payload").cloned() else {
+            return reject("Expected a payload, got undefined".into());
+        };
         let middlewares: Vec<_> = inner
             .middlewares
             .iter()
