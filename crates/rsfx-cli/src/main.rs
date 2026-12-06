@@ -5,6 +5,9 @@
 //! rsfx rust --doc export.json --out src/contracts.rs
 //! rsfx ts --example contracts [--package my-crate] --out src/contracts.ts
 //! rsfx ts --doc export.json --out src/contracts.ts
+//! rsfx check                    can every `import!` cross, and is the cache stale
+//! rsfx show <specifier|file|name>
+//! rsfx watch                    regenerate the `import!` cache on every save
 //! ```
 //!
 //! A Rust crate exposes its contracts with a small example program that prints an
@@ -17,9 +20,14 @@ use std::process::{Command, ExitCode, Stdio};
 
 use rsfx::schema::MultiDocument;
 
+mod import;
+
 const USAGE: &str = "usage:
   rsfx rust (--from <module.ts> [--names A,B] | --doc <export.json>) [--out <file.rs>]
   rsfx ts (--example <name> [--package <crate>] | --doc <export.json>) [--out <file.ts>]
+  rsfx check                         can every `import!` cross; is the cache stale
+  rsfx show <specifier|file|name>    print a generated file of the `import!` cache
+  rsfx watch                         regenerate the `import!` cache on every save
 
 options:
   --codegen <cli.ts>   path to @rsfx/codegen's cli.ts (default: found in node_modules or packages/codegen)";
@@ -36,6 +44,7 @@ fn main() -> ExitCode {
 
 struct Args {
     command: String,
+    positional: Vec<String>,
     options: Vec<(String, String)>,
 }
 
@@ -44,16 +53,22 @@ impl Args {
         let mut raw = raw.into_iter();
         let command = raw.next().ok_or(USAGE)?;
         let mut options = Vec::new();
+        let mut positional = Vec::new();
         while let Some(flag) = raw.next() {
-            let name = flag
-                .strip_prefix("--")
-                .ok_or_else(|| format!("unexpected argument `{flag}`\n\n{USAGE}"))?;
+            let Some(name) = flag.strip_prefix("--") else {
+                positional.push(flag);
+                continue;
+            };
             let value = raw
                 .next()
                 .ok_or_else(|| format!("`--{name}` needs a value"))?;
             options.push((name.to_string(), value));
         }
-        Ok(Self { command, options })
+        Ok(Self {
+            command,
+            positional,
+            options,
+        })
     }
 
     fn get(&self, name: &str) -> Option<&str> {
@@ -66,7 +81,19 @@ impl Args {
 
 fn run(raw: Vec<String>) -> Result<(), String> {
     let args = Args::parse(raw)?;
+    if let Some(argument) = args.positional.get(usize::from(args.command == "show")) {
+        return Err(format!("unexpected argument `{argument}`\n\n{USAGE}"));
+    }
     let output = match args.command.as_str() {
+        "check" => return import::check(),
+        "watch" => return import::watch(),
+        "show" => {
+            let query = args
+                .positional
+                .first()
+                .ok_or("usage: rsfx show <specifier|file|name>")?;
+            return import::show(query);
+        }
         "rust" => {
             let export = match (args.get("from"), args.get("doc")) {
                 (Some(module), None) => {
