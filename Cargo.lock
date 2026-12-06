@@ -173,10 +173,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
+
+[[package]]
 name = "rsfx"
 version = "0.1.0"
 dependencies = [
+ "regex-lite",
+ "rsfx-macros",
  "serde",
+ "serde_json",
  "tokio",
  "tokio-util",
  "tracing",
@@ -204,6 +213,11 @@ dependencies = [
 [[package]]
 name = "rsfx-macros"
 version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "rsfx-rpc"

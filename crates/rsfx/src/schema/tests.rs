@@ -1,0 +1,136 @@
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{self as schema, BigInt, DateTimeUtc, Schema, StringInt, TaggedOption, Uint8Array};
+
+#[derive(Schema, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct User {
+    #[schema(check(is_min_length(1)))]
+    display_name: String,
+    #[schema(safe_int)]
+    age: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nickname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(optional_key)]
+    team: Option<String>,
+    manager: Option<String>,
+}
+
+#[test]
+fn struct_rules_follow_effect_not_serde() {
+    let valid = json!({ "displayName": "Ada", "age": 36, "manager": null });
+    let user: User = schema::decode(valid.clone()).unwrap();
+    assert_eq!(schema::encode(&user).unwrap(), valid);
+
+    // Serde would accept every one of these; Effect rejects them.
+    let rejected = [
+        json!({ "displayName": "", "age": 36, "manager": null }),
+        json!({ "displayName": "Ada", "age": 36 }),
+        json!({ "displayName": "Ada", "age": 36.5, "manager": null }),
+        json!({ "displayName": "Ada", "age": 9_007_199_254_740_992_u64, "manager": null }),
+        json!({ "displayName": "Ada", "age": 36, "manager": null, "team": null }),
+    ];
+    for value in rejected {
+        assert!(schema::decode::<User>(value.clone()).is_err(), "{value}");
+    }
+    // `Schema.optional` takes `null` as `undefined`; extra keys are ignored like Effect does.
+    let lenient = json!({ "displayName": "Ada", "age": 1, "manager": "Bo", "nickname": null, "extra": 1 });
+    assert_eq!(schema::decode::<User>(lenient).unwrap().nickname, None);
+}
+
+#[test]
+fn encode_refuses_what_effect_would_reject() {
+    let user = User { display_name: String::new(), age: 1, nickname: None, team: None, manager: None };
+    assert!(schema::encode(&user).is_err());
+    assert!(schema::encode(&f64::NAN).is_err());
+}
+
+#[derive(Schema, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(tag = "_tag")]
+enum Shape {
+    Circle { radius: f64 },
+    Square { side: f64 },
+    Empty,
+}
+
+#[derive(Schema, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum Mode {
+    ReadOnly,
+    ReadWrite,
+}
+
+#[test]
+fn enums_describe_their_serde_representation() {
+    let shape = Shape::Circle { radius: 1.5 };
+    let json = schema::encode(&shape).unwrap();
+    assert_eq!(json, json!({ "_tag": "Circle", "radius": 1.5 }));
+    assert_eq!(schema::decode::<Shape>(json).unwrap(), shape);
+    assert!(schema::decode::<Shape>(json!({ "_tag": "Circle" })).is_err());
+    assert_eq!(schema::decode::<Mode>(json!("read-only")).unwrap(), Mode::ReadOnly);
+    assert!(schema::decode::<Mode>(json!("ReadOnly")).is_err());
+}
+
+#[derive(Schema, Serialize, Deserialize)]
+struct Tree {
+    value: f64,
+    children: Vec<Tree>,
+}
+
+#[test]
+fn recursion_is_a_suspended_reference() {
+    let document = schema::document::<Tree>();
+    assert_eq!(document.representation, schema::Representation::reference("Tree"));
+    let tree = serde_json::to_value(&document.references["Tree"]).unwrap();
+    assert_eq!(tree["propertySignatures"][1]["type"]["rest"][0], json!({ "_tag": "Suspend", "checks": [], "thunk": { "_tag": "Reference", "$ref": "Tree" } }));
+    let nested = json!({ "value": 1, "children": [{ "value": 2, "children": [{ "value": "x", "children": [] }] }] });
+    assert!(schema::decode::<Tree>(nested).is_err());
+}
+
+#[derive(Schema, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(transparent)]
+#[schema(check(is_pattern("^[a-z]+$")))]
+struct Slug(String);
+
+#[test]
+fn newtypes_are_named_and_carry_their_checks() {
+    assert_eq!(schema::document::<Slug>().representation, schema::Representation::reference("Slug"));
+    assert!(schema::decode::<Slug>(json!("abc")).is_ok());
+    assert!(schema::decode::<Slug>(json!("ABC")).is_err());
+}
+
+#[test]
+fn ready_made_types_use_effect_json_forms() {
+    let bytes = Uint8Array(vec![1, 2, 255]);
+    assert_eq!(schema::encode(&bytes).unwrap(), json!("AQL/"));
+    let date: DateTimeUtc = schema::decode(json!("2020-01-01T00:00:00+02:00")).unwrap();
+    assert_eq!(schema::encode(&date).unwrap(), json!("2019-12-31T22:00:00.000Z"));
+    let big: BigInt = schema::decode(json!("-007")).unwrap();
+    assert_eq!(schema::encode(&big).unwrap(), json!("-7"));
+    let wide = StringInt(u64::MAX);
+    assert_eq!(schema::encode(&wide).unwrap(), json!("18446744073709551615"));
+    assert!(schema::decode::<StringInt<u64>>(json!("-1")).is_err());
+    let some: TaggedOption<u8> = schema::decode(json!({ "_tag": "Some", "value": 3 })).unwrap();
+    assert_eq!(some, TaggedOption::Some(3));
+    assert!(schema::decode::<TaggedOption<u8>>(json!({ "_tag": "Some", "value": 300 })).is_err());
+}
+
+#[test]
+fn numbers_accept_effect_non_finite_strings_but_serde_cannot_hold_them() {
+    let parser = schema::parser::<f64>().unwrap();
+    assert!(parser.validate(&json!("NaN")).is_ok());
+    assert!(schema::decode::<f64>(json!("NaN")).is_err());
+}
+
+#[test]
+fn unsupported_checks_fail_when_the_parser_is_built() {
+    let document = schema::Document {
+        representation: schema::Representation::string()
+            .with_checks([schema::Check::filter("my/custom", serde_json::Value::Null)])
+            .unwrap(),
+        references: Default::default(),
+    };
+    assert!(matches!(schema::Parser::new(document), Err(schema::SchemaError::Unsupported(_))));
+}

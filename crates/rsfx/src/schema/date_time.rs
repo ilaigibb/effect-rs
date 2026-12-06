@@ -1,0 +1,222 @@
+//! `DateTimeUtc`: a UTC instant that crosses the wire as Effect's `Schema.DateTimeUtc` does, an ISO
+//! 8601 string such as `"2024-05-01T12:00:00.000Z"`.
+//!
+//! Effect parses with JavaScript's `Date`, which also accepts informal forms (`"Jan 1 2020"`).
+//! Rust accepts the ISO 8601 forms only; Effect itself always writes ISO, so values Effect sends
+//! always decode.
+
+use std::fmt;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// Milliseconds in JavaScript's `Date` range (±100,000,000 days from the epoch).
+const MAX_MILLIS: i64 = 8_640_000_000_000_000;
+
+/// A UTC instant with millisecond precision, the precision of JavaScript's `Date`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DateTimeUtc {
+    epoch_millis: i64,
+}
+
+impl DateTimeUtc {
+    /// `None` outside JavaScript's `Date` range.
+    pub fn from_epoch_millis(epoch_millis: i64) -> Option<Self> {
+        (epoch_millis.abs() <= MAX_MILLIS).then_some(Self { epoch_millis })
+    }
+
+    pub fn epoch_millis(self) -> i64 {
+        self.epoch_millis
+    }
+
+    pub fn now() -> Self {
+        let since_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        Self { epoch_millis: since_epoch.as_millis() as i64 }
+    }
+}
+
+impl fmt::Display for DateTimeUtc {
+    /// `Date.prototype.toISOString`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let days = self.epoch_millis.div_euclid(86_400_000);
+        let millis_of_day = self.epoch_millis.rem_euclid(86_400_000);
+        let (year, month, day) = civil_from_days(days);
+        let (hour, minute) = (millis_of_day / 3_600_000, millis_of_day / 60_000 % 60);
+        let (second, millis) = (millis_of_day / 1000 % 60, millis_of_day % 1000);
+        match year {
+            0..=9999 => write!(f, "{year:04}")?,
+            year if year < 0 => write!(f, "-{:06}", -year)?,
+            year => write!(f, "+{year:06}")?,
+        }
+        write!(f, "-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+    }
+}
+
+impl Serialize for DateTimeUtc {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for DateTimeUtc {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        parse_millis(&text)
+            .map(|epoch_millis| Self { epoch_millis })
+            .ok_or_else(|| serde::de::Error::custom(format!("Expected a valid UTC DateTime string, got {text:?}")))
+    }
+}
+
+/// Parses the ISO 8601 forms JavaScript's `Date` accepts. Forms without an offset are read as UTC.
+pub(crate) fn parse_millis(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    let mut cursor = 0;
+    let number = |cursor: &mut usize, width: usize| -> Option<i64> {
+        let slice = bytes.get(*cursor..*cursor + width)?;
+        if !slice.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        *cursor += width;
+        std::str::from_utf8(slice).ok()?.parse().ok()
+    };
+    let expect = |cursor: &mut usize, byte: u8| -> bool {
+        let ok = bytes.get(*cursor) == Some(&byte);
+        if ok {
+            *cursor += 1;
+        }
+        ok
+    };
+    let year = match bytes.first()? {
+        b'+' | b'-' => {
+            let negative = bytes[0] == b'-';
+            cursor = 1;
+            let year = number(&mut cursor, 6)?;
+            if negative && year == 0 {
+                return None;
+            }
+            if negative { -year } else { year }
+        }
+        _ => number(&mut cursor, 4)?,
+    };
+    let (mut month, mut day) = (1, 1);
+    if expect(&mut cursor, b'-') {
+        month = number(&mut cursor, 2)?;
+        if expect(&mut cursor, b'-') {
+            day = number(&mut cursor, 2)?;
+        }
+    }
+    let (mut hour, mut minute, mut second, mut millis) = (0, 0, 0, 0);
+    let mut offset_minutes = 0;
+    if expect(&mut cursor, b'T') {
+        hour = number(&mut cursor, 2)?;
+        if !expect(&mut cursor, b':') {
+            return None;
+        }
+        minute = number(&mut cursor, 2)?;
+        if expect(&mut cursor, b':') {
+            second = number(&mut cursor, 2)?;
+            if expect(&mut cursor, b'.') {
+                let start = cursor;
+                while bytes.get(cursor).is_some_and(u8::is_ascii_digit) {
+                    cursor += 1;
+                }
+                let fraction = &text[start..cursor];
+                if fraction.is_empty() {
+                    return None;
+                }
+                let padded = format!("{:0<3}", &fraction[..fraction.len().min(3)]);
+                millis = padded.parse().ok()?;
+            }
+        }
+        match bytes.get(cursor) {
+            Some(b'Z') => cursor += 1,
+            Some(sign @ (b'+' | b'-')) => {
+                let negative = *sign == b'-';
+                cursor += 1;
+                let offset_hour = number(&mut cursor, 2)?;
+                if !expect(&mut cursor, b':') {
+                    return None;
+                }
+                let offset_minute = number(&mut cursor, 2)?;
+                if offset_hour > 23 || offset_minute > 59 {
+                    return None;
+                }
+                offset_minutes = (offset_hour * 60 + offset_minute) * if negative { -1 } else { 1 };
+            }
+            _ => {}
+        }
+    }
+    if cursor != bytes.len() {
+        return None;
+    }
+    let valid_time = hour < 24 && minute < 60 && second < 60 || (hour == 24 && minute == 0 && second == 0 && millis == 0);
+    if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) || !valid_time {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    let millis = days * 86_400_000 + ((hour * 60 + minute - offset_minutes) * 60 + second) * 1000 + millis;
+    (millis.abs() <= MAX_MILLIS).then_some(millis)
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+// Howard Hinnant's civil calendar algorithms.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days - era * 146_097;
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_like_to_iso_string() {
+        let cases = [
+            (0, "1970-01-01T00:00:00.000Z"),
+            (-1, "1969-12-31T23:59:59.999Z"),
+            (MAX_MILLIS, "+275760-09-13T00:00:00.000Z"),
+            (-MAX_MILLIS, "-271821-04-20T00:00:00.000Z"),
+            (-62_198_755_200_000, "-000001-01-01T00:00:00.000Z"),
+        ];
+        for (millis, iso) in cases {
+            let date = DateTimeUtc::from_epoch_millis(millis).unwrap();
+            assert_eq!(date.to_string(), iso);
+            assert_eq!(parse_millis(iso), Some(millis), "{iso}");
+        }
+    }
+
+    #[test]
+    fn parses_iso_forms_and_offsets() {
+        assert_eq!(parse_millis("2020-01-01"), parse_millis("2020-01-01T00:00:00.000Z"));
+        assert_eq!(parse_millis("2020-01-01T02:00+02:00"), parse_millis("2020-01-01T00:00Z"));
+        assert_eq!(parse_millis("2020-02-30"), None);
+        assert_eq!(parse_millis("-000000-01-01"), None);
+        assert_eq!(parse_millis("Jan 1 2020"), None);
+    }
+}

@@ -1,5 +1,11 @@
 //! Rust Effects (`rsfx`): idiomatic Effect patterns for Rust built on Tokio.
 
+extern crate self as rsfx;
+
+#[cfg(feature = "codegen")]
+pub mod codegen;
+pub mod schema;
+
 use std::fmt;
 
 use serde::{Deserialize, Serialize};

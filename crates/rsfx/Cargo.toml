@@ -7,8 +7,15 @@ repository.workspace = true
 homepage.workspace = true
 description = "Rust Effects: idiomatic Effect patterns for Rust with native effect/rpc and effect/Schema interop."
 
+[features]
+# Rust code generation from a SchemaRepresentation document. Only the `rsfx` command needs it.
+codegen = []
+
 [dependencies]
+rsfx-macros.workspace = true
+regex-lite = "0.1"
 serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
