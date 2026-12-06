@@ -6,13 +6,20 @@ use std::time::{Duration, Instant};
 use rsfx_build::{Config, Generated, World};
 
 /// The workspace as cargo sees it, from `cargo metadata` (which never runs rustc).
-struct Workspace {
-    target: PathBuf,
-    /// Directory of each member crate.
-    crates: Vec<PathBuf>,
+pub(crate) struct Workspace {
+    pub root: PathBuf,
+    pub target: PathBuf,
+    pub crates: Vec<Crate>,
 }
 
-fn workspace() -> Result<Workspace, String> {
+pub(crate) struct Crate {
+    pub name: String,
+    pub dir: PathBuf,
+    /// Root files of the library and binaries, where `#[macro_use] extern crate rsfx;` goes.
+    pub roots: Vec<PathBuf>,
+}
+
+pub(crate) fn workspace() -> Result<Workspace, String> {
     let output = std::process::Command::new("cargo")
         .args(["metadata", "--format-version", "1", "--no-deps"])
         .output()
@@ -22,18 +29,43 @@ fn workspace() -> Result<Workspace, String> {
     }
     let metadata: serde_json::Value =
         serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
-    let target = metadata["target_directory"]
-        .as_str()
-        .ok_or("cargo metadata has no target directory")?;
+    let path = |key: &str| {
+        metadata[key]
+            .as_str()
+            .map(PathBuf::from)
+            .ok_or_else(|| format!("cargo metadata has no {key}"))
+    };
     let crates = metadata["packages"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|package| package["manifest_path"].as_str())
-        .filter_map(|manifest| Path::new(manifest).parent().map(Path::to_path_buf))
+        .filter_map(|package| {
+            let dir = Path::new(package["manifest_path"].as_str()?)
+                .parent()?
+                .to_path_buf();
+            let roots = package["targets"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|target| {
+                    target["kind"].as_array().is_some_and(|kinds| {
+                        kinds.iter().any(|kind| {
+                            ["lib", "rlib", "bin"].contains(&kind.as_str().unwrap_or(""))
+                        })
+                    })
+                })
+                .filter_map(|target| target["src_path"].as_str().map(PathBuf::from))
+                .collect();
+            Some(Crate {
+                name: package["name"].as_str()?.to_string(),
+                dir,
+                roots,
+            })
+        })
         .collect();
     Ok(Workspace {
-        target: PathBuf::from(target),
+        root: path("workspace_root")?,
+        target: path("target_directory")?,
         crates,
     })
 }
@@ -78,13 +110,23 @@ pub fn check() -> Result<(), String> {
     let world = current_world(&config)?;
     let generated = rsfx_build::emit::generate(&world, &config.cache)?;
     let mut imports = 0;
-    for crate_dir in &workspace.crates {
+    for krate in &workspace.crates {
+        let crate_dir = &krate.dir;
+        let set_up = krate.roots.iter().all(|root| has_macro_use(root));
         for file in rust_files(crate_dir) {
             let Ok(text) = std::fs::read_to_string(&file) else {
                 continue;
             };
             for import in find_imports(&text) {
                 imports += import.names.len();
+                if import.bare && !set_up {
+                    problems.push(format!(
+                        "{}:{}: bare `import!` needs `#[macro_use] extern crate rsfx;` at the crate root. Fix: run `rsfx init` in {}, or write `rsfx::import!`",
+                        file.display(),
+                        import.line,
+                        crate_dir.display()
+                    ));
+                }
                 for name in &import.names {
                     let at = format!("{}:{}", file.display(), import.line);
                     match lookup(&generated, &import.specifier, crate_dir, name) {
@@ -280,8 +322,18 @@ fn lookup(
 
 struct FoundImport {
     line: usize,
+    /// Written `import!` rather than `rsfx::import!`.
+    bare: bool,
     names: Vec<String>,
     specifier: String,
+}
+
+/// Whether a crate root has `#[macro_use] extern crate rsfx;`, which makes bare `import!` work.
+pub(crate) fn has_macro_use(root: &Path) -> bool {
+    std::fs::read_to_string(root).is_ok_and(|text| {
+        let flat: String = text.split_whitespace().collect();
+        flat.contains("#[macro_use]externcratersfx;")
+    })
 }
 
 /// `import!({ A, B as C } from "spec")` calls in Rust source, found by text.
@@ -290,6 +342,7 @@ fn find_imports(text: &str) -> Vec<FoundImport> {
     let mut rest = text;
     while let Some(at) = rest.find("import!") {
         let offset = text.len() - rest.len() + at;
+        let bare = !text[..offset].ends_with("::");
         rest = &rest[at + "import!".len()..];
         let Some(open) = rest.find('{') else { break };
         let Some(close) = rest.find('}') else { break };
@@ -310,6 +363,7 @@ fn find_imports(text: &str) -> Vec<FoundImport> {
             .collect();
         found.push(FoundImport {
             line: text[..offset].lines().count().max(1),
+            bare,
             names,
             specifier: after[start + 1..start + 1 + end].to_string(),
         });
@@ -362,5 +416,6 @@ mod tests {
             )
         );
         assert_eq!((found[1].line, found[1].specifier.as_str()), (4, "../a.ts"));
+        assert!(found[0].bare && !found[1].bare);
     }
 }

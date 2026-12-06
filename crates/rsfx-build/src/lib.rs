@@ -71,7 +71,7 @@ fn remove_stale(directory: &Path, keep: &[&Path]) {
     }
 }
 
-const NOT_CONFIGURED: &str = "no TypeScript packages are configured for `rsfx::import!`. Fix: add to .cargo/config.toml: [env] RSFX_CONTRACTS = { value = \"packages/contracts\", relative = true }";
+const NOT_CONFIGURED: &str = "no TypeScript packages are configured for `rsfx::import!`. Fix: run `rsfx init --contracts <dir of your contracts package>`, or add to .cargo/config.toml: [env] RSFX_CONTRACTS = { value = \"packages/contracts\", relative = true }";
 
 /// The `rsfx-ts` build script. It never fails the build: a problem becomes a compile error at
 /// each `import!`, where the user looks.
