@@ -4,6 +4,7 @@ members = [
     "crates/rsfx",
     "crates/rsfx-macros",
     "crates/rsfx-rpc",
+    "crates/rsfx-socket",
     "crates/rsfx-http",
     "crates/rsfx-http-api",
     "crates/rsfx-cli",
@@ -22,6 +23,7 @@ homepage = "https://github.com/ilaigibb/rsfx"
 rsfx = { path = "crates/rsfx", version = "0.1.0" }
 rsfx-macros = { path = "crates/rsfx-macros", version = "0.1.0" }
 rsfx-rpc = { path = "crates/rsfx-rpc", version = "0.1.0" }
+rsfx-socket = { path = "crates/rsfx-socket", version = "0.1.0" }
 rsfx-http = { path = "crates/rsfx-http", version = "0.1.0" }
 rsfx-http-api = { path = "crates/rsfx-http-api", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
