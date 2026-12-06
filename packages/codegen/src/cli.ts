@@ -3,11 +3,15 @@
 //
 //   rsfx-codegen dump <module.ts> [Name ...]   print the document of a module's schemas
 //   rsfx-codegen ts [export.json]               print TypeScript for a document (stdin if omitted)
+//   rsfx-codegen import <package dir ...>       describe contract packages for `rsfx::import!`
+//   rsfx-codegen serve                          answer one `import` per stdin line (`rsfx watch`)
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { collectSchemas } from "./contracts.ts";
 import { toExport, toTypeScript, type ExportJson } from "./document.ts";
+import { importPackages } from "./import.ts";
 import { loadModule } from "./load.ts";
 
 const [command, ...args] = process.argv.slice(2);
@@ -32,12 +36,41 @@ async function main(): Promise<void> {
       process.stdout.write(toTypeScript(JSON.parse(text) as ExportJson));
       return;
     }
+    case "import": {
+      if (args.length === 0) throw new Error("usage: rsfx-codegen import <package dir ...>");
+      process.stdout.write(JSON.stringify(await importPackages(args)));
+      if (process.env.RSFX_STATS) printStats();
+      return;
+    }
+    case "serve": {
+      // Each line is a JSON array of package directories; each answer one line of JSON.
+      const lines = createInterface({ input: process.stdin });
+      for await (const line of lines) {
+        try {
+          const result = await importPackages(JSON.parse(line) as Array<string>);
+          process.stdout.write(`${JSON.stringify({ ok: result })}\n`);
+        } catch (error) {
+          process.stdout.write(`${JSON.stringify({ error: message(error) })}\n`);
+        }
+      }
+      return;
+    }
     default:
-      throw new Error("usage: rsfx-codegen <dump|ts> ...");
+      throw new Error("usage: rsfx-codegen <dump|ts|import|serve> ...");
   }
 }
 
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function printStats(): void {
+  const ms = Math.round(performance.now());
+  const peakMb = Math.round(process.resourceUsage().maxRSS / 1024);
+  console.error(`rsfx-codegen: ${ms} ms, peak ${peakMb} MB`);
+}
+
 main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : error);
+  console.error(message(error));
   process.exit(1);
 });
