@@ -4,9 +4,12 @@ members = [
     "crates/rsfx",
     "crates/rsfx-macros",
     "crates/rsfx-rpc",
+    "crates/rsfx-http",
+    "crates/rsfx-http-api",
+    "crates/rsfx-cli",
 ]
 # Reference sources contain their own Cargo workspaces. Keep cargo out of them.
-exclude = [".repos"]
+exclude = [".repos", ".test-repos"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +22,8 @@ homepage = "https://github.com/ilaigibb/rsfx"
 rsfx = { path = "crates/rsfx", version = "0.1.0" }
 rsfx-macros = { path = "crates/rsfx-macros", version = "0.1.0" }
 rsfx-rpc = { path = "crates/rsfx-rpc", version = "0.1.0" }
+rsfx-http = { path = "crates/rsfx-http", version = "0.1.0" }
+rsfx-http-api = { path = "crates/rsfx-http-api", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }

@@ -1,0 +1,11 @@
+[package]
+name = "rsfx-http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "rsfx counterpart of effect/http: HTTP server and client plumbing shared by rsfx-rpc and rsfx-http-api."
+
+[dependencies]
+rsfx.workspace = true

@@ -183,6 +183,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsfx-cli"
+version = "0.1.0"
+
+[[package]]
+name = "rsfx-http"
+version = "0.1.0"
+dependencies = [
+ "rsfx",
+]
+
+[[package]]
+name = "rsfx-http-api"
+version = "0.1.0"
+dependencies = [
+ "rsfx",
+ "rsfx-http",
+]
+
+[[package]]
 name = "rsfx-macros"
 version = "0.1.0"
 

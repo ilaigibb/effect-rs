@@ -1,0 +1,14 @@
+[package]
+name = "rsfx-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The rsfx command: generates each language's copy of a contract."
+
+[[bin]]
+name = "rsfx"
+path = "src/main.rs"
+
+[dependencies]
