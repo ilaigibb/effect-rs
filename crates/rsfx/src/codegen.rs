@@ -1,6 +1,7 @@
 //! Rust code generation from an Effect `SchemaRepresentation` document: the Rust copy of a schema
-//! whose home is TypeScript. The output derives `Schema` and serde, so the generated types describe
-//! themselves back as an equivalent document and keep the same checks.
+//! whose home is TypeScript. Types are plain Rust. Each embeds its exact representation (checks
+//! included) and gets a small non-generic `JsonCodec` impl, so the output costs rustc little; see
+//! `rsfx::schema::codec`.
 //!
 //! Anything without a faithful Rust form fails here with a message naming the schema and the fix,
 //! rather than generating a type that would accept or send different values.
@@ -61,24 +62,6 @@ pub fn generate(
     }
 }
 
-/// What a representation maps to: a Rust type, plus checks that must sit on this exact node.
-struct Mapped {
-    ty: String,
-    checks: Vec<String>,
-    /// The type mentions a 64-bit integer, so its field needs `#[schema(safe_int)]`.
-    wide: bool,
-}
-
-impl Mapped {
-    fn plain(ty: impl Into<String>) -> Self {
-        Self {
-            ty: ty.into(),
-            checks: Vec::new(),
-            wide: false,
-        }
-    }
-}
-
 struct Generator<'a> {
     references: &'a BTreeMap<String, Representation>,
     /// Rust item name for each reference, assigned on first use.
@@ -87,6 +70,8 @@ struct Generator<'a> {
     /// Generated string types, which also derive `Eq`, `Hash` and `Ord` so they can key maps.
     ordered: HashSet<String>,
     items: Vec<String>,
+    /// Each generated type with the representation it embeds, in `SCHEMAS` order.
+    schemas: Vec<(String, Representation)>,
 }
 
 type Result<T> = std::result::Result<T, CodegenError>;
@@ -98,8 +83,98 @@ fn fail<T>(path: &str, message: impl Into<String>) -> Result<T> {
     })
 }
 
-const DERIVES: &str = "#[derive(Clone, Debug, PartialEq, ::serde::Serialize, ::serde::Deserialize, ::rsfx::schema::Schema)]";
-const ORDERED_DERIVES: &str = "#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::serde::Serialize, ::serde::Deserialize, ::rsfx::schema::Schema)]";
+const DERIVES: &str = "#[derive(Clone, Debug, PartialEq)]";
+const ORDERED_DERIVES: &str = "#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]";
+
+/// How a struct field reads from and writes to its object key.
+enum FieldKind {
+    Required,
+    /// `Schema.optional`: a missing key or `null` is `None`.
+    Optional,
+    /// `Schema.optionalKey`: only a missing key is `None`.
+    OptionalKey,
+    /// The keys an index signature takes.
+    Rest,
+}
+
+struct Field {
+    ident: String,
+    ty: String,
+    key: String,
+    kind: FieldKind,
+}
+
+impl Field {
+    fn decode(&self) -> String {
+        let key = &self.key;
+        let read = match self.kind {
+            FieldKind::Required => format!("object.required({key:?})?"),
+            FieldKind::Optional => format!("object.optional({key:?})?"),
+            FieldKind::OptionalKey => format!("object.optional_key({key:?})?"),
+            FieldKind::Rest => "object.rest()?".into(),
+        };
+        format!("{}: {read}", self.ident)
+    }
+
+    /// Writes the field held in `value` (`&self.name`, or a binding of a variant's fields).
+    fn encode(&self, value: &str) -> String {
+        let key = &self.key;
+        match self.kind {
+            FieldKind::Required => format!("object.required({key:?}, {value});"),
+            FieldKind::Optional | FieldKind::OptionalKey => {
+                format!("object.optional({key:?}, {value});")
+            }
+            FieldKind::Rest => format!("object.rest({value});"),
+        }
+    }
+}
+
+const CODEC: &str = "::rsfx::schema::codec";
+
+/// The `JsonCodec` impl of `name` from the bodies of its two methods.
+fn codec_impl(name: &str, decode: &str, encode: &str) -> String {
+    format!(
+        "impl ::rsfx::schema::JsonCodec for {name} {{\n    fn from_json(json: {CODEC}::Value) -> ::std::result::Result<Self, ::rsfx::schema::SchemaError> {{\n{decode}    }}\n    fn to_json(&self) -> {CODEC}::Value {{\n{encode}    }}\n}}\n"
+    )
+}
+
+/// `from_json` of an object: `tag` checks the struct's tag, then `build` names the fields.
+fn object_decode(tag: Option<(&str, &str)>, build: &str, fields: &[Field]) -> String {
+    let binding = match fields.is_empty() && tag.is_none() {
+        true => format!("        {CODEC}::Object::new(json)?;\n"),
+        false => format!("        let mut object = {CODEC}::Object::new(json)?;\n"),
+    };
+    let tag = tag
+        .map(|(key, value)| format!("        object.tag({key:?}, {value:?})?;\n"))
+        .unwrap_or_default();
+    let fields: Vec<String> = fields.iter().map(Field::decode).collect();
+    format!(
+        "{binding}{tag}        Ok({build} {{ {} }})\n",
+        fields.join(", ")
+    )
+}
+
+/// Statements writing `fields` (and a leading tag) into `object`.
+fn object_encode(tag: Option<(&str, &str)>, fields: &[Field], prefix: &str) -> Vec<String> {
+    let mut statements = Vec::new();
+    if let Some((key, value)) = tag {
+        statements.push(format!("object.tag({key:?}, {value:?});"));
+    }
+    for field in fields {
+        statements.push(field.encode(&format!("{prefix}{}", field.ident)));
+    }
+    statements
+}
+
+fn writer(statements: &[String]) -> String {
+    match statements.is_empty() {
+        true => format!("        {CODEC}::Writer::new().finish()\n"),
+        false => format!(
+            "        let mut object = {CODEC}::Writer::new();\n        {}\n        object.finish()\n",
+            statements.join("\n        ")
+        ),
+    }
+}
 
 impl<'a> Generator<'a> {
     fn new(document: &'a MultiDocument) -> Self {
@@ -109,6 +184,7 @@ impl<'a> Generator<'a> {
             taken: HashSet::new(),
             ordered: HashSet::new(),
             items: Vec::new(),
+            schemas: Vec::new(),
         }
     }
 
@@ -116,10 +192,44 @@ impl<'a> Generator<'a> {
         let mut out =
             String::from("// Generated by rsfx from an Effect schema document. Do not edit.\n");
         out.push_str("#![allow(clippy::all, non_camel_case_types)]\n");
-        for item in self.items {
+        for item in &self.items {
             out.push('\n');
-            out.push_str(&item);
+            out.push_str(item);
         }
+        if self.schemas.is_empty() {
+            return out;
+        }
+        // The schemas embed as data: parsing a string costs rustc nothing, building them in code does.
+        let mut reached = BTreeMap::new();
+        let mut pending: Vec<&Representation> = self.schemas.iter().map(|(_, node)| node).collect();
+        while let Some(node) = pending.pop() {
+            for reference in references_in(node) {
+                if let Some(target) = self.references.get(&reference)
+                    && !reached.contains_key(&reference)
+                {
+                    reached.insert(reference, target);
+                    pending.push(target);
+                }
+            }
+        }
+        let nodes: Vec<&Representation> = self.schemas.iter().map(|(_, node)| node).collect();
+        let json = serde_json::to_string(&serde_json::json!({
+            "nodes": nodes,
+            "references": reached,
+        }))
+        .expect("representations serialize");
+        let hashes = "#".repeat(longest_hash_run(&json) + 1);
+        let types: Vec<String> = self
+            .schemas
+            .iter()
+            .enumerate()
+            .map(|(index, (name, _))| format!("    {name} = {index},"))
+            .collect();
+        let _ = write!(
+            out,
+            "\n::rsfx::schema::generated!(SCHEMAS;\n{}\n);\n\nstatic SCHEMAS: ::rsfx::schema::Embedded = ::rsfx::schema::Embedded::new(r{hashes}\"{json}\"{hashes});\n",
+            types.join("\n")
+        );
         out
     }
 
@@ -150,7 +260,7 @@ impl<'a> Generator<'a> {
             }
             return Ok(());
         }
-        self.define(item, name, representation, None, name)
+        self.define(item, representation, None, name)
     }
 
     /// The Rust name of a referenced definition, generating it on first use.
@@ -170,34 +280,31 @@ impl<'a> Generator<'a> {
         let Some(target) = self.references.get(reference) else {
             return fail(path, format!("missing reference `{reference}`"));
         };
-        let preferred = item_name(reference, target);
         let name = match reserved {
             Some(name) => name.to_string(),
-            None => self.allocate(&preferred),
+            None => self.allocate(&item_name(reference, target)),
         };
         self.reference_names
             .insert(reference.to_string(), name.clone());
-        self.define(&name, &preferred, target, Some(reference), reference)?;
+        self.define(&name, target, Some(reference), reference)?;
         Ok(name)
     }
 
-    /// Emits a named item for `representation`. `identifier` is the reference name to keep in the
-    /// Rust type's own document.
+    /// Emits a named item for `representation`. A type made for a reference embeds the reference,
+    /// so its document keeps the reference's name.
     fn define(
         &mut self,
         name: &str,
-        wire: &str,
         representation: &Representation,
-        identifier: Option<&str>,
+        reference: Option<&str>,
         path: &str,
     ) -> Result<()> {
-        let identifier_attr = |serde_name: &str| match identifier {
-            Some(identifier) if identifier != serde_name => {
-                format!("#[schema(identifier = {identifier:?})]\n")
-            }
-            _ => String::new(),
+        supported_checks(representation.checks(), path)?;
+        let node = match reference {
+            Some(reference) => Representation::reference(reference),
+            None => representation.clone(),
         };
-        let container_checks = checks_attr(representation.checks(), path)?;
+        self.schemas.push((name.to_string(), node));
         match representation {
             Representation::Objects {
                 property_signatures,
@@ -205,16 +312,14 @@ impl<'a> Generator<'a> {
                 ..
             } if !property_signatures.is_empty() || index_signatures.is_empty() => {
                 let tag = struct_tag(property_signatures);
-                let mut body = String::new();
-                let mut fields = FieldNames::default();
+                let tag = tag.as_ref().map(|(key, value)| (key.as_str(), value.as_str()));
+                let mut fields = Vec::new();
+                let mut names = FieldNames::default();
                 for property in property_signatures {
-                    if tag
-                        .as_ref()
-                        .is_some_and(|(key, _)| *key == property.name.as_json_key())
-                    {
+                    if tag.is_some_and(|(key, _)| key == property.name.as_json_key()) {
                         continue;
                     }
-                    body.push_str(&self.field(name, property, &mut fields, path)?);
+                    fields.push(self.field(name, property, &mut names, path)?);
                 }
                 if let Some(index) = index_signatures.first() {
                     if index_signatures.len() > 1 {
@@ -223,34 +328,29 @@ impl<'a> Generator<'a> {
                             "an object with several index signatures has no Rust form",
                         );
                     }
-                    let map = self.record(name, index, path)?;
-                    let rest = fields.allocate("rest");
-                    body.push_str(&format!(
-                        "    #[serde(flatten)]\n{}    pub {rest}: {},\n",
-                        value_attrs(map.wide, &map.ty),
-                        map.ty
-                    ));
+                    fields.push(Field {
+                        ident: names.allocate("rest"),
+                        ty: self.record(name, index, path)?,
+                        key: String::new(),
+                        kind: FieldKind::Rest,
+                    });
                 }
-                let (serde_attr, serde_name) = match &tag {
-                    Some((key, value)) => (
-                        format!("#[serde(tag = {key:?}, rename = {value:?})]\n"),
-                        value.clone(),
-                    ),
-                    None if pascal_case(wire) != name => {
-                        (format!("#[serde(rename = {wire:?})]\n"), wire.to_string())
-                    }
-                    None => (String::new(), name.to_string()),
-                };
+                let body: String = fields
+                    .iter()
+                    .map(|field| format!("    pub {}: {},\n", field.ident, field.ty))
+                    .collect();
+                let decode = object_decode(tag, "Self", &fields);
+                let encode = writer(&object_encode(tag, &fields, "&self."));
                 self.items.push(format!(
-                    "{DERIVES}\n{serde_attr}{}{container_checks}pub struct {name} {{\n{body}}}\n",
-                    identifier_attr(&serde_name)
+                    "{DERIVES}\npub struct {name} {{\n{body}}}\n\n{}",
+                    codec_impl(name, &decode, &encode)
                 ));
             }
             Representation::Union { types, .. }
                 if is_string_literal_union(types, self.references) =>
             {
                 let values = string_literals(types, self.references);
-                self.string_enum(name, &values, &identifier_attr(name), &container_checks);
+                self.string_enum(name, &values);
             }
             Representation::Enum { enums, .. } => {
                 let mut values = Vec::new();
@@ -265,63 +365,26 @@ impl<'a> Generator<'a> {
                         }
                     }
                 }
-                self.string_enum(name, &values, &identifier_attr(name), &container_checks);
+                self.string_enum(name, &values);
             }
             Representation::Literal {
                 literal: LiteralValue::String(text),
                 ..
-            } => {
-                self.string_enum(
-                    name,
-                    std::slice::from_ref(text),
-                    &identifier_attr(name),
-                    &container_checks,
-                );
-            }
+            } => self.string_enum(name, std::slice::from_ref(text)),
             Representation::Union { types, .. } => {
-                if let Some(body) = self.tagged_union(name, types, path)? {
-                    self.items.push(format!("{DERIVES}\n{body}"));
-                } else {
-                    let mut variants = String::new();
-                    let mut variant_names = FieldNames::default();
-                    for (index, member) in types.iter().enumerate() {
-                        let mapped = self.nested(
-                            member,
-                            &format!("{name}Member{index}"),
-                            false,
-                            &format!("{path}.{index}"),
-                        )?;
-                        let variant = variant_names.allocate_variant(&variant_label(
-                            member,
-                            &mapped.ty,
-                            self.references,
-                        ));
-                        variants.push_str(&format!(
-                            "    {}{variant}({}),\n",
-                            value_attrs(mapped.wide, &mapped.ty),
-                            mapped.ty
-                        ));
-                    }
-                    self.items.push(format!(
-                        "{DERIVES}\n#[serde(untagged)]\n{}{container_checks}pub enum {name} {{\n{variants}}}\n",
-                        identifier_attr(name)
-                    ));
+                if !self.tagged_union(name, types, path)? {
+                    self.untagged_union(name, types, path)?;
                 }
             }
             other => {
-                // Everything else is a newtype around the mapped type. Checks stay on the newtype.
-                let mut mapped = self.map(other, name, true, path)?;
-                let checks = mapped.checks.drain(..).collect::<Vec<_>>();
-                let checks = match checks.is_empty() {
-                    true => String::new(),
-                    false => format!("#[schema(check({}))]\n", checks.join(", ")),
-                };
-                let derives = self.newtype_derives(name, &mapped.ty);
+                // Everything else is a newtype around the mapped type.
+                let inner = self.map(other, name, true, path)?;
+                let derives = self.newtype_derives(name, &inner);
+                let decode = "        ::rsfx::schema::JsonCodec::from_json(json).map(Self)\n";
+                let encode = "        ::rsfx::schema::JsonCodec::to_json(&self.0)\n";
                 self.items.push(format!(
-                    "{derives}\n#[serde(transparent)]\n{}{checks}pub struct {name}({}pub {});\n",
-                    identifier_attr(name),
-                    value_attrs(mapped.wide, &mapped.ty),
-                    mapped.ty
+                    "{derives}\npub struct {name}(pub {inner});\n\n{}",
+                    codec_impl(name, decode, encode)
                 ));
             }
         }
@@ -337,29 +400,65 @@ impl<'a> Generator<'a> {
         DERIVES
     }
 
-    fn string_enum(&mut self, name: &str, values: &[String], identifier_attr: &str, checks: &str) {
+    fn string_enum(&mut self, name: &str, values: &[String]) {
         let mut variants = String::new();
+        let mut decode = String::new();
+        let mut encode = String::new();
         let mut names = FieldNames::default();
         for value in values {
             let variant = names.allocate_variant(value);
-            variants.push_str(&format!(
-                "    #[serde(rename = {value:?})]\n    {variant},\n"
-            ));
+            let _ = writeln!(variants, "    {variant},");
+            let _ = writeln!(decode, "            {value:?} => Self::{variant},");
+            let _ = writeln!(encode, "            Self::{variant} => {value:?},");
         }
         self.ordered.insert(name.to_string());
+        let decode = format!(
+            "        Ok(match {CODEC}::string(&json)? {{\n{decode}            other => return Err({CODEC}::unknown_member(other)),\n        }})\n"
+        );
+        let encode = format!("        {CODEC}::Value::from(match self {{\n{encode}        }})\n");
         self.items.push(format!(
-            "{ORDERED_DERIVES}\n{identifier_attr}{checks}pub enum {name} {{\n{variants}}}\n"
+            "{ORDERED_DERIVES}\npub enum {name} {{\n{variants}}}\n\n{}",
+            codec_impl(name, &decode, &encode)
         ));
     }
 
+    /// A union decoded by trying its members in order.
+    fn untagged_union(&mut self, name: &str, types: &[Representation], path: &str) -> Result<()> {
+        let mut variants = String::new();
+        let mut members = String::new();
+        let mut encode = String::new();
+        let mut variant_names = FieldNames::default();
+        for (index, member) in types.iter().enumerate() {
+            let ty = self.map(
+                member,
+                &format!("{name}Member{index}"),
+                false,
+                &format!("{path}.{index}"),
+            )?;
+            let variant =
+                variant_names.allocate_variant(&variant_label(member, &ty, self.references));
+            let _ = writeln!(variants, "    {variant}({ty}),");
+            let _ = writeln!(
+                members,
+                "            |json| ::rsfx::schema::JsonCodec::from_json(json).map(Self::{variant}),"
+            );
+            let _ = writeln!(
+                encode,
+                "            Self::{variant}(value) => ::rsfx::schema::JsonCodec::to_json(value),"
+            );
+        }
+        let decode = format!("        {CODEC}::first(json, &[\n{members}        ])\n");
+        let encode = format!("        match self {{\n{encode}        }}\n");
+        self.items.push(format!(
+            "{DERIVES}\npub enum {name} {{\n{variants}}}\n\n{}",
+            codec_impl(name, &decode, &encode)
+        ));
+        Ok(())
+    }
+
     /// A union whose members are all objects with one string-literal key of distinct values
-    /// becomes an internally tagged enum.
-    fn tagged_union(
-        &mut self,
-        name: &str,
-        types: &[Representation],
-        path: &str,
-    ) -> Result<Option<String>> {
+    /// becomes an internally tagged enum. Returns whether it did.
+    fn tagged_union(&mut self, name: &str, types: &[Representation], path: &str) -> Result<bool> {
         let mut members = Vec::new();
         for member in types {
             match resolve(member, self.references) {
@@ -371,11 +470,11 @@ impl<'a> Generator<'a> {
                 } if index_signatures.is_empty() && checks.is_empty() => {
                     members.push(property_signatures)
                 }
-                _ => return Ok(None),
+                _ => return Ok(false),
             }
         }
         let Some(first) = members.first() else {
-            return Ok(None);
+            return Ok(false);
         };
         let candidates = first
             .iter()
@@ -405,9 +504,11 @@ impl<'a> Generator<'a> {
             break;
         }
         let Some(key) = discriminant else {
-            return Ok(None);
+            return Ok(false);
         };
         let mut variants = String::new();
+        let mut decode = String::new();
+        let mut encode = String::new();
         let mut variant_names = FieldNames::default();
         for (index, properties) in members.into_iter().enumerate() {
             let tag_value = properties
@@ -422,33 +523,50 @@ impl<'a> Generator<'a> {
                 })
                 .unwrap_or_default();
             let variant = variant_names.allocate_variant(&tag_value);
-            let mut fields = FieldNames::default();
-            let mut body = String::new();
+            let mut names = FieldNames::default();
+            let mut fields = Vec::new();
             for property in properties
                 .iter()
                 .filter(|property| property.name.as_json_key() != key)
             {
-                let field = self.field(
+                fields.push(self.field(
                     &format!("{name}{variant}"),
                     property,
-                    &mut fields,
+                    &mut names,
                     &format!("{path}.{index}"),
-                )?;
-                // Enum variant fields take no visibility.
-                let field = field.replace("    pub ", "    ");
-                body.push_str(
-                    &field
-                        .replace("\n    ", "\n        ")
-                        .replacen("    ", "        ", 1),
-                );
+                )?);
             }
-            variants.push_str(&format!(
-                "    #[serde(rename = {tag_value:?})]\n    {variant} {{\n{body}    }},\n"
-            ));
+            let body: String = fields
+                .iter()
+                .map(|field| format!("        {}: {},\n", field.ident, field.ty))
+                .collect();
+            let _ = write!(variants, "    {variant} {{\n{body}    }},\n");
+            let reads: Vec<String> = fields.iter().map(Field::decode).collect();
+            let _ = writeln!(
+                decode,
+                "            {tag_value:?} => Self::{variant} {{ {} }},",
+                reads.join(", ")
+            );
+            let bindings: Vec<&str> = fields.iter().map(|field| field.ident.as_str()).collect();
+            let writes = object_encode(Some((&key, &tag_value)), &fields, "");
+            let _ = writeln!(
+                encode,
+                "            Self::{variant} {{ {} }} => {{\n                {}\n            }}",
+                bindings.join(", "),
+                writes.join("\n                ")
+            );
         }
-        Ok(Some(format!(
-            "#[serde(tag = {key:?})]\npub enum {name} {{\n{variants}}}\n"
-        )))
+        let decode = format!(
+            "        let mut object = {CODEC}::Object::new(json)?;\n        let tag = object.take_tag({key:?})?;\n        Ok(match tag.as_str() {{\n{decode}            other => return Err({CODEC}::unknown_tag({key:?}, other)),\n        }})\n"
+        );
+        let encode = format!(
+            "        let mut object = {CODEC}::Writer::new();\n        match self {{\n{encode}        }}\n        object.finish()\n"
+        );
+        self.items.push(format!(
+            "{DERIVES}\npub enum {name} {{\n{variants}}}\n\n{}",
+            codec_impl(name, &decode, &encode)
+        ));
+        Ok(true)
     }
 
     fn field(
@@ -457,7 +575,7 @@ impl<'a> Generator<'a> {
         property: &PropertySignature,
         names: &mut FieldNames,
         path: &str,
-    ) -> Result<String> {
+    ) -> Result<Field> {
         let key = match &property.name {
             crate::schema::representation::PropertyKey::String(key) => key.clone(),
             crate::schema::representation::PropertyKey::Number(number) => number.to_string(),
@@ -468,65 +586,40 @@ impl<'a> Generator<'a> {
         let ident = names.allocate(&key);
         let path = format!("{path}.{key}");
         let hint = format!("{owner}{}", pascal_case(&key));
-        let mut attrs = Vec::new();
-        if raw_ident(&ident) != key {
-            attrs.push(format!("#[serde(rename = {key:?})]"));
-        }
-        let (ty, wide, checks) = match (
+        let (ty, kind) = match (
             property.is_optional,
             without_undefined(&property.ty, self.references),
         ) {
             (true, Some(inner)) => {
                 // `Schema.optional(T)`: key may be missing; `undefined` (JSON `null`) is accepted.
                 let (nullable, inner) = split_null(&inner, self.references);
-                if nullable {
-                    let mapped = self.nested(&inner, &hint, true, &path)?;
-                    attrs.push("#[serde(default, skip_serializing_if = \"Option::is_none\", with = \"::rsfx::schema::double_option\")]".into());
-                    (
-                        format!("Option<Option<{}>>", mapped.ty),
-                        mapped.wide,
-                        Vec::new(),
-                    )
-                } else {
-                    let mapped = self.map(&inner, &hint, true, &path)?;
-                    attrs.push(
-                        "#[serde(default, skip_serializing_if = \"Option::is_none\")]".into(),
-                    );
-                    (format!("Option<{}>", mapped.ty), mapped.wide, mapped.checks)
+                let mapped = self.map(&inner, &hint, true, &path)?;
+                match nullable {
+                    // `optional(NullOr(T))` keeps `null` apart from a missing key.
+                    true => (format!("Option<Option<{mapped}>>"), FieldKind::OptionalKey),
+                    false => (format!("Option<{mapped}>"), FieldKind::Optional),
                 }
             }
             (true, None) => {
                 let mapped = self.map(&property.ty, &hint, true, &path)?;
-                attrs.push("#[serde(default, skip_serializing_if = \"Option::is_none\")]".into());
-                attrs.push("#[schema(optional_key)]".into());
-                (format!("Option<{}>", mapped.ty), mapped.wide, mapped.checks)
+                (format!("Option<{mapped}>"), FieldKind::OptionalKey)
             }
             (false, Some(inner)) => {
                 // A required `T | undefined`: JSON writes `undefined` as `null`, so it is `Option<T>`.
-                let mapped = self.nested(&inner, &hint, true, &path)?;
-                (format!("Option<{}>", mapped.ty), mapped.wide, Vec::new())
+                let mapped = self.map(&inner, &hint, true, &path)?;
+                (format!("Option<{mapped}>"), FieldKind::Required)
             }
-            (false, None) => {
-                let mapped = self.map(&property.ty, &hint, true, &path)?;
-                (mapped.ty, mapped.wide, mapped.checks)
-            }
+            (false, None) => (
+                self.map(&property.ty, &hint, true, &path)?,
+                FieldKind::Required,
+            ),
         };
-        if wide {
-            attrs.push("#[schema(safe_int)]".into());
-        }
-        // `double_option` already owns this field's serde; `Option<Option<f64>>` keeps serde's numbers.
-        if holds_numbers(&ty) && !attrs.iter().any(|attr| attr.contains("double_option")) {
-            attrs.push(NUMBER_ATTR.into());
-        }
-        if !checks.is_empty() {
-            attrs.push(format!("#[schema(check({}))]", checks.join(", ")));
-        }
-        let mut out = String::new();
-        for attr in attrs {
-            let _ = writeln!(out, "    {attr}");
-        }
-        let _ = writeln!(out, "    pub {ident}: {ty},");
-        Ok(out)
+        Ok(Field {
+            ident,
+            ty,
+            key,
+            kind,
+        })
     }
 
     fn record(
@@ -534,66 +627,35 @@ impl<'a> Generator<'a> {
         owner: &str,
         index: &crate::schema::IndexSignature,
         path: &str,
-    ) -> Result<Mapped> {
-        let key = self.nested(&index.parameter, &format!("{owner}Key"), false, path)?;
+    ) -> Result<String> {
+        let key = self.map(&index.parameter, &format!("{owner}Key"), false, path)?;
         if !is_string_like(&index.parameter, self.references) {
             return fail(
                 path,
                 "record keys must be strings in JSON; numeric or symbol keys have no Rust form yet",
             );
         }
-        let value = self.nested(&index.ty, &format!("{owner}Value"), false, path)?;
-        Ok(Mapped {
-            ty: format!("::std::collections::BTreeMap<{}, {}>", key.ty, value.ty),
-            checks: Vec::new(),
-            wide: key.wide || value.wide,
-        })
-    }
-
-    /// Maps a node in a position that cannot carry checks (array items, map values, union members):
-    /// checks move onto a generated newtype.
-    fn nested(
-        &mut self,
-        representation: &Representation,
-        hint: &str,
-        boxed: bool,
-        path: &str,
-    ) -> Result<Mapped> {
-        let mapped = self.map(representation, hint, boxed, path)?;
-        if mapped.checks.is_empty() {
-            return Ok(mapped);
-        }
-        let name = self.allocate(hint);
-        let derives = self.newtype_derives(&name, &mapped.ty);
-        self.items.push(format!(
-            "{derives}\n#[serde(transparent)]\n#[schema(check({}))]\npub struct {name}({}pub {});\n",
-            mapped.checks.join(", "),
-            value_attrs(mapped.wide, &mapped.ty),
-            mapped.ty
-        ));
-        Ok(Mapped::plain(name))
+        let value = self.map(&index.ty, &format!("{owner}Value"), false, path)?;
+        Ok(format!("::std::collections::BTreeMap<{key}, {value}>"))
     }
 
     /// Maps a node to a Rust type. `boxed` says a recursive reference here needs indirection.
+    /// Checks stay in the embedded schema, so they never need a type of their own.
     fn map(
         &mut self,
         representation: &Representation,
         hint: &str,
         boxed: bool,
         path: &str,
-    ) -> Result<Mapped> {
+    ) -> Result<String> {
         let checks = representation.checks();
+        supported_checks(checks, path)?;
         Ok(match representation {
-            Representation::Reference { reference } => {
-                Mapped::plain(self.reference(reference, path)?)
-            }
+            Representation::Reference { reference } => self.reference(reference, path)?,
             Representation::Suspend { thunk, .. } => {
                 let inner = self.map(thunk, hint, boxed, path)?;
                 match boxed {
-                    true => Mapped {
-                        ty: format!("Box<{}>", inner.ty),
-                        ..inner
-                    },
+                    true => format!("Box<{inner}>"),
                     false => inner,
                 }
             }
@@ -604,72 +666,41 @@ impl<'a> Generator<'a> {
                         "strings with encoded content (Schema.fromJsonString and friends) have no Rust form yet",
                     );
                 }
-                Mapped {
-                    ty: "String".into(),
-                    checks: check_exprs(checks, path)?,
-                    wide: false,
-                }
+                "String".into()
             }
-            Representation::Boolean(_) => Mapped {
-                ty: "bool".into(),
-                checks: check_exprs(checks, path)?,
-                wide: false,
-            },
-            Representation::Number(_) => number_type(checks, path)?,
-            Representation::BigInt(_) => bigint_type(checks, path)?,
-            Representation::Null(_) => Mapped {
-                ty: "::rsfx::schema::Null".into(),
-                checks: check_exprs(checks, path)?,
-                wide: false,
-            },
-            Representation::Undefined(_) | Representation::Void(_) => Mapped {
-                ty: "()".into(),
-                checks: check_exprs(checks, path)?,
-                wide: false,
-            },
-            Representation::Unknown(_) | Representation::Any(_) => Mapped {
-                ty: "::rsfx::schema::Unknown".into(),
-                checks: check_exprs(checks, path)?,
-                wide: false,
-            },
+            // The pattern is checked by the embedded schema.
+            Representation::TemplateLiteral { .. } => "String".into(),
+            Representation::Boolean(_) => "bool".into(),
+            Representation::Number(_) => number_type(checks).into(),
+            Representation::BigInt(_) => bigint_type(checks),
+            Representation::Null(_) => "::rsfx::schema::Null".into(),
+            Representation::Undefined(_) | Representation::Void(_) => "()".into(),
+            Representation::Unknown(_) | Representation::Any(_) => "::rsfx::schema::Unknown".into(),
             Representation::Arrays { elements, rest, .. } => {
-                let checks = check_exprs(checks, path)?;
                 match (elements.as_slice(), rest.as_slice()) {
                     ([], [item]) => {
-                        let item = self.nested(item, &format!("{hint}Item"), false, path)?;
-                        Mapped {
-                            ty: format!("Vec<{}>", item.ty),
-                            checks,
-                            wide: item.wide,
-                        }
+                        format!("Vec<{}>", self.map(item, &format!("{hint}Item"), false, path)?)
                     }
-                    ([first], [item]) if !first.is_optional && first.ty == *item => {
-                        let item = self.nested(item, &format!("{hint}Item"), false, path)?;
-                        Mapped {
-                            ty: format!("::rsfx::schema::NonEmptyArray<{}>", item.ty),
-                            checks,
-                            wide: item.wide,
-                        }
-                    }
+                    ([first], [item]) if !first.is_optional && first.ty == *item => format!(
+                        "::rsfx::schema::NonEmptyArray<{}>",
+                        self.map(item, &format!("{hint}Item"), false, path)?
+                    ),
                     (elements, [])
                         if !elements.is_empty()
                             && elements.len() <= 7
                             && elements.iter().all(|element| !element.is_optional) =>
                     {
                         let mut items = Vec::new();
-                        let mut wide = false;
                         for (index, element) in elements.iter().enumerate() {
-                            let mapped =
-                                self.nested(&element.ty, &format!("{hint}{index}"), boxed, path)?;
-                            wide |= mapped.wide;
-                            items.push(mapped.ty);
+                            items.push(self.map(
+                                &element.ty,
+                                &format!("{hint}{index}"),
+                                boxed,
+                                path,
+                            )?);
                         }
                         let trailing = if items.len() == 1 { "," } else { "" };
-                        Mapped {
-                            ty: format!("({}{trailing})", items.join(", ")),
-                            checks,
-                            wide,
-                        }
+                        format!("({}{trailing})", items.join(", "))
                     }
                     _ => {
                         return fail(
@@ -684,20 +715,12 @@ impl<'a> Generator<'a> {
                 index_signatures,
                 ..
             } if property_signatures.is_empty() && index_signatures.len() == 1 => {
-                let mut mapped = self.record(hint, &index_signatures[0], path)?;
-                mapped.checks = check_exprs(checks, path)?;
-                mapped
+                self.record(hint, &index_signatures[0], path)?
             }
             Representation::Union { types, .. } => {
                 let (nullable, inner) = split_null(representation, self.references);
                 if nullable {
-                    let mapped = self.nested(&inner, hint, true, path)?;
-                    let checks = check_exprs(checks, path)?;
-                    return Ok(Mapped {
-                        ty: format!("Option<{}>", mapped.ty),
-                        checks,
-                        wide: mapped.wide,
-                    });
+                    return Ok(format!("Option<{}>", self.map(&inner, hint, true, path)?));
                 }
                 if types.len() == 1 {
                     return self.map(&types[0], hint, boxed, path);
@@ -709,47 +732,26 @@ impl<'a> Generator<'a> {
                 type_parameters,
                 ..
             } => {
-                let checks = check_exprs(checks, path)?;
-                let parameter = |generator: &mut Self, index: usize| -> Result<Mapped> {
+                let parameter = |generator: &mut Self, index: usize| -> Result<String> {
                     match type_parameters.get(index) {
                         Some(parameter) => {
-                            generator.nested(parameter, &format!("{hint}Value"), false, path)
+                            generator.map(parameter, &format!("{hint}Value"), false, path)
                         }
                         None => fail(path, format!("`{}` needs a type parameter", declaration.id)),
                     }
                 };
                 match declaration.id.as_str() {
                     "effect/schema/Option" => {
-                        let inner = parameter(self, 0)?;
-                        Mapped {
-                            ty: format!("::rsfx::schema::TaggedOption<{}>", inner.ty),
-                            checks,
-                            wide: inner.wide,
-                        }
+                        format!("::rsfx::schema::TaggedOption<{}>", parameter(self, 0)?)
                     }
                     "effect/schema/Redacted" => {
-                        let inner = parameter(self, 0)?;
-                        Mapped {
-                            ty: format!("::rsfx::Redacted<{}>", inner.ty),
-                            checks,
-                            wide: inner.wide,
-                        }
+                        format!("::rsfx::Redacted<{}>", parameter(self, 0)?)
                     }
-                    "effect/schema/Uint8Array" => Mapped {
-                        ty: "::rsfx::schema::Uint8Array".into(),
-                        checks,
-                        wide: false,
-                    },
-                    "effect/schema/DateTimeUtc" => Mapped {
-                        ty: "::rsfx::schema::DateTimeUtc".into(),
-                        checks,
-                        wide: false,
-                    },
-                    "effect/schema/Json" | "effect/schema/MutableJson" => Mapped {
-                        ty: "::rsfx::schema::Json".into(),
-                        checks,
-                        wide: false,
-                    },
+                    "effect/schema/Uint8Array" => "::rsfx::schema::Uint8Array".into(),
+                    "effect/schema/DateTimeUtc" => "::rsfx::schema::DateTimeUtc".into(),
+                    "effect/schema/Json" | "effect/schema/MutableJson" => {
+                        "::rsfx::schema::Json".into()
+                    }
                     other => {
                         return fail(
                             path,
@@ -768,7 +770,6 @@ impl<'a> Generator<'a> {
                     "`Schema.Object` has no Rust form; describe its fields",
                 );
             }
-            Representation::TemplateLiteral { .. } => self.verbatim(representation, hint)?,
             Representation::Literal {
                 literal: LiteralValue::String(_),
                 ..
@@ -778,19 +779,13 @@ impl<'a> Generator<'a> {
             Representation::Literal {
                 literal: LiteralValue::Boolean(value),
                 ..
-            } => Mapped {
-                ty: format!("::rsfx::schema::BoolLiteral<{value}>"),
-                checks: check_exprs(checks, path)?,
-                wide: false,
-            },
+            } => format!("::rsfx::schema::BoolLiteral<{value}>"),
             Representation::Literal {
                 literal: LiteralValue::Number(value),
                 ..
-            } if value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0 => Mapped {
-                ty: format!("::rsfx::schema::IntLiteral<{}>", *value as i64),
-                checks: check_exprs(checks, path)?,
-                wide: false,
-            },
+            } if value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0 => {
+                format!("::rsfx::schema::IntLiteral<{}>", *value as i64)
+            }
             Representation::Literal { .. } => {
                 return fail(path, "fractional and bigint literals have no Rust form yet");
             }
@@ -803,31 +798,19 @@ impl<'a> Generator<'a> {
         representation: &Representation,
         hint: &str,
         path: &str,
-    ) -> Result<Mapped> {
+    ) -> Result<String> {
         let name = self.allocate(hint);
-        self.define(&name, &name, representation, None, path)?;
-        Ok(Mapped::plain(name))
-    }
-
-    /// A string newtype that carries the exact representation, for nodes the derive cannot spell.
-    fn verbatim(&mut self, representation: &Representation, hint: &str) -> Result<Mapped> {
-        let name = self.allocate(hint);
-        let json = serde_json::to_string(representation).unwrap_or_default();
-        self.items.push(format!(
-            "#[derive(Clone, Debug, PartialEq, ::serde::Serialize, ::serde::Deserialize)]\n#[serde(transparent)]\npub struct {name}(pub String);\n\n\
-             impl ::rsfx::schema::Schema for {name} {{\n    fn representation(_: &mut ::rsfx::schema::DocumentBuilder) -> ::rsfx::schema::Representation {{\n        \
-             ::rsfx::schema::Representation::from_json(r#\"{json}\"#)\n    }}\n}}\n"
-        ));
-        Ok(Mapped::plain(name))
+        self.define(&name, representation, None, path)?;
+        Ok(name)
     }
 }
 
 const RESERVED_TYPES: &[&str] = &[
-    "Option", "Some", "None", "Result", "Ok", "Err", "Vec", "Box", "String", "Self",
+    "Option", "Some", "None", "Result", "Ok", "Err", "Vec", "Box", "String", "Self", "SCHEMAS",
 ];
 
 /// `Schema.Int` is `i64`; the opt-in small sizes are `Int` with exactly their range.
-fn number_type(checks: &[Check], path: &str) -> Result<Mapped> {
+fn number_type(checks: &[Check]) -> &'static str {
     let ids: Vec<&str> = checks
         .iter()
         .map(|check| check.id().unwrap_or_default())
@@ -845,42 +828,36 @@ fn number_type(checks: &[Check], path: &str) -> Result<Mapped> {
             payload.get("exclusiveMinimum").is_some() || payload.get("exclusiveMaximum").is_some();
         (!exclusive).then_some((payload["minimum"].as_f64()?, payload["maximum"].as_f64()?))
     };
-    let consumed_ty = match ids.as_slice() {
+    let small = match ids.as_slice() {
         ["effect/schema/isInt", "effect/schema/isBetween", ..] => match range(1) {
-            Some((0.0, 255.0)) => Some(("u8", 2)),
-            Some((0.0, 65535.0)) => Some(("u16", 2)),
-            Some((0.0, 4_294_967_295.0)) => Some(("u32", 2)),
-            Some((-128.0, 127.0)) => Some(("i8", 2)),
-            Some((-32768.0, 32767.0)) => Some(("i16", 2)),
-            Some((-2_147_483_648.0, 2_147_483_647.0)) => Some(("i32", 2)),
+            Some((0.0, 255.0)) => Some("u8"),
+            Some((0.0, 65535.0)) => Some("u16"),
+            Some((0.0, 4_294_967_295.0)) => Some("u32"),
+            Some((-128.0, 127.0)) => Some("i8"),
+            Some((-32768.0, 32767.0)) => Some("i16"),
+            Some((-2_147_483_648.0, 2_147_483_647.0)) => Some("i32"),
             _ => None,
         },
         _ => None,
     };
-    let consumed_ty = consumed_ty.or_else(|| match ids.as_slice() {
+    small.unwrap_or(match ids.as_slice() {
         [
             "effect/schema/isInt",
             "effect/schema/isGreaterThanOrEqualTo",
             ..,
-        ] if payload(1)["minimum"].as_f64() == Some(0.0) => Some(("u64", 2)),
-        ["effect/schema/isInt", ..] => Some(("i64", 1)),
-        _ => None,
-    });
-    let (ty, consumed) = consumed_ty.unwrap_or(("f64", 0));
-    Ok(Mapped {
-        ty: ty.into(),
-        checks: check_exprs(&checks[consumed..], path)?,
-        wide: matches!(ty, "i64" | "u64"),
+        ] if payload(1)["minimum"].as_f64() == Some(0.0) => "u64",
+        ["effect/schema/isInt", ..] => "i64",
+        _ => "f64",
     })
 }
 
-fn bigint_type(checks: &[Check], path: &str) -> Result<Mapped> {
+fn bigint_type(checks: &[Check]) -> String {
     if let [
         Check::Filter {
             representation: Some(representation),
             ..
         },
-        rest @ ..,
+        ..,
     ] = checks
         && representation.id == "effect/schema/isBetweenBigInt"
         && representation.payload.get("exclusiveMinimum").is_none()
@@ -905,78 +882,17 @@ fn bigint_type(checks: &[Check], path: &str) -> Result<Mapped> {
             _ => None,
         };
         if let Some(ty) = ty {
-            return Ok(Mapped {
-                ty: format!("::rsfx::schema::StringInt<{ty}>"),
-                checks: check_exprs(rest, path)?,
-                wide: true,
-            });
+            return format!("::rsfx::schema::StringInt<{ty}>");
         }
     }
-    Ok(Mapped {
-        ty: "::rsfx::schema::BigInt".into(),
-        checks: check_exprs(checks, path)?,
-        wide: false,
-    })
+    "::rsfx::schema::BigInt".into()
 }
 
-/// Attributes a field or newtype of type `ty` needs: `safe_int` for 64-bit integers, and the
-/// `number` codec so `NaN` and infinities cross as Effect's strings.
-fn value_attrs(wide: bool, ty: &str) -> String {
-    let mut attrs = String::new();
-    if wide {
-        attrs.push_str("#[schema(safe_int)] ");
-    }
-    if holds_numbers(ty) {
-        attrs.push_str(NUMBER_ATTR);
-        attrs.push(' ');
-    }
-    attrs
-}
-
-const NUMBER_ATTR: &str = "#[serde(with = \"::rsfx::schema::number\")]";
-
-/// `f64`, alone or in the containers `rsfx::schema::number` reads.
-fn holds_numbers(ty: &str) -> bool {
-    if ty == "f64" {
-        return true;
-    }
-    if let Some(items) = ty.strip_prefix('(').and_then(|rest| rest.strip_suffix(')')) {
-        // Tuples of up to 4 numbers. Splitting at a nested ", " leaves a malformed piece, never numbers.
-        let items: Vec<&str> = items
-            .split(", ")
-            .map(|item| item.trim_end_matches(','))
-            .collect();
-        return items.len() <= 4 && items.iter().all(|item| holds_numbers(item));
-    }
-    let inner = |prefix: &str| {
-        ty.strip_prefix(prefix)
-            .and_then(|rest| rest.strip_suffix('>'))
-    };
-    if let Some(inner) = inner("Option<")
-        .or_else(|| inner("Box<"))
-        .or_else(|| inner("Vec<"))
-    {
-        return holds_numbers(inner);
-    }
-    inner("::std::collections::BTreeMap<")
-        .and_then(|entry| entry.split_once(", "))
-        .is_some_and(|(_, value)| holds_numbers(value))
-}
-
-fn checks_attr(checks: &[Check], path: &str) -> Result<String> {
-    let exprs = check_exprs(checks, path)?;
-    Ok(match exprs.is_empty() {
-        true => String::new(),
-        false => format!("#[schema(check({}))]\n", exprs.join(", ")),
-    })
-}
-
-/// Rust expressions for checks, named after their Effect constructors where possible.
-fn check_exprs(checks: &[Check], path: &str) -> Result<Vec<String>> {
-    let mut out = Vec::new();
+/// Fails on checks the runtime parser cannot enforce, naming the schema.
+fn supported_checks(checks: &[Check], path: &str) -> Result<()> {
     for check in checks {
         match check {
-            Check::FilterGroup { checks, .. } => out.extend(check_exprs(checks, path)?),
+            Check::FilterGroup { checks, .. } => supported_checks(checks, path)?,
             Check::Filter {
                 representation: None,
                 annotations,
@@ -1011,60 +927,27 @@ fn check_exprs(checks: &[Check], path: &str) -> Result<Vec<String>> {
                         ),
                     );
                 }
-                let payload = &representation.payload;
-                let number = |key: &str| payload[key].as_f64().map(float_literal);
-                let text = |key: &str| payload[key].as_str().map(|text| format!("{text:?}"));
-                let expr = match name {
-                    "isMinLength" => number("minLength")
-                        .map(|n| format!("is_min_length({})", n.trim_end_matches(".0"))),
-                    "isMaxLength" => number("maxLength")
-                        .map(|n| format!("is_max_length({})", n.trim_end_matches(".0"))),
-                    "isPattern" if payload["flags"].as_str() == Some("") => {
-                        text("source").map(|source| format!("is_pattern({source})"))
-                    }
-                    "isUUID" if payload["version"].is_null() => Some("is_uuid()".into()),
-                    "isGreaterThan" => {
-                        number("exclusiveMinimum").map(|n| format!("is_greater_than({n})"))
-                    }
-                    "isGreaterThanOrEqualTo" => {
-                        number("minimum").map(|n| format!("is_greater_than_or_equal_to({n})"))
-                    }
-                    "isLessThan" => {
-                        number("exclusiveMaximum").map(|n| format!("is_less_than({n})"))
-                    }
-                    "isLessThanOrEqualTo" => {
-                        number("maximum").map(|n| format!("is_less_than_or_equal_to({n})"))
-                    }
-                    "isStartingWith" => {
-                        text("startsWith").map(|prefix| format!("is_starting_with({prefix})"))
-                    }
-                    "isEndingWith" => {
-                        text("endsWith").map(|suffix| format!("is_ending_with({suffix})"))
-                    }
-                    "isIncluding" => text("includes").map(|part| format!("is_including({part})")),
-                    _ if payload.is_null() => Some(format!("{}()", snake_case(name))),
-                    _ => None,
-                };
-                out.push(expr.unwrap_or_else(|| {
-                    format!(
-                        "::rsfx::schema::Check::filter({:?}, ::rsfx::schema::check::json({:?}))",
-                        representation.id,
-                        payload.to_string()
-                    )
-                }));
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
-fn float_literal(value: f64) -> String {
-    let text = format!("{value:?}");
-    if text.contains(['.', 'e', 'i', 'N']) {
-        text
-    } else {
-        format!("{text}.0")
-    }
+/// The reference names a node mentions.
+fn references_in(node: &Representation) -> Vec<String> {
+    let mut found = Vec::new();
+    node.clone()
+        .for_each_reference(&mut |reference| found.push(reference.clone()));
+    found
+}
+
+/// The longest run of `#` right after a `"`, so a raw string can hold `text`.
+fn longest_hash_run(text: &str) -> usize {
+    text.split('"')
+        .skip(1)
+        .map(|after| after.chars().take_while(|c| *c == '#').count())
+        .max()
+        .unwrap_or(0)
 }
 
 fn resolve<'a>(
@@ -1288,10 +1171,6 @@ const KEYWORDS: &[&str] = &[
     "while", "abstract", "become", "box", "do", "final", "macro", "override", "priv", "typeof",
     "unsized", "virtual", "yield", "try",
 ];
-
-fn raw_ident(ident: &str) -> &str {
-    ident.strip_prefix("r#").unwrap_or(ident)
-}
 
 fn words(text: &str) -> Vec<String> {
     let mut words = Vec::new();

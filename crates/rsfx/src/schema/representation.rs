@@ -409,6 +409,66 @@ impl Representation {
         }
     }
 
+    /// Calls `visit` on the name of every reference in this node, at any depth.
+    pub fn for_each_reference(&mut self, visit: &mut dyn FnMut(&mut String)) {
+        fn visit_checks(checks: &mut [Check], visit: &mut dyn FnMut(&mut String)) {
+            for check in checks {
+                let (representation, nested) = match check {
+                    Check::Filter { representation, .. } => (representation, None),
+                    Check::FilterGroup {
+                        representation,
+                        checks,
+                        ..
+                    } => (representation, Some(checks)),
+                };
+                let schemas = representation.as_mut().and_then(|r| r.schemas.as_mut());
+                for schema in schemas.into_iter().flatten() {
+                    schema.for_each_reference(visit);
+                }
+                if let Some(nested) = nested {
+                    visit_checks(nested, visit);
+                }
+            }
+        }
+        if let Some(own) = self.checks_mut() {
+            visit_checks(own, visit);
+        }
+        match self {
+            Self::Reference { reference } => visit(reference),
+            Self::Declaration {
+                type_parameters: children,
+                ..
+            }
+            | Self::TemplateLiteral {
+                parts: children, ..
+            }
+            | Self::Union {
+                types: children, ..
+            } => children.iter_mut().for_each(|child| child.for_each_reference(visit)),
+            Self::Suspend { thunk, .. } => thunk.for_each_reference(visit),
+            Self::Arrays { elements, rest, .. } => {
+                for element in elements {
+                    element.ty.for_each_reference(visit);
+                }
+                rest.iter_mut().for_each(|item| item.for_each_reference(visit));
+            }
+            Self::Objects {
+                property_signatures,
+                index_signatures,
+                ..
+            } => {
+                for property in property_signatures {
+                    property.ty.for_each_reference(visit);
+                }
+                for index in index_signatures {
+                    index.parameter.for_each_reference(visit);
+                    index.ty.for_each_reference(visit);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn annotations(&self) -> Option<&Annotations> {
         match self {
             Self::Reference { .. } => None,

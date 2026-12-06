@@ -18,6 +18,7 @@
 //! ```
 
 pub mod check;
+pub mod codec;
 mod date_time;
 mod js_regex;
 pub mod parser;
@@ -25,18 +26,19 @@ pub mod representation;
 mod types;
 
 use std::any::TypeId;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+pub use codec::{Embedded, JsonCodec, generated};
 pub use date_time::DateTimeUtc;
 pub use parser::{Parser, SchemaError};
 pub use representation::{
     Annotations, Check, Document, IndexSignature, LiteralValue, MultiDocument, PropertySignature,
-    Representation,
+    References, Representation,
 };
 #[cfg(feature = "derive")]
 pub use rsfx_macros::Schema;
@@ -65,9 +67,16 @@ pub trait Schema {
 #[derive(Debug, Default)]
 pub struct DocumentBuilder {
     references: BTreeMap<String, Representation>,
-    owners: HashMap<String, &'static str>,
-    names: HashMap<&'static str, String>,
+    taken: HashSet<String>,
+    names: HashMap<Owner, String>,
     in_progress: Vec<String>,
+}
+
+/// What a reference stands for: a Rust type, or a reference of an [`Embedded`] document.
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum Owner {
+    Type(&'static str),
+    Embedded(usize, String),
 }
 
 impl DocumentBuilder {
@@ -83,8 +92,8 @@ impl DocumentBuilder {
         name: &str,
         build: impl FnOnce(&mut Self) -> Representation,
     ) -> Representation {
-        let owner = std::any::type_name::<T>();
-        if let Some(existing) = self.names.get(owner).cloned() {
+        let owner = Owner::Type(std::any::type_name::<T>());
+        if let Some(existing) = self.names.get(&owner).cloned() {
             let reference = Representation::reference(existing.clone());
             return match self.in_progress.contains(&existing) {
                 true => Representation::Suspend {
@@ -95,19 +104,54 @@ impl DocumentBuilder {
                 false => reference,
             };
         }
-        let mut key = name.to_string();
-        let mut suffix = 0;
-        while self.owners.contains_key(&key) {
-            suffix += 1;
-            key = format!("{name}_{suffix}");
-        }
-        self.owners.insert(key.clone(), owner);
+        let key = self.allocate(name);
         self.names.insert(owner, key.clone());
         self.in_progress.push(key.clone());
         let representation = build(self).annotate("identifier", name);
         self.in_progress.retain(|pending| *pending != key);
         self.references.insert(key.clone(), representation);
         Representation::reference(key)
+    }
+
+    fn allocate(&mut self, name: &str) -> String {
+        let mut key = name.to_string();
+        let mut suffix = 0;
+        while self.taken.contains(&key) {
+            suffix += 1;
+            key = format!("{name}_{suffix}");
+        }
+        self.taken.insert(key.clone());
+        key
+    }
+
+    /// Adds `node` of an embedded document (`origin` names it) and the references it reaches,
+    /// renaming any that collide with a reference already here.
+    pub(crate) fn import(
+        &mut self,
+        origin: usize,
+        references: &References,
+        node: &Representation,
+    ) -> Representation {
+        let mut node = node.clone();
+        node.for_each_reference(&mut |reference| {
+            *reference = self.import_reference(origin, references, reference);
+        });
+        node
+    }
+
+    fn import_reference(&mut self, origin: usize, references: &References, key: &str) -> String {
+        let owner = Owner::Embedded(origin, key.to_string());
+        if let Some(existing) = self.names.get(&owner) {
+            return existing.clone();
+        }
+        let name = self.allocate(key);
+        self.names.insert(owner, name.clone());
+        let target = references
+            .get(key)
+            .unwrap_or_else(|| panic!("generated schemas lack the reference `{key}`"));
+        let imported = self.import(origin, references, target);
+        self.references.insert(name.clone(), imported);
+        name
     }
 
     /// Follows references and suspensions to the node they name.
@@ -209,9 +253,15 @@ fn parsers() -> &'static Mutex<HashMap<TypeId, Arc<Parser>>> {
     PARSERS.get_or_init(Default::default)
 }
 
+// The generic functions below are instantiated for every type an app decodes or encodes, so each
+// is one call into a non-generic function compiled once here.
+
 /// The compiled parser of `T`, built once per type.
 pub fn parser<T: Schema + ?Sized + 'static>() -> Result<Arc<Parser>, SchemaError> {
-    let id = TypeId::of::<T>();
+    cached_parser(TypeId::of::<T>(), document::<T>)
+}
+
+fn cached_parser(id: TypeId, document: fn() -> Document) -> Result<Arc<Parser>, SchemaError> {
     if let Some(parser) = parsers()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -219,7 +269,7 @@ pub fn parser<T: Schema + ?Sized + 'static>() -> Result<Arc<Parser>, SchemaError
     {
         return Ok(parser.clone());
     }
-    let parser = Arc::new(Parser::new(document::<T>())?);
+    let parser = Arc::new(Parser::new(document())?);
     parsers()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
@@ -227,26 +277,27 @@ pub fn parser<T: Schema + ?Sized + 'static>() -> Result<Arc<Parser>, SchemaError
     Ok(parser)
 }
 
+fn serde_error(error: serde_json::Error) -> SchemaError {
+    SchemaError::Serde(error.to_string())
+}
+
 /// Decodes a JSON value the way Effect's `Schema.decodeUnknown(Schema.toCodecJson(schema))` would:
 /// the value must satisfy every rule of `T`'s schema, then serde builds it.
 pub fn decode<T: Schema + DeserializeOwned + 'static>(value: Value) -> Result<T, SchemaError> {
-    let decoded = parser::<T>()?.decode(&value)?;
-    serde_json::from_value(decoded).map_err(|error| SchemaError::Serde(error.to_string()))
+    let decoded = cached_parser(TypeId::of::<T>(), document::<T>)?.decode(&value)?;
+    serde_json::from_value(decoded).map_err(serde_error)
 }
 
 /// [`decode`] from JSON text.
 pub fn decode_str<T: Schema + DeserializeOwned + 'static>(text: &str) -> Result<T, SchemaError> {
-    let value =
-        serde_json::from_str(text).map_err(|error| SchemaError::Serde(error.to_string()))?;
-    decode(value)
+    decode(serde_json::from_str(text).map_err(serde_error)?)
 }
 
 /// Encodes to JSON and checks the result against `T`'s schema, so Rust never sends a value Effect
 /// would reject (an out-of-range integer, a non-finite number, a failed check).
 pub fn encode<T: Schema + Serialize + 'static>(value: &T) -> Result<Value, SchemaError> {
-    let json =
-        serde_json::to_value(value).map_err(|error| SchemaError::Serde(error.to_string()))?;
-    parser::<T>()?.validate(&json)?;
+    let json = serde_json::to_value(value).map_err(serde_error)?;
+    cached_parser(TypeId::of::<T>(), document::<T>)?.validate(&json)?;
     Ok(json)
 }
 
