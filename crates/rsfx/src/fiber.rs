@@ -39,7 +39,7 @@ struct Control {
 impl Control {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            id: NEXT_FIBER_ID.fetch_add(1, Ordering::Relaxed),
+            id: new_fiber_id(),
             interrupt_requested: AtomicBool::new(false),
             interruptor: Mutex::new(None),
             interrupting: AtomicBool::new(false),
@@ -95,6 +95,12 @@ impl Control {
 
 fn current() -> Option<Arc<Control>> {
     CURRENT.try_with(Arc::clone).ok()
+}
+
+/// A fresh fiber id, for code that acts for a fiber without being one, such as a connection
+/// that interrupts the requests it started.
+pub fn new_fiber_id() -> FiberId {
+    NEXT_FIBER_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The id of the fiber running the caller, if any.

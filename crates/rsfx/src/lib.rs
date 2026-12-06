@@ -12,7 +12,8 @@ mod scope;
 pub use defect::{Defect, die};
 pub use exit::{Cause, Exit, FiberId, Never, Reason};
 pub use fiber::{
-    Ensuring, Fiber, FiberHandle, Uninterruptible, ensuring, fiber_id, uninterruptible,
+    Ensuring, Fiber, FiberHandle, Uninterruptible, ensuring, fiber_id, new_fiber_id,
+    uninterruptible,
 };
 pub use redacted::Redacted;
 pub use scope::Scope;
