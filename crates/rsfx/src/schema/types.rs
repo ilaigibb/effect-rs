@@ -202,6 +202,57 @@ impl Schema for Null {
     }
 }
 
+/// `Schema.Literal(true)` or `Schema.Literal(false)`: only that boolean.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct BoolLiteral<const V: bool>;
+
+impl<const V: bool> Serialize for BoolLiteral<V> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bool(V)
+    }
+}
+
+impl<'de, const V: bool> Deserialize<'de> for BoolLiteral<V> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match bool::deserialize(deserializer)? {
+            value if value == V => Ok(Self),
+            value => Err(serde::de::Error::custom(format_args!("expected {V}, found {value}"))),
+        }
+    }
+}
+
+impl<const V: bool> Schema for BoolLiteral<V> {
+    fn representation(_: &mut DocumentBuilder) -> Representation {
+        Representation::literal(super::LiteralValue::Boolean(V))
+    }
+}
+
+/// `Schema.Literal(1)`: only that integer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct IntLiteral<const V: i64>;
+
+impl<const V: i64> Serialize for IntLiteral<V> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_i64(V)
+    }
+}
+
+impl<'de, const V: i64> Deserialize<'de> for IntLiteral<V> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // JSON `1.0` is Effect's `1` too.
+        match f64::deserialize(deserializer)? {
+            value if value == V as f64 => Ok(Self),
+            value => Err(serde::de::Error::custom(format_args!("expected {V}, found {value}"))),
+        }
+    }
+}
+
+impl<const V: i64> Schema for IntLiteral<V> {
+    fn representation(_: &mut DocumentBuilder) -> Representation {
+        Representation::literal(super::LiteralValue::Number(V as f64))
+    }
+}
+
 /// `Schema.Json`: any JSON value. Use `serde_json::Value` for `Schema.Unknown`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]

@@ -28,13 +28,18 @@ impl std::fmt::Display for CodegenError {
 
 impl std::error::Error for CodegenError {}
 
-/// Generates one Rust module for the named roots of a document. Roots are generated in order and
-/// share the document's references; each root becomes a type (or alias) with its given name.
+/// Generates one Rust module for the named roots of a document. Roots share the document's
+/// references; each root becomes a type (or alias) named exactly `pascal_case(name)`, reserved
+/// before any reference takes a name.
 pub fn generate(document: &MultiDocument, names: &[String]) -> std::result::Result<String, Vec<CodegenError>> {
     let mut generator = Generator::new(document);
     let mut errors = Vec::new();
-    for (name, representation) in names.iter().zip(&document.representations) {
-        if let Err(error) = generator.root(name, representation) {
+    let items: Vec<String> = names.iter().map(|name| generator.allocate(name)).collect();
+    for ((name, item), representation) in names.iter().zip(&items).zip(&document.representations) {
+        if *item != pascal_case(name) {
+            let message = format!("another root already takes the Rust name `{}`", pascal_case(name));
+            errors.push(CodegenError { path: name.clone(), message });
+        } else if let Err(error) = generator.root(item, name, representation) {
             errors.push(error);
         }
     }
@@ -99,21 +104,25 @@ impl<'a> Generator<'a> {
         name
     }
 
-    fn root(&mut self, name: &str, representation: &Representation) -> Result<()> {
+    /// `item` is the root's reserved Rust name. A root that points at a reference not named yet
+    /// gives the reference that name; otherwise the root is an alias.
+    fn root(&mut self, item: &str, name: &str, representation: &Representation) -> Result<()> {
         if let Representation::Reference { reference } = representation {
-            let target = self.reference(reference, name)?;
-            if target != pascal_case(name) {
-                let alias = self.allocate(name);
-                self.items.push(format!("pub type {alias} = {target};\n"));
+            let target = self.reference_as(reference, name, Some(item))?;
+            if target != item {
+                self.items.push(format!("pub type {item} = {target};\n"));
             }
             return Ok(());
         }
-        let item = self.allocate(name);
-        self.define(&item, name, representation, None, name)
+        self.define(item, name, representation, None, name)
     }
 
     /// The Rust name of a referenced definition, generating it on first use.
     fn reference(&mut self, reference: &str, path: &str) -> Result<String> {
+        self.reference_as(reference, path, None)
+    }
+
+    fn reference_as(&mut self, reference: &str, path: &str, reserved: Option<&str>) -> Result<String> {
         if let Some(name) = self.reference_names.get(reference) {
             return Ok(name.clone());
         }
@@ -121,7 +130,10 @@ impl<'a> Generator<'a> {
             return fail(path, format!("missing reference `{reference}`"));
         };
         let preferred = item_name(reference, target);
-        let name = self.allocate(&preferred);
+        let name = match reserved {
+            Some(name) => name.to_string(),
+            None => self.allocate(&preferred),
+        };
         self.reference_names.insert(reference.to_string(), name.clone());
         self.define(&name, &preferred, target, Some(reference), reference)?;
         Ok(name)
@@ -468,7 +480,15 @@ impl<'a> Generator<'a> {
             Representation::Literal { literal: LiteralValue::String(_), .. } | Representation::Enum { .. } | Representation::Objects { .. } => {
                 self.anonymous(representation, hint, path)?
             }
-            Representation::Literal { .. } => return fail(path, "numeric, boolean and bigint literals have no Rust form yet; use a string literal"),
+            Representation::Literal { literal: LiteralValue::Boolean(value), .. } => {
+                Mapped { ty: format!("::rsfx::schema::BoolLiteral<{value}>"), checks: check_exprs(checks, path)?, wide: false }
+            }
+            Representation::Literal { literal: LiteralValue::Number(value), .. }
+                if value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0 =>
+            {
+                Mapped { ty: format!("::rsfx::schema::IntLiteral<{}>", *value as i64), checks: check_exprs(checks, path)?, wide: false }
+            }
+            Representation::Literal { .. } => return fail(path, "fractional and bigint literals have no Rust form yet"),
         })
     }
 
@@ -705,6 +725,8 @@ fn variant_label(member: &Representation, ty: &str, references: &BTreeMap<String
             Representation::Arrays { .. } => "Array".into(),
             Representation::Null(_) | Representation::Undefined(_) | Representation::Void(_) => "Null".into(),
             Representation::Literal { literal: LiteralValue::String(text), .. } => text.clone(),
+            Representation::Literal { literal: LiteralValue::Boolean(value), .. } => value.to_string(),
+            Representation::Literal { literal: LiteralValue::Number(value), .. } => format!("Literal{}", value.to_string().replace('-', "Minus")),
             _ => ty.rsplit("::").next().unwrap_or(ty).to_string(),
         },
     }

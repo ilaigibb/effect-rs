@@ -38,7 +38,7 @@ pub use representation::{
     Annotations, Check, Document, IndexSignature, LiteralValue, MultiDocument, PropertySignature, Representation,
 };
 pub use rsfx_macros::Schema;
-pub use types::{BigInt, Json, NonEmptyArray, Null, StringInt, TaggedOption, Uint8Array, double_option};
+pub use types::{BigInt, BoolLiteral, IntLiteral, Json, NonEmptyArray, Null, StringInt, TaggedOption, Uint8Array, double_option};
 
 /// `Schema.Unknown`: any JSON value.
 pub type Unknown = Value;

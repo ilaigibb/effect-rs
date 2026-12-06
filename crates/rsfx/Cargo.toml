@@ -13,7 +13,7 @@ codegen = []
 
 [dependencies]
 rsfx-macros.workspace = true
-regex-lite = "0.1"
+regress = { version = "0.12", default-features = false, features = ["std", "utf16"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 tokio.workspace = true

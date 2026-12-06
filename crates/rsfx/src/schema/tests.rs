@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{self as schema, BigInt, DateTimeUtc, Schema, StringInt, TaggedOption, Uint8Array};
+use super::{self as schema, BigInt, BoolLiteral, DateTimeUtc, IntLiteral, Schema, StringInt, TaggedOption, Uint8Array};
 
 #[derive(Schema, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -115,6 +115,23 @@ fn ready_made_types_use_effect_json_forms() {
     let some: TaggedOption<u8> = schema::decode(json!({ "_tag": "Some", "value": 3 })).unwrap();
     assert_eq!(some, TaggedOption::Some(3));
     assert!(schema::decode::<TaggedOption<u8>>(json!({ "_tag": "Some", "value": 300 })).is_err());
+}
+
+#[derive(Schema, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(untagged)]
+enum Versioned {
+    V1 { version: IntLiteral<1>, ok: BoolLiteral<true> },
+    V2 { version: IntLiteral<2> },
+}
+
+#[test]
+fn number_and_boolean_literals_pick_union_members() {
+    let v1: Versioned = schema::decode(json!({ "version": 1.0, "ok": true })).unwrap();
+    assert_eq!(v1, Versioned::V1 { version: IntLiteral, ok: BoolLiteral });
+    assert_eq!(schema::encode(&v1).unwrap(), json!({ "version": 1, "ok": true }));
+    assert!(matches!(schema::decode(json!({ "version": 2 })).unwrap(), Versioned::V2 { .. }));
+    assert!(schema::decode::<Versioned>(json!({ "version": 1, "ok": false })).is_err());
+    assert!(schema::decode::<Versioned>(json!({ "version": 3 })).is_err());
 }
 
 #[test]

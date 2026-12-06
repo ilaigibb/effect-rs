@@ -8,7 +8,7 @@ A type crosses as Effect's own `SchemaRepresentation` document (the persistent J
 
 serde alone cannot say what Effect says: excess keys are ignored and dropped, `null` is a valid value for an optional key, and checks (`isMinLength`, `isPattern`, ...) reject values that type fine. So [`schema::decode`](../../crates/rsfx/src/schema.rs) first runs the type's document over the JSON ([`parser.rs`](../../crates/rsfx/src/schema/parser.rs)), strips excess keys, then hands the result to serde. `schema::encode` runs the same check on what serde wrote, so Rust never sends a value Effect would reject. The derive reads serde's attributes so the document always describes what serde actually writes, and fails at compile time on attributes it cannot describe (`deny_unknown_fields`, `with` without `#[schema(as = ...)]`).
 
-JavaScript regexes in `isPattern` are translated to `regex-lite` ([`js_regex.rs`](../../crates/rsfx/src/schema/js_regex.rs)); what has no translation (lookaround, backreferences, `\p{...}`) fails when the parser is built, not when a value arrives.
+`isPattern` and template literals run on `regress`, an ECMAScript regex engine, over UTF-16 ([`js_regex.rs`](../../crates/rsfx/src/schema/js_regex.rs)). A Rust regex dialect would match differently on `\s`, `.`, lookaround and `\p{...}`.
 
 ## Accepted gaps
 

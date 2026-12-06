@@ -160,6 +160,14 @@ interface Inspected {
   readonly loadError?: string;
   readonly stubbed?: ReadonlyArray<string>;
   readonly schemas?: ReadonlyArray<InspectedSchema>;
+  readonly moduleExport?: ExportJson;
+}
+
+/** One generated Rust module: a whole TS module (`m<k>`), or one schema of it (`s<id>`). Root `R<id>` is schema `id`. */
+interface Unit {
+  readonly name: string;
+  readonly ids: ReadonlyArray<number>;
+  readonly export: ExportJson;
 }
 
 interface SchemaResult {
@@ -285,9 +293,13 @@ function cargo(args: ReadonlyArray<string>, cwd: string): string {
   }
 }
 
-function writeCrate(crate: string, ids: ReadonlyArray<number>) {
-  const modules = ids.map((id) => `mod s${id};`).join("\n");
-  const arms = ids.map((id) => `        ${id} => run::<s${id}::Root>(op, text),`).join("\n");
+function writeCrate(crate: string, units: ReadonlyArray<Unit>) {
+  const modules = units.map((unit) => `mod ${unit.name};`).join("\n");
+  const arms = units
+    .flatMap((unit) =>
+      unit.ids.map((id) => `        ${id} => run::<${unit.name}::R${id}>(op, text),`),
+    )
+    .join("\n");
   writeFileSync(
     join(crate, "src", "main.rs"),
     `${modules}
@@ -332,17 +344,54 @@ fn main() {
   );
 }
 
-/** Builds the crate, dropping modules that fail to compile until the rest builds. */
+/** Generates each unit; returns the errors of the units that failed. */
+function generateUnits(
+  work: string,
+  crate: string,
+  units: ReadonlyArray<Unit>,
+): Map<string, Array<string>> {
+  const input = join(work, "generate.json");
+  writeFileSync(
+    input,
+    JSON.stringify(units.map((unit) => ({ unit: unit.name, export: unit.export }))),
+  );
+  const output = cargo(
+    [
+      "run",
+      "--quiet",
+      "-p",
+      "rsfx-cli",
+      "--example",
+      "eval_codegen",
+      "--",
+      input,
+      join(crate, "src"),
+    ],
+    root,
+  );
+  const failures = JSON.parse(output.trim() || "[]") as Array<{
+    unit: string;
+    errors: Array<string>;
+  }>;
+  return new Map(failures.map(({ unit, errors }) => [unit, errors]));
+}
+
+/**
+ * Builds the crate. A module unit that fails to compile is split into one unit per schema; a
+ * schema unit that fails is dropped. Returns the runner binary and the units it holds.
+ */
 function compile(
   repo: string,
+  work: string,
   crate: string,
-  ids: Set<number>,
+  units: Array<Unit>,
+  split: (unit: Unit) => Array<Unit>,
   results: Map<number, SchemaResult>,
-): string | undefined {
-  for (let round = 0; round < 8 && ids.size > 0; round++) {
-    writeCrate(crate, [...ids]);
+): { readonly binary: string; readonly units: ReadonlyArray<Unit> } | undefined {
+  for (let round = 0; round < 10 && units.length > 0; round++) {
+    writeCrate(crate, units);
     const output = cargo(["build", "--quiet", "--message-format=json"], crate);
-    const failing = new Map<number, string>();
+    const failing = new Map<string, string>();
     let otherError: string | undefined;
     for (const line of output.split("\n")) {
       if (!line.startsWith("{")) continue;
@@ -356,33 +405,66 @@ function compile(
       };
       if (message.reason !== "compiler-message" || message.message?.level !== "error") continue;
       const span = message.message.spans[0];
-      const file = span?.file_name.match(/s(\d+)\.rs$/);
-      const fromMain = span?.text.map((text) => text.text.match(/s(\d+)::/)).find(Boolean);
-      const id = file ? Number(file[1]) : fromMain ? Number(fromMain[1]) : undefined;
-      if (id === undefined) otherError ??= message.message.message;
-      else if (!failing.has(id)) failing.set(id, message.message.message);
+      const file = span?.file_name.match(/\b([ms]\d+)\.rs$/);
+      const fromMain = span?.text.map((text) => text.text.match(/\b([ms]\d+)::/)).find(Boolean);
+      const unit = file?.[1] ?? fromMain?.[1];
+      if (unit === undefined) otherError ??= message.message.message;
+      else if (!failing.has(unit)) failing.set(unit, message.message.message);
     }
     if (failing.size === 0) {
-      return otherError === undefined
-        ? join(
-            targetDir,
-            "debug",
-            `${crateName(repo)}${process.platform === "win32" ? ".exe" : ""}`,
-          )
-        : (console.error(`  compile error outside schemas: ${otherError}`), undefined);
+      if (otherError !== undefined)
+        return (console.error(`  compile error outside schemas: ${otherError}`), undefined);
+      return {
+        binary: join(
+          targetDir,
+          "debug",
+          `${crateName(repo)}${process.platform === "win32" ? ".exe" : ""}`,
+        ),
+        units,
+      };
     }
-    for (const [id, message] of failing) {
-      ids.delete(id);
-      const result = results.get(id)!;
-      result.stage = "compile";
-      fail(result, `compile: ${bucket(message)}`, message);
+    const replacements: Array<Unit> = [];
+    for (const [name, message] of failing) {
+      const unit = units.find((candidate) => candidate.name === name)!;
+      if (unit.name.startsWith("m")) {
+        replacements.push(...split(unit));
+        continue;
+      }
+      for (const id of unit.ids) {
+        const result = results.get(id)!;
+        result.stage = "compile";
+        fail(result, `compile: ${bucket(message)}`, message);
+      }
     }
+    const generateFailures = generateUnits(work, crate, replacements);
+    for (const [name, errors] of generateFailures)
+      failGenerate(
+        results,
+        replacements.find((unit) => unit.name === name)!,
+        errors,
+      );
+    units = [
+      ...units.filter((unit) => !failing.has(unit.name)),
+      ...replacements.filter((unit) => !generateFailures.has(unit.name)),
+    ];
   }
   return undefined;
 }
 
-function crateName(crate: string): string {
-  return `rsfx-eval-${crate.split(/[\\/]/).at(-2)}`;
+function failGenerate(
+  results: Map<number, SchemaResult>,
+  unit: Unit,
+  errors: ReadonlyArray<string>,
+) {
+  for (const id of unit.ids) {
+    const result = results.get(id)!;
+    result.stage = "generate";
+    fail(result, `generate: ${bucket(errors[0]!.replace(/^[^:]*: /, ""))}`, errors[0]!);
+  }
+}
+
+function crateName(repo: string): string {
+  return `rsfx-eval-${repo.replaceAll(/[^\w-]/g, "-")}`;
 }
 
 /** `original` without the null-valued keys that `rust` does not have, at any depth. */
@@ -440,6 +522,11 @@ export async function evalRepo(target: string) {
   const stubbed = new Map<string, number>();
   const results = new Map<number, SchemaResult>();
   const schemaData = new Map<number, InspectedSchema & { file: string }>();
+  const moduleExports: Array<{
+    readonly name: string;
+    readonly ids: Map<string, number>;
+    readonly export: ExportJson;
+  }> = [];
   let nextId = 0;
   inspected.forEach((module, index) => {
     const file = relative(repoDir, files[index]!).replaceAll("\\", "/");
@@ -449,8 +536,12 @@ export async function evalRepo(target: string) {
       return;
     }
     for (const name of module.stubbed ?? []) stubbed.set(name, (stubbed.get(name) ?? 0) + 1);
+    const ids = new Map<string, number>();
+    if (module.moduleExport)
+      moduleExports.push({ name: `m${index}`, ids, export: module.moduleExport });
     for (const schema of module.schemas ?? []) {
       const id = nextId++;
+      ids.set(schema.name, id);
       const result: SchemaResult = { id, module: file, name: schema.name, stage: "done" };
       results.set(id, result);
       schemaData.set(id, { ...schema, file: files[index]! });
@@ -466,41 +557,41 @@ export async function evalRepo(target: string) {
   const loaded = inspected.filter((module) => !module.loadError).length;
   console.log(`${repo}: ${loaded}/${files.length} modules loaded, ${results.size} schemas`);
 
-  // Generate Rust, one module per schema.
+  // Generate Rust, one module per TS module so its schemas share their types. A module that fails
+  // is split into one module per schema, so a failure stays with its schema.
   const crate = join(work, "crate");
   mkdirSync(join(crate, "src"), { recursive: true });
-  const generatable = [...schemaData].filter(([id]) => results.get(id)!.stage === "done");
-  writeFileSync(
-    join(work, "generate.json"),
-    JSON.stringify(generatable.map(([id, schema]) => ({ id, export: schema.export }))),
+  const done = (id: number) => results.get(id)!.stage === "done";
+  const schemaUnit = (id: number): Unit => {
+    const exported = schemaData.get(id)!.export!;
+    return { name: `s${id}`, ids: [id], export: { ...exported, names: [`R${id}`] } };
+  };
+  const split = (unit: Unit) => unit.ids.filter(done).map(schemaUnit);
+  const moduleUnits = moduleExports.flatMap(({ name, ids, export: exported }): Array<Unit> => {
+    const unitIds = exported.names.map((schemaName) => ids.get(schemaName)!);
+    return unitIds.some(done)
+      ? [
+          {
+            name,
+            ids: unitIds.filter(done),
+            export: { ...exported, names: unitIds.map((id) => `R${id}`) },
+          },
+        ]
+      : [];
+  });
+  const covered = new Set(moduleUnits.flatMap((unit) => unit.ids));
+  const lone = [...schemaData.keys()].filter((id) => done(id) && !covered.has(id)).map(schemaUnit);
+  const moduleFailures = generateUnits(work, crate, [...moduleUnits, ...lone]);
+  const retried = moduleUnits.filter((unit) => moduleFailures.has(unit.name)).flatMap(split);
+  const retryFailures = generateUnits(work, crate, retried);
+  for (const unit of lone)
+    if (moduleFailures.has(unit.name)) failGenerate(results, unit, moduleFailures.get(unit.name)!);
+  for (const unit of retried)
+    if (retryFailures.has(unit.name)) failGenerate(results, unit, retryFailures.get(unit.name)!);
+  const units = [...moduleUnits, ...lone, ...retried].filter(
+    (unit) => !moduleFailures.has(unit.name) && !retryFailures.has(unit.name),
   );
-  const generated = cargo(
-    [
-      "run",
-      "--quiet",
-      "-p",
-      "rsfx-cli",
-      "--example",
-      "eval_codegen",
-      "--",
-      join(work, "generate.json"),
-      join(crate, "src"),
-    ],
-    root,
-  );
-  const generateFailures = JSON.parse(generated.trim() || "[]") as Array<{
-    id: number;
-    errors: Array<string>;
-  }>;
-  for (const { id, errors } of generateFailures) {
-    const result = results.get(id)!;
-    result.stage = "generate";
-    const message = errors[0]!.replace(/^[^:]*: /, "");
-    fail(result, `generate: ${bucket(message)}`, errors[0]!);
-  }
-  const compiled = new Set(
-    generatable.map(([id]) => id).filter((id) => results.get(id)!.stage === "done"),
-  );
+  const compiled = new Set(units.flatMap((unit) => unit.ids));
   writeFileSync(
     join(crate, "Cargo.toml"),
     `[package]
@@ -520,7 +611,10 @@ serde_json = "1"
   if (!existsSync(join(crate, "Cargo.lock")))
     writeFileSync(join(crate, "Cargo.lock"), readFileSync(join(root, "Cargo.lock")));
   console.log(`${repo}: compiling ${compiled.size} generated schemas`);
-  const binary = compiled.size > 0 ? compile(repo, crate, compiled, results) : undefined;
+  const built = compiled.size > 0 ? compile(repo, work, crate, units, split, results) : undefined;
+  const binary = built?.binary;
+  compiled.clear();
+  for (const unit of built?.units ?? []) for (const id of unit.ids) compiled.add(id);
 
   // Ask the Rust side about every sample and mutation, and for its own document.
   const requests: Array<{ id: number; op: string; json?: string; kind: string; index: number }> =

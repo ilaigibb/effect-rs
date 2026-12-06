@@ -24,11 +24,13 @@ const message = (error: unknown) =>
 async function inspect(file: string): Promise<unknown> {
   const { exports, stubbed } = await loadModule(file, { stubUnresolved: true, nodePaths });
   const schemas = [];
+  const documented: Array<{ name: string; schema: Schema.Top }> = [];
   for (const { name, schema } of collectSchemas(exports)) {
     const entry: Record<string, unknown> = { name };
     schemas.push(entry);
     try {
       entry.export = toExport([{ name, schema }]);
+      documented.push({ name, schema });
     } catch (error) {
       entry.documentError = message(error);
       continue;
@@ -62,7 +64,14 @@ async function inspect(file: string): Promise<unknown> {
       entry.sampleError = message(error);
     }
   }
-  return { stubbed, schemas };
+  // The whole module in one document, sharing references, as `rsfx rust --from` reads it.
+  let moduleExport: unknown;
+  try {
+    if (documented.length > 0) moduleExport = toExport(documented);
+  } catch {
+    moduleExport = undefined;
+  }
+  return { stubbed, schemas, moduleExport };
 }
 
 async function judge(file: string, input: string): Promise<unknown> {

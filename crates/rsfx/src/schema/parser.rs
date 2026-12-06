@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt;
 
-use regex_lite::Regex;
+use super::js_regex::JsRegex as Regex;
 use serde_json::{Map, Value};
 
 use super::date_time;
@@ -362,7 +362,7 @@ impl Parser {
                     Ok(pattern) => format!("^{pattern}$"),
                     Err(message) => return invalid(message),
                 };
-                let matched = self.patterns.get(&source).is_some_and(|regex| regex.is_match(text));
+                let matched = self.patterns.get(&source).is_some_and(|regex| regex.test(text));
                 expect(matched, "Expected a string matching the template literal")
             }
             Representation::Arrays { elements, rest, .. } => {
@@ -524,7 +524,7 @@ impl Parser {
             ("isPattern", Subject::Text(s)) => self
                 .patterns
                 .get(&pattern_key(text("source"), text("flags")))
-                .is_some_and(|regex| regex.is_match(s)),
+                .is_some_and(|regex| regex.test(s)),
             ("isTrimmed", Subject::Text(s)) => js_trim(s) == *s,
             ("isUUID", Subject::Text(s)) => is_uuid(s, payload["version"].as_u64()),
             ("isGUID", Subject::Text(s)) => is_guid(s),
