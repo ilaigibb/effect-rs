@@ -37,7 +37,18 @@ pub fn generate(
     document: &MultiDocument,
     names: &[String],
 ) -> std::result::Result<String, Vec<CodegenError>> {
+    generate_module(document, names, &HashMap::new())
+}
+
+/// [`generate`] for one of several modules generated from one document. Each reference in
+/// `external` is already a Rust type at the given path, so it is named instead of generated again.
+pub fn generate_module(
+    document: &MultiDocument,
+    names: &[String],
+    external: &HashMap<String, String>,
+) -> std::result::Result<String, Vec<CodegenError>> {
     let mut generator = Generator::new(document);
+    generator.reference_names.extend(external.clone());
     let mut errors = Vec::new();
     let items: Vec<String> = names.iter().map(|name| generator.allocate(name)).collect();
     for ((name, item), representation) in names.iter().zip(&items).zip(&document.representations) {
@@ -1332,7 +1343,8 @@ fn snake_case(text: &str) -> String {
         .join("_")
 }
 
-fn pascal_case(text: &str) -> String {
+/// The Rust name of a root: [`generate`] names each root `pascal_case(name)`.
+pub fn pascal_case(text: &str) -> String {
     words(text)
         .iter()
         .map(|word| {
