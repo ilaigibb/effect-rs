@@ -448,14 +448,26 @@ dependencies = [
  "rsfx",
  "rsfx-macros",
  "rsfx-rpc",
+ "rsfx-socket",
  "ryu",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
- "tokio-tungstenite",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "rsfx-socket"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
 ]
 
 [[package]]

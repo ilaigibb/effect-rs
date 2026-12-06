@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use contract::*;
 use futures_util::StreamExt;
+use rsfx_rpc::socket::{Socket, SocketServer};
 use rsfx_rpc::{
     CallOptions, Defect, Routes, RpcClient, RpcError, RpcServerOptions, Serialization, TraceContext,
 };
@@ -30,6 +31,7 @@ const SERIALIZATIONS: [Serialization; 4] = [
 /// A conformance server on an ephemeral port, stopped on drop.
 struct Server {
     port: u16,
+    socket_port: u16,
     _child: Option<Child>,
 }
 
@@ -49,9 +51,10 @@ async fn effect_server(serialization: Serialization) -> Server {
         .await
         .unwrap()
         .expect("the Effect server prints its port");
-    let port: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let ports: serde_json::Value = serde_json::from_str(&line).unwrap();
     Server {
-        port: port["port"].as_u64().unwrap() as u16,
+        port: ports["port"].as_u64().unwrap() as u16,
+        socket_port: ports["socketPort"].as_u64().unwrap() as u16,
         _child: Some(child),
     }
 }
@@ -60,11 +63,23 @@ async fn rust_server(serialization: Serialization) -> Server {
     let server = handlers::server(RpcServerOptions::default());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let sockets = SocketServer::bind("127.0.0.1:0").await.unwrap();
+    let socket_port = sockets.address().unwrap().port();
+    let socket_server = server.clone();
+    tokio::spawn(
+        sockets.run(move |socket| {
+            rsfx_rpc::serve_socket(socket_server.clone(), socket, serialization)
+        }),
+    );
     let routes = Routes::new()
         .websocket("/rpc", server.clone(), serialization)
         .http("/http", server, serialization);
     tokio::spawn(rsfx_rpc::serve(listener, routes));
-    Server { port, _child: None }
+    Server {
+        port,
+        socket_port,
+        _child: None,
+    }
 }
 
 async fn websocket(server: &Server, serialization: Serialization) -> RpcClient<Conformance> {
@@ -83,6 +98,17 @@ fn http(server: &Server, serialization: Serialization) -> RpcClient<Conformance>
     )
     .unwrap()
 }
+
+/// A raw TCP socket, as Effect's `RpcClient.layerProtocolSocket` over `NodeSocket.layerNet`.
+async fn socket(server: &Server, serialization: Serialization) -> RpcClient<Conformance> {
+    let stream = tokio::net::TcpStream::connect(("127.0.0.1", server.socket_port))
+        .await
+        .unwrap();
+    RpcClient::socket(Socket::from_stream(stream), serialization)
+}
+
+/// TCP keeps no message boundaries, so the raw socket needs a framed serialization.
+const FRAMED: [Serialization; 2] = [Serialization::Ndjson, Serialization::NdJsonRpc];
 
 fn as_ann() -> rsfx_rpc::Headers {
     let mut headers = rsfx_rpc::Headers::default();
@@ -252,6 +278,30 @@ async fn rust_server_over_http() {
         check_streams(&client).await;
         check_span(&client, false).await;
         check_connection_headers(&server, serialization).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn effect_server_over_socket() {
+    for serialization in FRAMED {
+        let server = effect_server(serialization).await;
+        let client = socket(&server, serialization).await;
+        check_calls(&client).await;
+        check_streams(&client).await;
+        check_span(&client, true).await;
+        check_interrupt(&client).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_server_over_socket() {
+    for serialization in FRAMED {
+        let server = rust_server(serialization).await;
+        let client = socket(&server, serialization).await;
+        check_calls(&client).await;
+        check_streams(&client).await;
+        check_span(&client, true).await;
+        check_interrupt(&client).await;
     }
 }
 

@@ -231,14 +231,10 @@ async fn upgrade(
     headers: Vec<(String, String)>,
     mut request: Request<Incoming>,
 ) -> Response<Body> {
-    use tokio_tungstenite::WebSocketStream;
-    use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
-    use tokio_tungstenite::tungstenite::protocol::Role;
-
     let Some(key) = request
         .headers()
         .get("sec-websocket-key")
-        .map(|key| derive_accept_key(key.as_bytes()))
+        .map(|key| rsfx_socket::websocket_accept_key(key.as_bytes()))
     else {
         return status(StatusCode::BAD_REQUEST);
     };
@@ -251,9 +247,8 @@ async fn upgrade(
     let serialization = route.serialization;
     tokio::spawn(async move {
         let Ok(upgraded) = upgraded.await else { return };
-        let socket =
-            WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
-        super::socket::serve_socket(server, socket, serialization, headers).await;
+        let socket = rsfx_socket::Socket::accept_websocket(TokioIo::new(upgraded)).await;
+        super::socket::serve_socket_with_headers(server, socket, serialization, headers).await;
     });
     Response::builder()
         .status(StatusCode::SWITCHING_PROTOCOLS)

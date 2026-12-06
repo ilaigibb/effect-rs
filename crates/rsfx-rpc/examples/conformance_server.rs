@@ -2,13 +2,15 @@
 //!
 //!   cargo run -p rsfx-rpc --features websocket --example conformance_server -- <serialization> [--no-fatal-defects]
 //!
-//! Serves websockets at /rpc and HTTP at /http on an ephemeral port, then prints `{"port":N}`.
+//! Serves websockets at /rpc and HTTP at /http on one ephemeral port and the raw socket protocol
+//! on another, then prints `{"port":N,"socketPort":M}`.
 
 #[path = "conformance/contract.rs"]
 mod contract;
 #[path = "conformance/handlers.rs"]
 mod handlers;
 
+use rsfx_rpc::socket::SocketServer;
 use rsfx_rpc::{Routes, RpcServerOptions, Serialization};
 
 #[tokio::main]
@@ -25,7 +27,15 @@ async fn main() -> std::io::Result<()> {
     };
     let server = handlers::server(options);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    println!("{{\"port\":{}}}", listener.local_addr()?.port());
+    let sockets = SocketServer::bind("127.0.0.1:0").await?;
+    let (port, socket_port) = (listener.local_addr()?.port(), sockets.address()?.port());
+    println!("{{\"port\":{port},\"socketPort\":{socket_port}}}");
+    let socket_server = server.clone();
+    tokio::spawn(
+        sockets.run(move |socket| {
+            rsfx_rpc::serve_socket(socket_server.clone(), socket, serialization)
+        }),
+    );
     let routes = Routes::new()
         .websocket("/rpc", server.clone(), serialization)
         .http("/http", server, serialization);

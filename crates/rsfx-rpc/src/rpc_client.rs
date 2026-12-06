@@ -546,10 +546,8 @@ where
                 state.ack_owed = false;
             }
             drop(state);
-            if ack {
-                if let Some(id) = self.guard.as_ref().and_then(|guard| guard.id.clone()) {
-                    self.inner.dispatcher.ack(id);
-                }
+            if ack && let Some(id) = self.guard.as_ref().and_then(|guard| guard.id.clone()) {
+                self.inner.dispatcher.ack(id);
             }
             return Poll::Ready(Some(serde_json::from_value(value).map_err(|error| {
                 RpcError::Defect(Defect::message(format!(

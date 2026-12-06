@@ -222,15 +222,15 @@ fn decode_json_rpc_message(decoded: Value) -> Value {
     if object.contains_key("method") {
         let id = object.get("id").cloned();
         let method = object.get("method").cloned().unwrap_or(Value::Null);
-        if id.as_ref().is_none_or(Value::is_null) {
-            if let Some(tag) = method.as_str().and_then(|m| m.strip_prefix("@effect/rpc/")) {
-                let mut message = Map::new();
-                message.insert("_tag".into(), Value::String(tag.into()));
-                if let Some(request_id) = object.get("params").and_then(|p| p.get("requestId")) {
-                    message.insert("requestId".into(), request_id.clone());
-                }
-                return Value::Object(message);
+        if id.as_ref().is_none_or(Value::is_null)
+            && let Some(tag) = method.as_str().and_then(|m| m.strip_prefix("@effect/rpc/"))
+        {
+            let mut message = Map::new();
+            message.insert("_tag".into(), Value::String(tag.into()));
+            if let Some(request_id) = object.get("params").and_then(|p| p.get("requestId")) {
+                message.insert("requestId".into(), request_id.clone());
             }
+            return Value::Object(message);
         }
         let mut message = Map::new();
         message.insert("_tag".into(), "Request".into());
