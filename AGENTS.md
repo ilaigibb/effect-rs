@@ -20,7 +20,7 @@ rustc is slow, and it must not get in the way of our work. We make builds, compi
 
 ### 4. Shaped like Effect
 
-We keep our architecture and code as close to Effect as we can: the same package split as crates, the same module split as files, the same names. `effect/rpc` is `rsfx-rpc`, `RpcServer.ts` is `rpc_server.rs`, `RpcSerialization` is `RpcSerialization`. This makes rsfx easier to write, because we always know where code belongs by where it lives in Effect. It makes rsfx easier to use, because every user already knows Effect's layout and finds things where they expect. We diverge only for a real Rust reason, and we say why.
+We like to keep rsfx close to Effect. Packages and the split between them always match: `effect/rpc` is `rsfx-rpc`, and a feature lives in the crate of the Effect package it comes from. Inside a crate, use Effect's file names, type names and logic where they make sense for what we are doing (`RpcServer.ts` as `rpc_server.rs`), and don't force them where they don't. This makes rsfx easier to write, because we know where code belongs by where it lives in Effect. It makes rsfx easier to use, because every user already knows Effect and finds things where they expect.
 
 ## A note from ilai
 
