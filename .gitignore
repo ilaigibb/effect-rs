@@ -7,3 +7,4 @@
 .DS_Store
 Thumbs.db
 /.test-repos
+/packages/codegen/test/.generated

@@ -78,3 +78,43 @@ export function hasLoneSurrogate(value: unknown): boolean {
   if (value !== null && typeof value === "object") return Object.entries(value).some(([key, item]) => LONE_SURROGATE.test(key) || hasLoneSurrogate(item));
   return false;
 }
+
+/** A document's root with references unfolded, annotations dropped and properties sorted: what
+ *  two documents must agree on to describe the same JSON with the same rules. */
+export function canonical(node: unknown, references: Record<string, unknown>, path: ReadonlyArray<string> = []): unknown {
+  if (Array.isArray(node)) return node.map((item) => canonical(item, references, path));
+  if (node === null || typeof node !== "object") return node;
+  const record = node as Record<string, unknown>;
+  if (record._tag === "Reference") {
+    const ref = record.$ref as string;
+    const depth = path.indexOf(ref);
+    if (depth >= 0) return { cycle: path.length - depth };
+    return canonical(references[ref], references, [...path, ref]);
+  }
+  if (record._tag === "Suspend") return canonical(record.thunk, references, path);
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key === "annotations" || key === "isMutable") continue;
+    out[key] = canonical(value, references, path);
+  }
+  if (Array.isArray(out.propertySignatures)) {
+    out.propertySignatures = [...(out.propertySignatures as Array<{ name: { value: string } }>)].sort((a, b) =>
+      String(a.name.value).localeCompare(String(b.name.value)),
+    );
+  }
+  return out;
+}
+
+export function firstDifference(left: unknown, right: unknown, path = "$"): string | undefined {
+  if (deepEqual(left, right)) return undefined;
+  if (left && right && typeof left === "object" && typeof right === "object" && Array.isArray(left) === Array.isArray(right)) {
+    const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+    for (const key of keys) {
+      const found = firstDifference((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key], `${path}.${key}`);
+      if (found) return found;
+    }
+  }
+  const show = (value: unknown) => JSON.stringify(value)?.slice(0, 120);
+  return `${path}: TypeScript ${show(left)} vs Rust ${show(right)}`;
+}
+

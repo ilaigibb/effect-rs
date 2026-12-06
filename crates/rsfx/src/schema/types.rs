@@ -180,6 +180,28 @@ impl Schema for DateTimeUtc {
     }
 }
 
+/// `Schema.Null`: only `null`. (`()` is also `null` on the wire, but is Effect's `Schema.Void`.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Null;
+
+impl Serialize for Null {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_unit()
+    }
+}
+
+impl<'de> Deserialize<'de> for Null {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        <()>::deserialize(deserializer).map(|()| Null)
+    }
+}
+
+impl Schema for Null {
+    fn representation(_: &mut DocumentBuilder) -> Representation {
+        Representation::null()
+    }
+}
+
 /// `Schema.Json`: any JSON value. Use `serde_json::Value` for `Schema.Unknown`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]

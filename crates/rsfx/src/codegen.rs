@@ -389,7 +389,8 @@ impl<'a> Generator<'a> {
             Representation::Boolean(_) => Mapped { ty: "bool".into(), checks: check_exprs(checks, path)?, wide: false },
             Representation::Number(_) => number_type(checks, path)?,
             Representation::BigInt(_) => bigint_type(checks, path)?,
-            Representation::Null(_) | Representation::Undefined(_) | Representation::Void(_) => {
+            Representation::Null(_) => Mapped { ty: "::rsfx::schema::Null".into(), checks: check_exprs(checks, path)?, wide: false },
+            Representation::Undefined(_) | Representation::Void(_) => {
                 Mapped { ty: "()".into(), checks: check_exprs(checks, path)?, wide: false }
             }
             Representation::Unknown(_) | Representation::Any(_) => {

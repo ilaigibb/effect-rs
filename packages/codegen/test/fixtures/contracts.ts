@@ -1,0 +1,56 @@
+// TypeScript contracts the TS -> Rust test generates Rust for. One of each schema form we support.
+
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+
+export const UserId = Schema.String.check(Schema.isUUID()).pipe(Schema.brand("UserId")).annotate({ identifier: "UserId" });
+
+export class User extends Schema.Class<User>("User")({
+  id: UserId,
+  name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  email: Schema.String.check(Schema.isPattern(/^[^@\s]+@[^@\s]+$/)),
+  age: Schema.Int,
+  level: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 })),
+  karma: Schema.Number,
+  ratio: Schema.Finite,
+  tags: Schema.Array(Schema.String.check(Schema.isTrimmed(), Schema.isMinLength(1))),
+  bio: Schema.optional(Schema.String),
+  avatar: Schema.optionalKey(Schema.String),
+  manager: Schema.NullOr(UserId),
+  lastSeen: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  createdAt: Schema.DateTimeUtc,
+  role: Schema.Literals(["admin", "member", "guest"]),
+}) {}
+
+export class UserNotFound extends Schema.TaggedError<UserNotFound>()("UserNotFound", { id: UserId }) {}
+
+export const Shape = Schema.Union([
+  Schema.TaggedStruct("Circle", { radius: Schema.Number.check(Schema.isGreaterThan(0)) }),
+  Schema.TaggedStruct("Rect", { width: Schema.Number, height: Schema.Number }),
+  Schema.TaggedStruct("Empty", {}),
+]);
+
+export const Event = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("created"), user: User }),
+  Schema.Struct({ type: Schema.Literal("deleted"), id: UserId, reason: Schema.optional(Schema.String) }),
+]);
+
+export const Scalar = Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Null]);
+export const Scores = Schema.Record(Schema.String, Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)));
+export const Point = Schema.Tuple([Schema.Number, Schema.Number]);
+export const Tags = Schema.NonEmptyArray(Schema.String);
+export const Blob = Schema.Struct({ data: Schema.Uint8Array, size: Schema.BigInt, checksum: Schema.optional(Schema.String.check(Schema.isBase64())) });
+export const Settings = Schema.Struct({ theme: Schema.Option(Schema.Literals(["dark", "light"])), token: Schema.Redacted(Schema.String), extra: Schema.Unknown, raw: Schema.Json });
+export const Port = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 }));
+export const Slug = Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/), Schema.isMaxLength(40));
+
+interface Category { readonly name: string; readonly children: ReadonlyArray<Category> }
+export const Category = Schema.Struct({
+  name: Schema.String,
+  children: Schema.Array(Schema.suspend((): Schema.Codec<Category> => Category)),
+}).annotate({ identifier: "Category" });
+
+export const Users = RpcGroup.make(
+  Rpc.make("GetUser", { payload: { id: UserId }, success: User, error: UserNotFound }),
+  Rpc.make("ListUsers", { payload: { limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))) }, success: Schema.Array(User) }),
+);

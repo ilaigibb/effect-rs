@@ -38,7 +38,7 @@ pub use representation::{
     Annotations, Check, Document, IndexSignature, LiteralValue, MultiDocument, PropertySignature, Representation,
 };
 pub use rsfx_macros::Schema;
-pub use types::{BigInt, Json, NonEmptyArray, StringInt, TaggedOption, Uint8Array, double_option};
+pub use types::{BigInt, Json, NonEmptyArray, Null, StringInt, TaggedOption, Uint8Array, double_option};
 
 /// `Schema.Unknown`: any JSON value.
 pub type Unknown = Value;
@@ -205,8 +205,8 @@ pub fn parser<T: Schema + ?Sized + 'static>() -> Result<Arc<Parser>, SchemaError
 /// Decodes a JSON value the way Effect's `Schema.decodeUnknown(Schema.toCodecJson(schema))` would:
 /// the value must satisfy every rule of `T`'s schema, then serde builds it.
 pub fn decode<T: Schema + DeserializeOwned + 'static>(value: Value) -> Result<T, SchemaError> {
-    parser::<T>()?.validate(&value)?;
-    serde_json::from_value(value).map_err(|error| SchemaError::Serde(error.to_string()))
+    let decoded = parser::<T>()?.decode(&value)?;
+    serde_json::from_value(decoded).map_err(|error| SchemaError::Serde(error.to_string()))
 }
 
 /// [`decode`] from JSON text.

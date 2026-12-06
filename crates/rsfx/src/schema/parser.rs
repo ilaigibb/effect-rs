@@ -142,6 +142,81 @@ impl Parser {
         })
     }
 
+    /// Effect's decoded form of an accepted value: [`Self::validate`], then keys the schema does
+    /// not declare are dropped, as Effect drops excess properties. Serde then sees only what Effect
+    /// would have kept, so its stricter shapes (externally tagged enums) agree with Effect.
+    pub fn decode(&self, value: &Value) -> Result<Value, SchemaError> {
+        self.validate(value)?;
+        Ok(self.strip(&self.document.representation, value))
+    }
+
+    fn strip(&self, node: &Representation, value: &Value) -> Value {
+        let Ok(node) = self.resolve(node) else { return value.clone() };
+        match (node, value) {
+            (Representation::Objects { property_signatures, index_signatures, .. }, Value::Object(object)) => {
+                let mut out = Map::new();
+                for (key, item) in object {
+                    if let Some(property) = property_signatures.iter().find(|property| property.name.as_json_key() == *key) {
+                        out.insert(key.clone(), self.strip(&property.ty, item));
+                        continue;
+                    }
+                    let key_value = Value::String(key.clone());
+                    if let Some(index) = index_signatures.iter().find(|index| self.check(&index.parameter, &key_value).is_ok()) {
+                        out.insert(key.clone(), self.strip(&index.ty, item));
+                    }
+                }
+                Value::Object(out)
+            }
+            (Representation::Arrays { elements, rest, .. }, Value::Array(items)) => {
+                let post = rest.len().saturating_sub(1);
+                let rest_end = items.len().saturating_sub(post);
+                let stripped = items.iter().enumerate().map(|(index, item)| {
+                    let ty = match (elements.get(index), rest.first()) {
+                        (Some(element), _) => &element.ty,
+                        (None, Some(rest_item)) if index < rest_end => rest_item,
+                        _ => rest.get(1 + index - rest_end).unwrap_or(&rest[0]),
+                    };
+                    self.strip(ty, item)
+                });
+                Value::Array(stripped.collect())
+            }
+            (Representation::Union { types, .. }, value) => match types.iter().find(|member| self.check(member, value).is_ok()) {
+                Some(member) => self.strip(member, value),
+                None => value.clone(),
+            },
+            (Representation::Declaration { representation, type_parameters, .. }, value) => {
+                let parameter = |index: usize| type_parameters.get(index);
+                match (representation.id.as_str(), value) {
+                    ("effect/schema/Option", Value::Object(object)) => match (object.get("value"), parameter(0)) {
+                        (Some(inner), Some(ty)) if object.get("_tag") == Some(&Value::from("Some")) => {
+                            serde_json::json!({ "_tag": "Some", "value": self.strip(ty, inner) })
+                        }
+                        _ => serde_json::json!({ "_tag": "None" }),
+                    },
+                    ("effect/schema/Redacted", value) => parameter(0).map_or(value.clone(), |ty| self.strip(ty, value)),
+                    ("effect/schema/ReadonlySet", Value::Array(items)) => match parameter(0) {
+                        Some(ty) => Value::Array(items.iter().map(|item| self.strip(ty, item)).collect()),
+                        None => value.clone(),
+                    },
+                    ("effect/schema/ReadonlyMap", Value::Array(entries)) => match (parameter(0), parameter(1)) {
+                        (Some(key), Some(item)) => Value::Array(
+                            entries
+                                .iter()
+                                .map(|entry| match entry.as_array().map(Vec::as_slice) {
+                                    Some([k, v]) => Value::Array(vec![self.strip(key, k), self.strip(item, v)]),
+                                    _ => entry.clone(),
+                                })
+                                .collect(),
+                        ),
+                        _ => value.clone(),
+                    },
+                    _ => value.clone(),
+                }
+            }
+            _ => value.clone(),
+        }
+    }
+
     fn prepare(&mut self, node: &Representation) -> Result<(), String> {
         for check in node.checks() {
             self.prepare_check(check)?;

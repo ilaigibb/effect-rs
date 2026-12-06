@@ -8,9 +8,13 @@ export interface NamedSchema {
   readonly schema: Schema.Top;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+// Effect's contract values (RpcGroup, Rpc, Schema classes) are often functions with properties.
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  (typeof value === "object" && value !== null) || typeof value === "function";
 
-const asSchema = (value: unknown): Schema.Top | undefined => (Schema.isSchema(value) ? value : undefined);
+/** A schema with values to send: `Schema.Never` (an RPC without errors) has none. */
+const asSchema = (value: unknown): Schema.Top | undefined =>
+  Schema.isSchema(value) && value.ast._tag !== "Never" ? value : undefined;
 
 /** A stream RPC's success schema carries its element and error schemas. */
 function streamParts(schema: Schema.Top): ReadonlyArray<readonly [string, Schema.Top]> | undefined {
@@ -95,8 +99,8 @@ export function collectSchemas(exports: Record<string, unknown>): Array<NamedSch
       add({ name, schema });
       continue;
     }
-    if (!isRecord(value) && typeof value !== "function") continue;
-    const record = value as Record<string, unknown>;
+    if (!isRecord(value)) continue;
+    const record = value;
     for (const entry of rpcGroupSchemas(name, record) ?? httpApiSchemas(name, record) ?? httpGroupSchemas(name, record) ?? []) {
       add(entry);
     }

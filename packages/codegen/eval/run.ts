@@ -15,7 +15,7 @@ import { cpus } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
 import { Exit, Schema, SchemaRepresentation } from "effect";
 import { revivers, toTypeScript, type ExportJson } from "../src/document.ts";
-import { deepEqual, hasLoneSurrogate, type Json } from "./values.ts";
+import { canonical, deepEqual, firstDifference, hasLoneSurrogate, type Json } from "./values.ts";
 
 const root = resolve(import.meta.dirname, "../../..");
 const reposDir = join(root, ".test-repos");
@@ -117,45 +117,6 @@ function fail(result: SchemaResult, category: string, detail: string) {
 }
 
 // ---------------------------------------------------------------- documents
-
-/** A document's root with references unfolded, annotations dropped and properties sorted: what
- *  two documents must agree on to describe the same JSON with the same rules. */
-function canonical(node: unknown, references: Record<string, unknown>, path: ReadonlyArray<string> = []): unknown {
-  if (Array.isArray(node)) return node.map((item) => canonical(item, references, path));
-  if (node === null || typeof node !== "object") return node;
-  const record = node as Record<string, unknown>;
-  if (record._tag === "Reference") {
-    const ref = record.$ref as string;
-    const depth = path.indexOf(ref);
-    if (depth >= 0) return { cycle: path.length - depth };
-    return canonical(references[ref], references, [...path, ref]);
-  }
-  if (record._tag === "Suspend") return canonical(record.thunk, references, path);
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(record)) {
-    if (key === "annotations" || key === "isMutable") continue;
-    out[key] = canonical(value, references, path);
-  }
-  if (Array.isArray(out.propertySignatures)) {
-    out.propertySignatures = [...(out.propertySignatures as Array<{ name: { value: string } }>)].sort((a, b) =>
-      String(a.name.value).localeCompare(String(b.name.value)),
-    );
-  }
-  return out;
-}
-
-function firstDifference(left: unknown, right: unknown, path = "$"): string | undefined {
-  if (deepEqual(left, right)) return undefined;
-  if (left && right && typeof left === "object" && typeof right === "object" && Array.isArray(left) === Array.isArray(right)) {
-    const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
-    for (const key of keys) {
-      const found = firstDifference((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key], `${path}.${key}`);
-      if (found) return found;
-    }
-  }
-  const show = (value: unknown) => JSON.stringify(value)?.slice(0, 120);
-  return `${path}: TypeScript ${show(left)} vs Rust ${show(right)}`;
-}
 
 function documentCategory(difference: string): string {
   // `$.types.0.checks` -> the last structural keys, which say what kind of thing differs.
@@ -301,7 +262,7 @@ const NON_FINITE = /string "(NaN|-?Infinity)", expected f64/;
 
 // ---------------------------------------------------------------- one repo
 
-async function evalRepo(target: string) {
+export async function evalRepo(target: string) {
   // A test repo name, or any directory (handy for a small fixture).
   const repoDir = existsSync(target) ? resolve(target) : join(reposDir, target);
   const repo = basename(repoDir);
@@ -483,9 +444,9 @@ serde_json = "1"
 
 // ---------------------------------------------------------------- report
 
-type RepoReport = Awaited<ReturnType<typeof evalRepo>>;
+export type RepoReport = Awaited<ReturnType<typeof evalRepo>>;
 
-function score(report: RepoReport) {
+export function score(report: RepoReport) {
   const all = report.results;
   const generated = all.filter((result) => !["document", "sample", "generate"].includes(result.stage));
   const compiled = generated.filter((result) => result.stage !== "compile");
@@ -559,13 +520,15 @@ function render(reports: ReadonlyArray<RepoReport>): string {
   return lines.join("\n") + "\n";
 }
 
-const requested = process.argv.slice(2);
-const repos = requested.length > 0 ? requested : ALL_REPOS;
-mkdirSync(outDir, { recursive: true });
-const reports = [];
-for (const repo of repos) reports.push(await evalRepo(repo));
-const markdown = render(reports);
-writeFileSync(join(outDir, "report.md"), markdown);
-writeFileSync(join(outDir, "report.json"), JSON.stringify(reports.map((report) => ({ ...report, loadFailures: [...report.loadFailures], stubbed: [...report.stubbed], score: score(report) })), null, 1));
-console.log(markdown.split("\n").slice(0, 12).join("\n"));
-console.log(`\nFull report: ${join(outDir, "report.md")}`);
+if (import.meta.main) {
+  const requested = process.argv.slice(2);
+  const repos = requested.length > 0 ? requested : ALL_REPOS;
+  mkdirSync(outDir, { recursive: true });
+  const reports = [];
+  for (const repo of repos) reports.push(await evalRepo(repo));
+  const markdown = render(reports);
+  writeFileSync(join(outDir, "report.md"), markdown);
+  writeFileSync(join(outDir, "report.json"), JSON.stringify(reports.map((report) => ({ ...report, loadFailures: [...report.loadFailures], stubbed: [...report.stubbed], score: score(report) })), null, 1));
+  console.log(markdown.split("\n").slice(0, 12).join("\n"));
+  console.log(`\nFull report: ${join(outDir, "report.md")}`);
+}

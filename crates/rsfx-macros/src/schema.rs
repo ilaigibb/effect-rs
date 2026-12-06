@@ -206,12 +206,24 @@ fn is_option(ty: &Type) -> bool {
 }
 
 fn mentions_wide_int(ty: &Type) -> bool {
+    // `StringInt<i64>` is the string-crossing form, so its argument does not count.
     fn scan(tokens: TokenStream) -> bool {
-        tokens.into_iter().any(|token| match token {
-            TokenTree::Ident(ident) => matches!(ident.to_string().as_str(), "i64" | "u64" | "isize" | "usize" | "i128" | "u128"),
-            TokenTree::Group(group) => scan(group.stream()),
-            _ => false,
-        })
+        let mut skipping = 0usize;
+        let mut after_string_int = false;
+        for token in tokens {
+            match &token {
+                TokenTree::Punct(punct) if punct.as_char() == '<' && (after_string_int || skipping > 0) => skipping += 1,
+                TokenTree::Punct(punct) if punct.as_char() == '>' && skipping > 0 => skipping -= 1,
+                _ if skipping > 0 => {}
+                TokenTree::Ident(ident) if matches!(ident.to_string().as_str(), "i64" | "u64" | "isize" | "usize" | "i128" | "u128") => {
+                    return true;
+                }
+                TokenTree::Group(group) if scan(group.stream()) => return true,
+                _ => {}
+            }
+            after_string_int = matches!(&token, TokenTree::Ident(ident) if ident == "StringInt");
+        }
+        false
     }
     scan(quote!(#ty))
 }
