@@ -116,11 +116,13 @@ fn header_pairs(request: &Request<Incoming>) -> Vec<(String, String)> {
 }
 
 async fn route(routes: &Routes, request: Request<Incoming>) -> Response<Body> {
-    let Some(route) = routes
-        .routes
-        .iter()
-        .find(|route| route.path == request.uri().path())
-    else {
+    // Effect's router ignores a trailing slash, and its HTTP RPC client always sends one.
+    let path = request.uri().path();
+    let path = path
+        .strip_suffix('/')
+        .filter(|path| !path.is_empty())
+        .unwrap_or(path);
+    let Some(route) = routes.routes.iter().find(|route| route.path == path) else {
         return status(StatusCode::NOT_FOUND);
     };
     let headers = header_pairs(&request);
