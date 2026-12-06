@@ -1,6 +1,6 @@
 {
   "description": "After Eof an interrupt for a live request still applies, and once nothing is live the client starts fresh.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "steps": [
     {
       "send": {

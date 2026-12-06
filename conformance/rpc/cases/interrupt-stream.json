@@ -1,6 +1,6 @@
 {
   "description": "Interrupting a stream runs its finalizer.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "steps": [
     {
       "send": {

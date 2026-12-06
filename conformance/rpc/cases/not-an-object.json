@@ -1,6 +1,6 @@
 {
   "description": "A JSON value that is not a message has no tag.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "serializations": ["json", "ndjson"],
   "steps": [
     {

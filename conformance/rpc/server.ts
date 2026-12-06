@@ -2,12 +2,14 @@
 //
 //   node conformance/rpc/server.ts <json|ndjson|jsonRpc|ndJsonRpc> [--no-fatal-defects]
 //
-// Serves the websocket protocol at /rpc and the HTTP protocol at /http on an
-// ephemeral port, then prints `{"port":N}` as its first stdout line.
-import { NodeHttpServer, NodeRuntime } from "@effect/platform-node";
+// Serves the websocket protocol at /rpc and the HTTP protocol at /http on one
+// ephemeral port and the raw socket protocol on another, then prints
+// `{"port":N,"socketPort":M}` as its first stdout line.
+import { NodeHttpServer, NodeRuntime, NodeSocketServer } from "@effect/platform-node";
 import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
+import { SocketServer } from "effect/socket";
 import { createServer } from "node:http";
 import { ConformanceRpcs } from "./contract.ts";
 import { AuthLive, HandlersLive } from "./handlers.ts";
@@ -42,13 +44,25 @@ const Rpcs = Layer.mergeAll(
   ),
 ).pipe(Layer.provide([HandlersLive, AuthLive, serializations[name]]));
 
-const App = HttpRouter.serve(Rpcs, { disableListenLog: true, disableLogger: true }).pipe(
-  Layer.provideMerge(NodeHttpServer.layer(createServer, { port: 0, host: "127.0.0.1" })),
+// The raw socket protocol: one TCP connection per client, messages framed by the serialization.
+const SocketRpcs = RpcServer.layer(ConformanceRpcs, options).pipe(
+  Layer.provide(RpcServer.layerProtocolSocketServer),
+  Layer.provide([HandlersLive, AuthLive, serializations[name]]),
 );
+
+const App = Layer.mergeAll(
+  HttpRouter.serve(Rpcs, { disableListenLog: true, disableLogger: true }).pipe(
+    Layer.provideMerge(NodeHttpServer.layer(createServer, { port: 0, host: "127.0.0.1" })),
+  ),
+  SocketRpcs,
+).pipe(Layer.provideMerge(NodeSocketServer.layer({ port: 0, host: "127.0.0.1" })));
 
 Effect.gen(function* () {
   const server = yield* HttpServer.HttpServer;
-  if (!("port" in server.address)) return yield* Effect.die("expected a TCP address");
-  console.log(JSON.stringify({ port: server.address.port }));
+  const socketServer = yield* SocketServer.SocketServer;
+  if (!("port" in server.address) || !("port" in socketServer.address)) {
+    return yield* Effect.die("expected TCP addresses");
+  }
+  console.log(JSON.stringify({ port: server.address.port, socketPort: socketServer.address.port }));
   return yield* Effect.never;
 }).pipe(Effect.provide(App), NodeRuntime.runMain);

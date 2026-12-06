@@ -1,6 +1,6 @@
 {
   "description": "Over websockets the server waits for an Ack before the next chunk.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "steps": [
     {
       "send": {

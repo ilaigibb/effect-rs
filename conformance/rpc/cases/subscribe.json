@@ -1,6 +1,6 @@
 {
   "description": "A snapshot, then live values as they are published, then cleanup when the client interrupts.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "steps": [
     {
       "send": {

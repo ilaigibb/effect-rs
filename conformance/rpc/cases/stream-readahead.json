@@ -1,6 +1,6 @@
 {
   "description": "Effect pulls a stream's next chunk only after the client acks the last one.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "knownDiff": "Rust batches the items a stream has ready, so it polls once past the last one and the next item's work starts before the Ack.",
   "steps": [
     {

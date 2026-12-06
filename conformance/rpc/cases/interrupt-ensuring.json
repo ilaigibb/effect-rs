@@ -1,6 +1,6 @@
 {
   "description": "Interrupt waits for an Effect.ensuring finalizer before the Exit is sent.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "steps": [
     {
       "send": {

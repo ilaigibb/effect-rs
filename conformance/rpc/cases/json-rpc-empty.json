@@ -1,6 +1,6 @@
 {
   "description": "An empty batch and a bare number get no reply.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "serializations": ["jsonRpc", "ndJsonRpc"],
   "steps": [
     {

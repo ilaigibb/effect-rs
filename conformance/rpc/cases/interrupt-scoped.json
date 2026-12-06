@@ -1,6 +1,6 @@
 {
   "description": "A scoped finalizer runs after the interrupt Exit is sent.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "steps": [
     {
       "send": {

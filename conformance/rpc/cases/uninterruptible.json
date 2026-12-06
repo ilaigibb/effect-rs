@@ -1,6 +1,6 @@
 {
   "description": "An interrupted uninterruptible handler finishes its work, then reports the interrupt.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "steps": [
     {
       "send": {

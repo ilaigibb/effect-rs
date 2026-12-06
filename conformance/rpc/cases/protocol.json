@@ -1,6 +1,6 @@
 {
   "description": "An unknown message tag and an invalid request id are defects.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "steps": [
     {
       "send": {

@@ -1,6 +1,6 @@
 {
   "description": "Interrupting a request that does not exist sends nothing.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "steps": [
     {
       "send": {

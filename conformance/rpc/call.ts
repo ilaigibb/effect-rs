@@ -1,10 +1,11 @@
 // Makes one RPC call by hand and prints every message that crosses the wire.
 //
 //   node conformance/rpc/call.ts <effect|rust|PORT> <Tag> [payload-json]
-//     [--serialization json|ndjson|jsonRpc|ndJsonRpc] [--transport websocket|http] [--header name=value ...]
+//     [--serialization json|ndjson|jsonRpc|ndJsonRpc] [--transport websocket|socket|http] [--header name=value ...]
 //
 // `effect` and `rust` start that conformance server; a number calls a server already listening
-// on 127.0.0.1 at that port (/rpc for websockets, /http for HTTP). Stream chunks are acked.
+// on 127.0.0.1 at that port (/rpc for websockets, /http for HTTP, the port itself for a raw socket).
+// Stream chunks are acked.
 import {
   implementations,
   runCase,
@@ -28,7 +29,7 @@ const option = <A extends string>(name: string, choices: ReadonlyArray<A>, fallb
 };
 function usage(message: string): never {
   console.error(
-    `${message}\nusage: node conformance/rpc/call.ts <effect|rust|PORT> <Tag> [payload-json] [--serialization <name>] [--transport websocket|http] [--header name=value]`,
+    `${message}\nusage: node conformance/rpc/call.ts <effect|rust|PORT> <Tag> [payload-json] [--serialization <name>] [--transport websocket|socket|http] [--header name=value]`,
   );
   process.exit(2);
 }
@@ -46,7 +47,7 @@ const implementation = implementations.find((name) => name === target);
 if (!implementation && !/^\d+$/.test(target)) usage(`unknown server ${target}`);
 const server: Server = implementation
   ? await startServer(implementation, serialization)
-  : { port: Number(target), stop: () => {} };
+  : { port: Number(target), socketPort: Number(target), stop: () => {} };
 
 try {
   const request = {
@@ -58,6 +59,7 @@ try {
   };
   const windows = await runCase([{ send: request }, { await: { exits: [1] } }], {
     port: server.port,
+    socketPort: server.socketPort,
     transport,
     serialization,
     autoAck: true,

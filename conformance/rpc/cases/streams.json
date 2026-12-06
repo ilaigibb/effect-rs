@@ -1,6 +1,6 @@
 {
   "description": "Streams that succeed, end empty and fail midway. Over websockets each chunk waits for an Ack.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "steps": [
     {
       "send": {

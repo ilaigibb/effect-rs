@@ -8,6 +8,7 @@
 import { RpcSerialization } from "effect/rpc";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
+import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,7 +17,7 @@ export const casesDir = join(dirname(fileURLToPath(import.meta.url)), "cases");
 
 export const serializationNames = ["json", "ndjson", "jsonRpc", "ndJsonRpc"] as const;
 export type SerializationName = (typeof serializationNames)[number];
-export const transports = ["websocket", "http"] as const;
+export const transports = ["websocket", "socket", "http"] as const;
 export type Transport = (typeof transports)[number];
 export const implementations = ["effect", "rust"] as const;
 export type Implementation = (typeof implementations)[number];
@@ -92,6 +93,7 @@ export const buildRust = () => {
 
 export interface Server {
   readonly port: number;
+  readonly socketPort: number;
   readonly stop: () => void;
 }
 
@@ -111,18 +113,18 @@ export const startServer = async (
           },
         )
       : spawn(rustBinary, [serialization, ...args], { stdio: ["ignore", "pipe", "pipe"] });
-  const port = await new Promise<number>((resolve, reject) => {
+  const ports = await new Promise<{ port: number; socketPort: number }>((resolve, reject) => {
     let out = "";
     child.stdout!.on("data", (data) => {
       out += String(data);
       const line = out.split("\n")[0];
-      if (out.includes("\n")) resolve(JSON.parse(line).port);
+      if (out.includes("\n")) resolve(JSON.parse(line));
     });
     child.once("exit", (code) => reject(new Error(`${implementation} server exited with ${code}`)));
   });
   // Handlers that crash on purpose log to stderr; keep it out of the report.
   child.stderr!.resume();
-  return { port, stop: () => child.kill() };
+  return { ...ports, stop: () => child.kill() };
 };
 
 // --- running a case --------------------------------------------------------------------------
@@ -158,6 +160,8 @@ const requestKey = (decoded: any): string =>
 /** Runs `steps` and returns the frames sent and received per window. */
 export interface RunOptions {
   readonly port: number;
+  /** The raw socket protocol's port, for the `socket` transport. */
+  readonly socketPort?: number;
   readonly transport: Transport;
   readonly serialization: SerializationName;
   /** Ack every chunk as it arrives, as Effect's client does. */
@@ -168,7 +172,7 @@ export const runCase = async (
   steps: ReadonlyArray<Step>,
   options: RunOptions,
 ): Promise<Array<Window>> =>
-  options.transport === "websocket" ? runWebsocket(steps, options) : runHttp(steps, options);
+  options.transport === "http" ? runHttp(steps, options) : runSocket(steps, options);
 
 const awaitDone = (step: Await, decoded: Array<any>, count: number) => {
   if (step.close && !decoded.some((message) => message?._tag === "<close>")) return false;
@@ -185,20 +189,70 @@ const awaitDone = (step: Await, decoded: Array<any>, count: number) => {
   return true;
 };
 
-const runWebsocket = async (
+/** A connection that carries frames. */
+interface Link {
+  readonly send: (frame: string) => void;
+  readonly close: () => void;
+}
+
+const openWebsocket = async (
+  port: number,
+  onFrame: (frame: string) => void,
+  onClose: (event: string) => void,
+): Promise<Link> => {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/rpc`);
+  socket.addEventListener("message", (event) =>
+    onFrame(typeof event.data === "string" ? event.data : Buffer.from(event.data).toString()),
+  );
+  socket.addEventListener("close", (event) => onClose(`<close ${event.code}>`));
+  await new Promise((resolve, reject) => {
+    socket.addEventListener("open", resolve);
+    socket.addEventListener("error", reject);
+  });
+  return { send: (frame) => socket.send(frame), close: () => socket.close() };
+};
+
+/**
+ * A raw TCP socket. TCP keeps no message boundaries, so replies are split into the lines the
+ * framed serializations write, one frame per line.
+ */
+const openSocket = async (
+  port: number,
+  onFrame: (frame: string) => void,
+  onClose: (event: string) => void,
+): Promise<Link> => {
+  const socket = connect({ port, host: "127.0.0.1" });
+  let buffer = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (data: string) => {
+    buffer += data;
+    let newline = buffer.indexOf("\n");
+    while (newline !== -1) {
+      onFrame(buffer.slice(0, newline + 1));
+      buffer = buffer.slice(newline + 1);
+      newline = buffer.indexOf("\n");
+    }
+  });
+  socket.on("close", () => onClose("<close>"));
+  await new Promise((resolve, reject) => {
+    socket.once("connect", resolve);
+    socket.once("error", reject);
+  });
+  return { send: (frame) => socket.write(frame), close: () => socket.destroy() };
+};
+
+const runSocket = async (
   steps: ReadonlyArray<Step>,
   options: RunOptions,
 ): Promise<Array<Window>> => {
   const parser = serializations[options.serialization].makeUnsafe();
   const decoder = serializations[options.serialization].makeUnsafe();
-  const socket = new WebSocket(`ws://127.0.0.1:${options.port}/rpc`);
   const windows: Array<Window> = [newWindow()];
   let decoded: Array<any> = [];
   let notify = () => {};
   let closed = false;
-  socket.addEventListener("message", (event) => {
+  const onFrame = (frame: string) => {
     if (closed) return;
-    const frame = typeof event.data === "string" ? event.data : Buffer.from(event.data).toString();
     receive(windows[windows.length - 1], frame);
     try {
       const messages = decoder.decode(frame) as Array<any>;
@@ -211,22 +265,21 @@ const runWebsocket = async (
       decoded.push({ _tag: "Undecodable" });
     }
     notify();
-  });
-  socket.addEventListener("close", (event) => {
+  };
+  const onClose = (event: string) => {
     if (closed) return;
     closed = true;
-    receive(windows[windows.length - 1], `<close ${event.code}>`);
+    receive(windows[windows.length - 1], event);
     decoded.push({ _tag: "<close>" });
     notify();
-  });
-  await new Promise((resolve, reject) => {
-    socket.addEventListener("open", resolve);
-    socket.addEventListener("error", reject);
-  });
+  };
+  const link = await (options.transport === "socket"
+    ? openSocket(options.socketPort ?? options.port, onFrame, onClose)
+    : openWebsocket(options.port, onFrame, onClose));
   const send = (frame: string) => {
     windows[windows.length - 1].sent.push(frame);
     windows[windows.length - 1].log.push(`-> ${frame.trimEnd()}`);
-    socket.send(frame);
+    link.send(frame);
   };
   const waitFor = (done: () => boolean, what: string) =>
     new Promise<void>((resolve, reject) => {
@@ -268,7 +321,7 @@ const runWebsocket = async (
     receive(windows[windows.length - 1], `<timed out waiting for ${error.what}>`);
   } finally {
     closed = true;
-    socket.close();
+    link.close();
   }
   return windows.filter((window) => window.sent.length > 0 || window.received.length > 0);
 };

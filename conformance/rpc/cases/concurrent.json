@@ -1,6 +1,6 @@
 {
   "description": "Requests run concurrently: the first waits for a gate the second opens.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "steps": [
     {
       "send": {

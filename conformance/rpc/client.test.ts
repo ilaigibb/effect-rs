@@ -4,6 +4,7 @@ import { Cause, Effect, Exit, Fiber, Layer, Option, Schedule, Stream } from "eff
 import { FetchHttpClient } from "effect/http";
 import { RpcClient, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
+import { NodeSocket } from "@effect/platform-node";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { ConformanceRpcs, TestError, Unauthorized } from "./contract.ts";
 import {
@@ -24,15 +25,29 @@ const serializationLayers: Record<
   ndJsonRpc: RpcSerialization.layerNdJsonRpc(),
 };
 
-const protocol = (transport: "websocket" | "http", port: number) =>
-  transport === "websocket"
-    ? RpcClient.layerProtocolSocket().pipe(
-        Layer.provide(Socket.layerWebSocket(`ws://127.0.0.1:${port}/rpc`)),
+type Transport = "websocket" | "socket" | "http";
+
+const protocol = (transport: Transport, server: Server) => {
+  switch (transport) {
+    case "websocket":
+      return RpcClient.layerProtocolSocket().pipe(
+        Layer.provide(Socket.layerWebSocket(`ws://127.0.0.1:${server.port}/rpc`)),
         Layer.provide(Socket.layerWebSocketConstructorGlobal),
-      )
-    : RpcClient.layerProtocolHttp({ url: `http://127.0.0.1:${port}/http` }).pipe(
+      );
+    case "socket":
+      return RpcClient.layerProtocolSocket().pipe(
+        Layer.provide(NodeSocket.layerNet({ port: server.socketPort, host: "127.0.0.1" })),
+      );
+    case "http":
+      return RpcClient.layerProtocolHttp({ url: `http://127.0.0.1:${server.port}/http` }).pipe(
         Layer.provide(FetchHttpClient.layer),
       );
+  }
+};
+
+// TCP keeps no message boundaries, so the raw socket needs a framed serialization.
+const transportsFor = (serialization: SerializationName): ReadonlyArray<Transport> =>
+  serialization.startsWith("nd") ? ["websocket", "socket", "http"] : ["websocket", "http"];
 
 let run = 0;
 
@@ -45,7 +60,7 @@ for (const implementation of implementations) {
       }, 300_000);
       afterAll(() => server?.stop());
 
-      for (const transport of ["websocket", "http"] as const) {
+      for (const transport of transportsFor(serialization)) {
         describe(transport, () => {
           const call = <A, E>(
             body: (client: RpcClient.FromGroup<typeof ConformanceRpcs>) => Effect.Effect<A, E>,
@@ -53,7 +68,7 @@ for (const implementation of implementations) {
             Effect.runPromiseExit(
               Effect.scoped(Effect.flatMap(RpcClient.make(ConformanceRpcs), body)).pipe(
                 Effect.provide(
-                  protocol(transport, server.port).pipe(
+                  protocol(transport, server).pipe(
                     Layer.provide(serializationLayers[serialization]),
                   ),
                 ),
@@ -121,7 +136,7 @@ for (const implementation of implementations) {
             expect(unauthorized).toBeInstanceOf(Unauthorized);
           });
 
-          it("parents the handler span on the client's over websockets only", async () => {
+          it("parents the handler span on the client's, except over HTTP", async () => {
             const exit = await call((client) =>
               Effect.gen(function* () {
                 const span = yield* client.Span();
@@ -132,7 +147,7 @@ for (const implementation of implementations) {
             expect(Exit.isSuccess(exit)).toBe(true);
             if (!Exit.isSuccess(exit)) return;
             const { span, traceId } = exit.value;
-            if (transport === "websocket") {
+            if (transport !== "http") {
               expect(span.traceId).toBe(traceId);
               expect(span.parentSpanId).not.toBeNull();
             } else {
@@ -141,29 +156,26 @@ for (const implementation of implementations) {
             }
           });
 
-          it.runIf(transport === "websocket")(
-            "interrupts a call and runs its finalizer",
-            async () => {
-              const k = key();
-              const exit = await call((client) =>
-                Effect.gen(function* () {
-                  const fiber = yield* Effect.forkChild(client.SlowEnsuring({ key: k }));
-                  yield* client.Wait({ key: `${k}:started` });
-                  yield* Fiber.interrupt(fiber);
-                  yield* client.Release({ key: `${k}:release` });
-                  // The client does not wait for the server's Exit, so poll the log the finalizer writes.
-                  return yield* client.GetLog({ key: k }).pipe(
-                    Effect.repeat({
-                      until: (log) => log.length > 0,
-                      schedule: Schedule.spaced("5 millis"),
-                    }),
-                    Effect.timeoutOption("5 seconds"),
-                  );
-                }),
-              );
-              expect(exit).toEqual(Exit.succeed(Option.some(["finalized"])));
-            },
-          );
+          it.runIf(transport !== "http")("interrupts a call and runs its finalizer", async () => {
+            const k = key();
+            const exit = await call((client) =>
+              Effect.gen(function* () {
+                const fiber = yield* Effect.forkChild(client.SlowEnsuring({ key: k }));
+                yield* client.Wait({ key: `${k}:started` });
+                yield* Fiber.interrupt(fiber);
+                yield* client.Release({ key: `${k}:release` });
+                // The client does not wait for the server's Exit, so poll the log the finalizer writes.
+                return yield* client.GetLog({ key: k }).pipe(
+                  Effect.repeat({
+                    until: (log) => log.length > 0,
+                    schedule: Schedule.spaced("5 millis"),
+                  }),
+                  Effect.timeoutOption("5 seconds"),
+                );
+              }),
+            );
+            expect(exit).toEqual(Exit.succeed(Option.some(["finalized"])));
+          });
         });
       }
     });

@@ -1,6 +1,6 @@
 {
   "description": "A frame that is not JSON is a defect.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "serializations": ["json", "ndjson"],
   "knownDiff": "The defect carries the parser's SyntaxError text, which differs between V8 and serde_json.",
   "steps": [

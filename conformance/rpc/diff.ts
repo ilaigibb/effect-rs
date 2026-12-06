@@ -65,6 +65,8 @@ const pairs = (testCase: Case) =>
     .flatMap((transport) =>
       (testCase.serializations ?? serializationNames)
         .filter((serialization) => !onlySerialization || serialization === onlySerialization)
+        // TCP keeps no message boundaries, so the raw socket needs a framed serialization.
+        .filter((serialization) => transport !== "socket" || serialization.startsWith("nd"))
         .map((serialization) => ({ transport, serialization })),
     );
 
@@ -80,10 +82,15 @@ try {
       const results = await Promise.all(
         implementations.map(async (implementation) => {
           try {
-            const { port } = await server(implementation, serialization, testCase.serverArgs ?? []);
+            const { port, socketPort } = await server(
+              implementation,
+              serialization,
+              testCase.serverArgs ?? [],
+            );
             return {
               windows: await runCase(steps, {
                 port,
+                socketPort,
                 transport: transport as Transport,
                 serialization,
               }),

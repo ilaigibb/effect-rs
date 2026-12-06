@@ -1,6 +1,6 @@
 {
   "description": "A request after Eof while another is live makes the server stop reading and close the socket.",
-  "transports": ["websocket"],
+  "transports": ["websocket", "socket"],
   "steps": [
     {
       "send": {
