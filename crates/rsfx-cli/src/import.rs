@@ -344,6 +344,10 @@ fn find_imports(text: &str) -> Vec<FoundImport> {
         let offset = text.len() - rest.len() + at;
         let bare = !text[..offset].ends_with("::");
         rest = &rest[at + "import!".len()..];
+        let line_start = text[..offset].rfind('\n').map_or(0, |at| at + 1);
+        if text[line_start..offset].trim_start().starts_with("//") {
+            continue;
+        }
         let Some(open) = rest.find('{') else { break };
         let Some(close) = rest.find('}') else { break };
         let Some(from) = rest[close..].find("from") else {
@@ -400,7 +404,7 @@ mod tests {
 
     #[test]
     fn finds_import_calls_in_source() {
-        let text = "use x;\n\nimport!({ Todo, TodoId as Id } from \"@acme/contracts\");\nrsfx::import!({ A }\n  from \"../a.ts\");";
+        let text = "//! import!({ Doc } from \"x\");\nuse x;\n\nimport!({ Todo, TodoId as Id } from \"@acme/contracts\");\nrsfx::import!({ A }\n  from \"../a.ts\");";
         let found = find_imports(text);
         assert_eq!(found.len(), 2);
         assert_eq!(
@@ -410,12 +414,12 @@ mod tests {
                 found[0].specifier.as_str()
             ),
             (
-                3,
+                4,
                 vec!["Todo".to_string(), "TodoId".to_string()],
                 "@acme/contracts"
             )
         );
-        assert_eq!((found[1].line, found[1].specifier.as_str()), (4, "../a.ts"));
+        assert_eq!((found[1].line, found[1].specifier.as_str()), (5, "../a.ts"));
         assert!(found[0].bare && !found[1].bare);
     }
 }
