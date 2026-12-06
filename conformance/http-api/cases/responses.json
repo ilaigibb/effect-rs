@@ -1,0 +1,61 @@
+[
+  { "name": "typed 404 error", "method": "GET", "path": "/users/9" },
+  { "name": "error without status", "method": "GET", "path": "/misc/no-status" },
+  { "name": "defect", "method": "GET", "path": "/misc/defect" },
+  { "name": "builtin BadRequest", "method": "GET", "path": "/misc/builtin/bad" },
+  { "name": "builtin NotFound", "method": "GET", "path": "/misc/builtin/notfound" },
+  { "name": "builtin Conflict", "method": "GET", "path": "/misc/builtin/conflict" },
+  { "name": "builtin ServiceUnavailable", "method": "GET", "path": "/misc/builtin/unavailable" },
+  {
+    "name": "builtin UnauthorizedNoContent",
+    "method": "GET",
+    "path": "/misc/builtin/unauthorized"
+  },
+  { "name": "builtin none", "method": "GET", "path": "/misc/builtin/none" },
+  {
+    "name": "rename forbidden",
+    "method": "PATCH",
+    "path": "/users/2",
+    "headers": { "x-request-id": "r", "content-type": "application/json" },
+    "bodyJson": { "name": "B" }
+  },
+  {
+    "name": "rename not found",
+    "method": "PATCH",
+    "path": "/users/7",
+    "headers": { "x-request-id": "r", "content-type": "application/json" },
+    "bodyJson": { "name": "B" }
+  },
+  { "name": "multiple success: 200", "method": "GET", "path": "/misc/status/item" },
+  { "name": "multiple success: 202", "method": "GET", "path": "/misc/status/form" },
+  { "name": "multiple success: 201 empty", "method": "GET", "path": "/misc/status/other" },
+  {
+    "name": "created with status",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": { "name": "Cy" }
+  },
+  {
+    "name": "text response",
+    "method": "POST",
+    "path": "/misc/text",
+    "headers": { "content-type": "text/plain" },
+    "body": "abc"
+  },
+  {
+    "name": "bytes response",
+    "method": "POST",
+    "path": "/misc/bytes",
+    "headers": { "content-type": "application/octet-stream" },
+    "bodyBase64": "AQID"
+  },
+  { "name": "health", "method": "GET", "path": "/health" },
+  {
+    "name": "unicode in json",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": { "name": "名前 \u2028 </script>" }
+  }
+]

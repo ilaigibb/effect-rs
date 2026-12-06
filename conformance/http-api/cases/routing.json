@@ -1,0 +1,35 @@
+[
+  { "name": "static and param route", "method": "GET", "path": "/users/1" },
+  { "name": "trailing slash is ignored", "method": "GET", "path": "/users/1/" },
+  { "name": "route text is case-insensitive", "method": "GET", "path": "/USERS/1" },
+  { "name": "duplicate slashes collapse", "method": "GET", "path": "//users//1" },
+  { "name": "percent-encoded param", "method": "GET", "path": "/misc/builtin/n%6Ftfound" },
+  { "name": "percent-encoded static text", "method": "GET", "path": "/%75sers/1" },
+  { "name": "unknown route", "method": "GET", "path": "/nope" },
+  { "name": "unknown nested route", "method": "GET", "path": "/users/1/extra" },
+  { "name": "root", "method": "GET", "path": "/" },
+  { "name": "wrong method", "method": "PUT", "path": "/users/1" },
+  { "name": "HEAD falls back to GET", "method": "HEAD", "path": "/users/1" },
+  { "name": "OPTIONS on a GET route", "method": "OPTIONS", "path": "/users/1" },
+  { "name": "query after path", "method": "GET", "path": "/users/1?x=1" },
+  { "name": "semicolon ends the path", "method": "GET", "path": "/users/1;x=1" },
+  { "name": "top-level group", "method": "GET", "path": "/health" },
+  { "name": "fragment-like hash", "method": "GET", "path": "/health#x" },
+  {
+    "name": "param longer than maxParamLength",
+    "method": "GET",
+    "path": "/misc/builtin/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  {
+    "name": "param of exactly maxParamLength",
+    "method": "GET",
+    "path": "/misc/builtin/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  { "name": "empty param segment", "method": "GET", "path": "/misc/builtin/" },
+  { "name": "wildcard path", "method": "GET", "path": "/misc/files/a/b%20c.txt" },
+  { "name": "wildcard bare prefix", "method": "GET", "path": "/misc/files" },
+  { "name": "same path, POST", "method": "POST", "path": "/misc/hook/abc" },
+  { "name": "same path, GET", "method": "GET", "path": "/misc/hook/abc" },
+  { "name": "same path, DELETE (not declared)", "method": "DELETE", "path": "/misc/hook/abc" },
+  { "name": "static beats param", "method": "GET", "path": "/misc/hook/static" }
+]
