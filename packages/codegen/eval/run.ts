@@ -294,7 +294,7 @@ function cargo(args: ReadonlyArray<string>, cwd: string): string {
   }
 }
 
-// Small shards keep each compiler process small; CARGO_JOBS bounds how many run at once.
+// Small shards keep each compiler process small and let cargo build them in parallel.
 const SHARDS = 16;
 
 /**
@@ -425,9 +425,6 @@ function assignShards(crate: string, units: ReadonlyArray<Unit>, shardOf: Map<st
   }
 }
 
-/** Cargo runs at most this many compiler processes, so the eval never starves the machine. */
-const CARGO_JOBS = "2";
-
 /**
  * Generates each unit. Roots that fail are recorded and left out; returns the units that still
  * have roots, with their exports trimmed to match.
@@ -448,8 +445,6 @@ function generateUnits(
     [
       "run",
       "--quiet",
-      "-j",
-      CARGO_JOBS,
       "-p",
       "rsfx-cli",
       "--example",
@@ -555,7 +550,7 @@ function compile(
   assignShards(crate, units, shardOf);
   for (let round = 0; round < 16 && units.length > 0; round++) {
     writeCrate(repo, crate, units, shardOf);
-    const output = cargo(["build", "--quiet", "-j", CARGO_JOBS, "--message-format=json"], crate);
+    const output = cargo(["build", "--quiet", "--message-format=json"], crate);
     const failing = new Map<string, string>();
     let otherError: string | undefined;
     for (const line of output.split("\n")) {
