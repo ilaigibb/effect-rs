@@ -144,20 +144,20 @@ impl Dispatcher {
                 let Some(Entry::Stream(stream)) = entries.get(&request_id) else {
                     return;
                 };
-                let mut stream = stream.lock().unwrap();
-                stream.values.extend(values.iter().cloned());
-                if stream.values.len() <= STREAM_BUFFER {
-                    drop(stream);
-                    drop(entries);
-                    self.ack(request_id.clone());
-                } else {
-                    stream.ack_owed = true;
-                }
+                let stream = Arc::clone(stream);
+                drop(entries);
+                let mut state = stream.lock().unwrap();
+                state.values.extend(values.iter().cloned());
+                let ack = state.values.len() <= STREAM_BUFFER;
+                state.ack_owed = !ack;
                 // Wake after deciding the ack: the consumer may owe it next.
-                if let Some(Entry::Stream(stream)) = self.entries.lock().unwrap().get(&request_id) {
-                    if let Some(waker) = stream.lock().unwrap().waker.take() {
-                        waker.wake();
-                    }
+                let waker = state.waker.take();
+                drop(state);
+                if ack {
+                    self.ack(request_id);
+                }
+                if let Some(waker) = waker {
+                    waker.wake();
                 }
             }
             Some("Exit") => {
