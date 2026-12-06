@@ -2,6 +2,7 @@
 //
 //   vp run eval                  every test repo (clone them first with `vp run test-repos`)
 //   vp run eval t3code hazel     only these
+//   vp run eval --reuse          keep the modules already loaded; for Rust-side changes
 //
 // For each repo: find modules that export schemas or contracts, load them with our pinned Effect,
 // dump each schema's document, generate Rust, compile it, then let real Effect judge the Rust side:
@@ -495,24 +496,31 @@ const INFORMAL_DATE = /Expected a valid date string/;
 
 // ---------------------------------------------------------------- one repo
 
-export async function evalRepo(target: string) {
+/** `reuse` keeps the modules already loaded for this repo, for when only the Rust side changed. */
+export async function evalRepo(target: string, options: { readonly reuse?: boolean } = {}) {
   // A test repo name, or any directory (handy for a small fixture).
   const repoDir = existsSync(target) ? resolve(target) : join(reposDir, target);
   const repo = basename(repoDir);
   if (!existsSync(repoDir))
     throw new Error(`${repoDir} is missing; run \`vp run test-repos\` first`);
   const work = join(outDir, repo);
-  rmSync(work, { recursive: true, force: true });
-  mkdirSync(join(work, "inspect"), { recursive: true });
-
-  childNodePath = linkWorkspace(repoDir, work);
   const files = discover(repoDir);
-  console.log(`${repo}: ${files.length} candidate modules`);
+  const manifest = join(work, "files.json");
+  const reuse =
+    options.reuse === true && JSON.stringify(readJson(manifest)) === JSON.stringify(files);
+  rmSync(reuse ? join(work, "crate", "src") : work, { recursive: true, force: true });
+  mkdirSync(join(work, "inspect"), { recursive: true });
+  writeFileSync(manifest, JSON.stringify(files));
+  childNodePath = linkWorkspace(repoDir, work);
+  console.log(
+    `${repo}: ${files.length} candidate modules${reuse ? " (reusing loaded modules)" : ""}`,
+  );
   const inspected = await pool(
     files,
     Math.max(2, Math.floor(cpus().length / 2)),
     async (file, index) => {
       const out = join(work, "inspect", `${index}.json`);
+      if (reuse && existsSync(out)) return readJson<Inspected>(out)!;
       await runChild([inspectScript, "inspect", file, out], 120_000);
       return readJson<Inspected>(out) ?? { loadError: "timed out or crashed while loading" };
     },
@@ -922,11 +930,13 @@ function render(reports: ReadonlyArray<RepoReport>): string {
 }
 
 if (import.meta.main) {
-  const requested = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const reuse = args.includes("--reuse");
+  const requested = args.filter((arg) => arg !== "--reuse");
   const repos = requested.length > 0 ? requested : ALL_REPOS;
   mkdirSync(outDir, { recursive: true });
   const reports = [];
-  for (const repo of repos) reports.push(await evalRepo(repo));
+  for (const repo of repos) reports.push(await evalRepo(repo, { reuse }));
   const markdown = render(reports);
   writeFileSync(join(outDir, "report.md"), markdown);
   writeFileSync(
