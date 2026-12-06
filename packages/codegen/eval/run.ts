@@ -56,7 +56,7 @@ const CONTRACT =
   /export\s+(?:const|class)\s+\w+[^\n]*(?:\bSchema\.\w+|RpcGroup\.make|HttpApi(?:Group)?\.make|HttpApiEndpoint\.\w+)/;
 const IMPORTS_EFFECT = /from\s+["']effect(?:\/[\w-]+)*["']/;
 
-function discover(directory: string, out: Array<string> = []): Array<string> {
+export function discover(directory: string, out: Array<string> = []): Array<string> {
   for (const name of readdirSync(directory)) {
     const path = join(directory, name);
     const stat = statSync(path, { throwIfNoEntry: false });
@@ -294,18 +294,51 @@ function cargo(args: ReadonlyArray<string>, cwd: string): string {
   }
 }
 
-function writeCrate(crate: string, units: ReadonlyArray<Unit>) {
-  const modules = units.map((unit) => `mod ${unit.name};`).join("\n");
-  const arms = units
-    .flatMap((unit) =>
-      unit.ids.map((id) => `        ${id} => run::<${unit.name}::R${id}>(op, text),`),
-    )
-    .join("\n");
-  writeFileSync(
-    join(crate, "src", "main.rs"),
-    `${modules}
+const SHARDS = Math.min(8, Math.max(1, cpus().length));
 
-use std::io::{BufRead, Write};
+/**
+ * Writes the runner: shard libraries that cargo builds in parallel, each holding some units and a
+ * plain `dispatch` (so serde's code is generated inside the shard), and a binary that answers
+ * requests on stdin.
+ */
+function writeCrate(
+  repo: string,
+  crate: string,
+  units: ReadonlyArray<Unit>,
+  shardOf: Map<string, number>,
+) {
+  const dependencies = `rsfx = { path = ${JSON.stringify(join(root, "crates", "rsfx").replaceAll("\\", "/"))} }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+`;
+  const shards = Array.from({ length: SHARDS }, (_, shard) =>
+    units.filter((unit) => shardOf.get(unit.name) === shard),
+  );
+  shards.forEach((shardUnits, shard) => {
+    const dir = join(crate, "shards", `s${shard}`);
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(
+      join(dir, "Cargo.toml"),
+      `[package]
+name = "shard-${shard}"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+${dependencies}`,
+    );
+    const modules = shardUnits
+      .map((unit) => `#[path = "../../../units/${unit.name}.rs"]\nmod ${unit.name};`)
+      .join("\n");
+    const arms = shardUnits
+      .flatMap((unit) =>
+        unit.ids.map((id) => `        ${id} => run::<${unit.name}::R${id}>(op, text),`),
+      )
+      .join("\n");
+    writeFileSync(
+      join(dir, "src", "lib.rs"),
+      `${modules}
 
 fn run<T: rsfx::schema::Schema + serde::Serialize + serde::de::DeserializeOwned + 'static>(op: &str, text: &str) -> Result<String, String> {
     match op {
@@ -317,11 +350,46 @@ fn run<T: rsfx::schema::Schema + serde::Serialize + serde::de::DeserializeOwned 
     }
 }
 
-fn dispatch(id: u64, op: &str, text: &str) -> Result<String, String> {
-    match id {
+pub fn dispatch(id: u64, op: &str, text: &str) -> Option<Result<String, String>> {
+    Some(match id {
 ${arms}
-        _ => Err("unknown schema".into()),
-    }
+        _ => return None,
+    })
+}
+`,
+    );
+  });
+  const members = shards.map((_, shard) => `"shards/s${shard}"`).join(", ");
+  const shardDependencies = shards
+    .map((_, shard) => `shard-${shard} = { path = "shards/s${shard}" }`)
+    .join("\n");
+  writeFileSync(
+    join(crate, "Cargo.toml"),
+    `[package]
+name = "${crateName(repo)}"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+members = [${members}]
+
+[dependencies]
+${dependencies}${shardDependencies}
+`,
+  );
+  const shardCalls = shards.map(
+    (_, shard) => `        .or_else(|| shard_${shard}::dispatch(id, op, text))`,
+  );
+  mkdirSync(join(crate, "src"), { recursive: true });
+  writeFileSync(
+    join(crate, "src", "main.rs"),
+    `use std::io::{BufRead, Write};
+
+fn dispatch(id: u64, op: &str, text: &str) -> Result<String, String> {
+    None
+${shardCalls.join("\n")}
+        .unwrap_or_else(|| Err("unknown schema".into()))
 }
 
 fn main() {
@@ -345,6 +413,17 @@ fn main() {
   );
 }
 
+/** Spreads units over the shards by generated size, largest first. */
+function assignShards(crate: string, units: ReadonlyArray<Unit>, shardOf: Map<string, number>) {
+  const size = (unit: Unit) => statSync(join(crate, "units", `${unit.name}.rs`)).size;
+  const load: Array<number> = Array.from({ length: SHARDS }, () => 0);
+  for (const unit of [...units].sort((a, b) => size(b) - size(a))) {
+    const shard = load.indexOf(Math.min(...load));
+    shardOf.set(unit.name, shard);
+    load[shard]! += size(unit);
+  }
+}
+
 /** Generates each unit; returns the errors of the units that failed. */
 function generateUnits(
   work: string,
@@ -366,7 +445,7 @@ function generateUnits(
       "eval_codegen",
       "--",
       input,
-      join(crate, "src"),
+      join(crate, "units"),
     ],
     root,
   );
@@ -389,8 +468,10 @@ function compile(
   split: (unit: Unit) => Array<Unit>,
   results: Map<number, SchemaResult>,
 ): { readonly binary: string; readonly units: ReadonlyArray<Unit> } | undefined {
+  const shardOf = new Map<string, number>();
+  assignShards(crate, units, shardOf);
   for (let round = 0; round < 10 && units.length > 0; round++) {
-    writeCrate(crate, units);
+    writeCrate(repo, crate, units, shardOf);
     const output = cargo(["build", "--quiet", "--message-format=json"], crate);
     const failing = new Map<string, string>();
     let otherError: string | undefined;
@@ -428,7 +509,10 @@ function compile(
     for (const [name, message] of failing) {
       const unit = units.find((candidate) => candidate.name === name)!;
       if (unit.name.startsWith("m")) {
-        replacements.push(...split(unit));
+        // The schemas stay in their module's shard, so the other shards stay built.
+        const parts = split(unit);
+        for (const part of parts) shardOf.set(part.name, shardOf.get(unit.name)!);
+        replacements.push(...parts);
         continue;
       }
       for (const id of unit.ids) {
@@ -508,7 +592,7 @@ export async function evalRepo(target: string, options: { readonly reuse?: boole
   const manifest = join(work, "files.json");
   const reuse =
     options.reuse === true && JSON.stringify(readJson(manifest)) === JSON.stringify(files);
-  rmSync(reuse ? join(work, "crate", "src") : work, { recursive: true, force: true });
+  rmSync(reuse ? join(work, "crate") : work, { recursive: true, force: true });
   mkdirSync(join(work, "inspect"), { recursive: true });
   writeFileSync(manifest, JSON.stringify(files));
   childNodePath = linkWorkspace(repoDir, work);
@@ -568,7 +652,7 @@ export async function evalRepo(target: string, options: { readonly reuse?: boole
   // Generate Rust, one module per TS module so its schemas share their types. A module that fails
   // is split into one module per schema, so a failure stays with its schema.
   const crate = join(work, "crate");
-  mkdirSync(join(crate, "src"), { recursive: true });
+  mkdirSync(join(crate, "units"), { recursive: true });
   const done = (id: number) => results.get(id)!.stage === "done";
   const schemaUnit = (id: number): Unit => {
     const exported = schemaData.get(id)!.export!;
@@ -600,22 +684,6 @@ export async function evalRepo(target: string, options: { readonly reuse?: boole
     (unit) => !moduleFailures.has(unit.name) && !retryFailures.has(unit.name),
   );
   const compiled = new Set(units.flatMap((unit) => unit.ids));
-  writeFileSync(
-    join(crate, "Cargo.toml"),
-    `[package]
-name = "${crateName(repo)}"
-version = "0.0.0"
-edition = "2024"
-publish = false
-
-[workspace]
-
-[dependencies]
-rsfx = { path = ${JSON.stringify(join(root, "crates", "rsfx").replaceAll("\\", "/"))} }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-`,
-  );
   if (!existsSync(join(crate, "Cargo.lock")))
     writeFileSync(join(crate, "Cargo.lock"), readFileSync(join(root, "Cargo.lock")));
   console.log(`${repo}: compiling ${compiled.size} generated schemas`);
