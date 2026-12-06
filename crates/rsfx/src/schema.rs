@@ -40,6 +40,9 @@ pub use representation::{
 pub use rsfx_macros::Schema;
 pub use types::{BigInt, Json, NonEmptyArray, StringInt, TaggedOption, Uint8Array, double_option};
 
+/// `Schema.Unknown`: any JSON value.
+pub type Unknown = Value;
+
 /// A Rust type that describes its JSON form as an Effect schema.
 ///
 /// Derive it with `#[derive(Schema)]` next to serde's derives; the derive reads serde's attributes so

@@ -100,7 +100,7 @@ pub fn is_uncapitalized() -> Check {
 pub fn is_string_finite() -> Check {
     effect("isStringFinite", Value::Null)
 }
-pub fn is_string_bigint() -> Check {
+pub fn is_string_big_int() -> Check {
     effect("isStringBigInt", Value::Null)
 }
 pub fn is_finite() -> Check {
@@ -144,9 +144,14 @@ pub fn is_max_size(max: usize) -> Check {
     effect("isMaxSize", json!({ "maxSize": max }))
 }
 /// Bounds for a bigint, in decimal form (Effect persists bigints as strings).
-pub fn is_between_bigint(minimum: impl ToString, maximum: impl ToString) -> Check {
+pub fn is_between_big_int(minimum: impl ToString, maximum: impl ToString) -> Check {
     effect("isBetweenBigInt", json!({ "minimum": minimum.to_string(), "maximum": maximum.to_string() }))
 }
-pub fn is_greater_than_or_equal_to_bigint(minimum: impl ToString) -> Check {
+pub fn is_greater_than_or_equal_to_big_int(minimum: impl ToString) -> Check {
     effect("isGreaterThanOrEqualToBigInt", json!({ "minimum": minimum.to_string() }))
+}
+
+/// Parses a JSON payload, for generated code that spells a check by id.
+pub fn json(text: &str) -> Value {
+    serde_json::from_str(text).expect("generated check payloads are valid JSON")
 }

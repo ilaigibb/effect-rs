@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
-use super::check::{is_between, is_between_bigint, is_greater_than_or_equal_to, is_int, is_max_code_points, is_min_code_points};
+use super::check::{is_between, is_between_big_int, is_greater_than_or_equal_to, is_int, is_max_code_points, is_min_code_points};
 use super::date_time::DateTimeUtc;
 use super::representation::{Element, Keyword, Representation};
 use super::{DocumentBuilder, Schema};
@@ -430,7 +430,7 @@ macro_rules! string_int {
     ($($ty:ty),*) => {$(
         impl Schema for StringInt<$ty> {
             fn representation(_: &mut DocumentBuilder) -> Representation {
-                with(Representation::BigInt(Keyword::default()), [is_between_bigint(<$ty>::MIN, <$ty>::MAX)])
+                with(Representation::BigInt(Keyword::default()), [is_between_big_int(<$ty>::MIN, <$ty>::MAX)])
             }
         }
     )*};

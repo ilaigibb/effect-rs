@@ -1,0 +1,571 @@
+// The eval: how many of the test repos' real contracts survive the trip to Rust and back.
+//
+//   vp run eval                  every test repo (clone them first with `vp run test-repos`)
+//   vp run eval t3code hazel     only these
+//
+// For each repo: find modules that export schemas or contracts, load them with our pinned Effect,
+// dump each schema's document, generate Rust, compile it, then let real Effect judge the Rust side:
+// Effect-made samples must decode in Rust and come back as the same JSON (or a value Effect calls
+// equivalent), Rust must accept and reject the same mutated values Effect does, and the document the
+// Rust type describes must read back in Effect as the same schema. Writes `.data/eval/report.md`.
+
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpus } from "node:os";
+import { basename, join, relative, resolve } from "node:path";
+import { Exit, Schema, SchemaRepresentation } from "effect";
+import { revivers, toTypeScript, type ExportJson } from "../src/document.ts";
+import { deepEqual, hasLoneSurrogate, type Json } from "./values.ts";
+
+const root = resolve(import.meta.dirname, "../../..");
+const reposDir = join(root, ".test-repos");
+const outDir = join(root, ".data", "eval");
+const targetDir = join(outDir, "target");
+const ALL_REPOS = ["t3code", "opencode", "hazel"];
+
+// ---------------------------------------------------------------- discovery
+
+const SKIP_DIRS = new Set(["node_modules", ".git", ".repos", ".context", "dist", "build", "out", "coverage", ".turbo", ".next", "test", "tests", "__tests__", "e2e", "fixtures"]);
+const CONTRACT = /export\s+(?:const|class)\s+\w+[^\n]*(?:\bSchema\.\w+|RpcGroup\.make|HttpApi(?:Group)?\.make|HttpApiEndpoint\.\w+)/;
+const IMPORTS_EFFECT = /from\s+["']effect(?:\/[\w-]+)*["']/;
+
+function discover(directory: string, out: Array<string> = []): Array<string> {
+  for (const name of readdirSync(directory)) {
+    const path = join(directory, name);
+    const stat = statSync(path, { throwIfNoEntry: false });
+    if (!stat) continue;
+    if (stat.isDirectory()) {
+      if (!SKIP_DIRS.has(name) && !name.startsWith(".")) discover(path, out);
+    } else if (/\.tsx?$/.test(name) && !/\.(test|spec|d|stories)\.tsx?$/.test(name)) {
+      const text = readFileSync(path, "utf8");
+      if (IMPORTS_EFFECT.test(text) && CONTRACT.test(text)) out.push(path);
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- child processes
+
+function runChild(args: ReadonlyArray<string>, timeoutMs: number): Promise<void> {
+  return new Promise((done) => {
+    const child = spawn(process.execPath, args, { stdio: "ignore" });
+    const timer = setTimeout(() => child.kill(), timeoutMs);
+    child.on("exit", () => {
+      clearTimeout(timer);
+      done();
+    });
+  });
+}
+
+async function pool<T, R>(items: ReadonlyArray<T>, size: number, work: (item: T, index: number) => Promise<R>): Promise<Array<R>> {
+  const results: Array<R> = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await work(items[index]!, index);
+    }
+  }));
+  return results;
+}
+
+const inspectScript = join(import.meta.dirname, "inspect.ts");
+
+function readJson<T>(path: string): T | undefined {
+  return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : undefined;
+}
+
+// ---------------------------------------------------------------- types
+
+interface Mutation { readonly json: Json; readonly effect: boolean }
+interface InspectedSchema {
+  readonly name: string;
+  readonly export?: ExportJson;
+  readonly documentError?: string;
+  readonly sampleError?: string;
+  readonly samples?: ReadonlyArray<Json>;
+  readonly encodeFailures?: number;
+  readonly mutations?: ReadonlyArray<Mutation>;
+}
+interface Inspected { readonly loadError?: string; readonly stubbed?: ReadonlyArray<string>; readonly schemas?: ReadonlyArray<InspectedSchema> }
+
+interface SchemaResult {
+  readonly id: number;
+  readonly module: string;
+  readonly name: string;
+  stage: "document" | "sample" | "generate" | "compile" | "run" | "done";
+  failure?: { readonly category: string; readonly detail: string };
+  roundTrip?: { identical: number; equivalent: number; failed: number; loneSurrogate: number; nonFinite: number; undefinedDropped: number; total: number };
+  invalid?: { agree: number; rustLenient: number; rustStrict: number; nonFinite: number; total: number };
+  document?: { effectReads: boolean; equivalent: boolean; acceptsSamples: boolean; typescript: boolean; difference?: string };
+}
+
+// ---------------------------------------------------------------- categorizing
+
+/** A message with its specifics removed, so equal causes count together. */
+function bucket(message: string): string {
+  return message
+    .replace(/`[^`]*`/g, "`_`")
+    .replace(/"[^"]*"/g, '"_"')
+    .replace(/\b\d+(\.\d+)?\b/g, "N")
+    .replace(/\s+at .*$/s, "")
+    .slice(0, 160);
+}
+
+function fail(result: SchemaResult, category: string, detail: string) {
+  result.failure ??= { category, detail: detail.slice(0, 400) };
+}
+
+// ---------------------------------------------------------------- documents
+
+/** A document's root with references unfolded, annotations dropped and properties sorted: what
+ *  two documents must agree on to describe the same JSON with the same rules. */
+function canonical(node: unknown, references: Record<string, unknown>, path: ReadonlyArray<string> = []): unknown {
+  if (Array.isArray(node)) return node.map((item) => canonical(item, references, path));
+  if (node === null || typeof node !== "object") return node;
+  const record = node as Record<string, unknown>;
+  if (record._tag === "Reference") {
+    const ref = record.$ref as string;
+    const depth = path.indexOf(ref);
+    if (depth >= 0) return { cycle: path.length - depth };
+    return canonical(references[ref], references, [...path, ref]);
+  }
+  if (record._tag === "Suspend") return canonical(record.thunk, references, path);
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key === "annotations" || key === "isMutable") continue;
+    out[key] = canonical(value, references, path);
+  }
+  if (Array.isArray(out.propertySignatures)) {
+    out.propertySignatures = [...(out.propertySignatures as Array<{ name: { value: string } }>)].sort((a, b) =>
+      String(a.name.value).localeCompare(String(b.name.value)),
+    );
+  }
+  return out;
+}
+
+function firstDifference(left: unknown, right: unknown, path = "$"): string | undefined {
+  if (deepEqual(left, right)) return undefined;
+  if (left && right && typeof left === "object" && typeof right === "object" && Array.isArray(left) === Array.isArray(right)) {
+    const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+    for (const key of keys) {
+      const found = firstDifference((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key], `${path}.${key}`);
+      if (found) return found;
+    }
+  }
+  const show = (value: unknown) => JSON.stringify(value)?.slice(0, 120);
+  return `${path}: TypeScript ${show(left)} vs Rust ${show(right)}`;
+}
+
+function documentCategory(difference: string): string {
+  // `$.types.0.checks` -> the last structural keys, which say what kind of thing differs.
+  const keys = difference.split(":")[0]!.split(".").filter((key) => !/^\d+$/.test(key) && key !== "$");
+  return keys.slice(-2).join(".") || "root";
+}
+
+function checkDocument(original: ExportJson, rustExport: ExportJson, samples: ReadonlyArray<Json>): NonNullable<SchemaResult["document"]> {
+  let effectReads = false;
+  let acceptsSamples = false;
+  let typescript = false;
+  let rustDocument: SchemaRepresentation.MultiDocument | undefined;
+  try {
+    rustDocument = SchemaRepresentation.fromJsonMultiDocument({ representations: rustExport.representations, references: rustExport.references } as Schema.Json);
+    effectReads = true;
+  } catch {
+    // reported as effectReads: false
+  }
+  if (rustDocument) {
+    try {
+      const schema = SchemaRepresentation.fromRepresentation({ representation: rustDocument.representations[0], references: rustDocument.references }, { revivers });
+      const decode = Schema.decodeUnknownExit(Schema.toCodecJson(schema));
+      acceptsSamples = samples.every((sample) => Exit.isSuccess(decode(sample)));
+    } catch {
+      acceptsSamples = false;
+    }
+    try {
+      toTypeScript(rustExport);
+      typescript = true;
+    } catch {
+      typescript = false;
+    }
+  }
+  const left = canonical(original.representations[0], original.references);
+  const right = canonical(rustExport.representations[0], rustExport.references);
+  const difference = firstDifference(left, right);
+  return { effectReads, equivalent: difference === undefined, acceptsSamples, typescript, ...(difference ? { difference } : {}) };
+}
+
+// ---------------------------------------------------------------- rust
+
+function cargo(args: ReadonlyArray<string>, cwd: string): string {
+  try {
+    return execFileSync("cargo", args, { cwd, encoding: "utf8", maxBuffer: 1 << 30, env: { ...process.env, CARGO_TARGET_DIR: targetDir }, stdio: ["ignore", "pipe", "pipe"] });
+  } catch (error) {
+    return String((error as { stdout?: string }).stdout ?? "");
+  }
+}
+
+function writeCrate(crate: string, ids: ReadonlyArray<number>) {
+  const modules = ids.map((id) => `mod s${id};`).join("\n");
+  const arms = ids.map((id) => `        ${id} => run::<s${id}::Root>(op, text),`).join("\n");
+  writeFileSync(join(crate, "src", "main.rs"), `${modules}
+
+use std::io::{BufRead, Write};
+
+fn run<T: rsfx::schema::Schema + serde::Serialize + serde::de::DeserializeOwned + 'static>(op: &str, text: &str) -> Result<String, String> {
+    match op {
+        "document" => Ok(rsfx::schema::Export::new().add::<T>("Root").to_json().to_string()),
+        _ => {
+            let value: T = rsfx::schema::decode_str(text).map_err(|error| error.to_string())?;
+            rsfx::schema::encode(&value).map(|json| json.to_string()).map_err(|error| error.to_string())
+        }
+    }
+}
+
+fn dispatch(id: u64, op: &str, text: &str) -> Result<String, String> {
+    match id {
+${arms}
+        _ => Err("unknown schema".into()),
+    }
+}
+
+fn main() {
+    std::panic::set_hook(Box::new(|_| {}));
+    let stdout = std::io::stdout();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    for line in std::io::stdin().lock().lines() {
+        let request: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let (id, op, text) = (request["id"].as_u64().unwrap(), request["op"].as_str().unwrap().to_string(), request["json"].as_str().unwrap_or("null").to_string());
+        let result = std::panic::catch_unwind(|| dispatch(id, &op, &text)).unwrap_or_else(|panic| {
+            Err(format!("panic: {}", panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()))
+        });
+        let response = match result {
+            Ok(json) => serde_json::json!({ "ok": json }),
+            Err(error) => serde_json::json!({ "error": error }),
+        };
+        writeln!(out, "{response}").unwrap();
+    }
+}
+`);
+}
+
+/** Builds the crate, dropping modules that fail to compile until the rest builds. */
+function compile(repo: string, crate: string, ids: Set<number>, results: Map<number, SchemaResult>): string | undefined {
+  for (let round = 0; round < 8 && ids.size > 0; round++) {
+    writeCrate(crate, [...ids]);
+    const output = cargo(["build", "--quiet", "--message-format=json"], crate);
+    const failing = new Map<number, string>();
+    let otherError: string | undefined;
+    for (const line of output.split("\n")) {
+      if (!line.startsWith("{")) continue;
+      const message = JSON.parse(line) as { reason: string; message?: { level: string; message: string; spans: Array<{ file_name: string; text: Array<{ text: string }> }> } };
+      if (message.reason !== "compiler-message" || message.message?.level !== "error") continue;
+      const span = message.message.spans[0];
+      const file = span?.file_name.match(/s(\d+)\.rs$/);
+      const fromMain = span?.text.map((text) => text.text.match(/s(\d+)::/)).find(Boolean);
+      const id = file ? Number(file[1]) : fromMain ? Number(fromMain[1]) : undefined;
+      if (id === undefined) otherError ??= message.message.message;
+      else if (!failing.has(id)) failing.set(id, message.message.message);
+    }
+    if (failing.size === 0) {
+      return otherError === undefined ? join(targetDir, "debug", `${crateName(repo)}${process.platform === "win32" ? ".exe" : ""}`) : (console.error(`  compile error outside schemas: ${otherError}`), undefined);
+    }
+    for (const [id, message] of failing) {
+      ids.delete(id);
+      const result = results.get(id)!;
+      result.stage = "compile";
+      fail(result, `compile: ${bucket(message)}`, message);
+    }
+  }
+  return undefined;
+}
+
+function crateName(crate: string): string {
+  return `rsfx-eval-${crate.split(/[\\/]/).at(-2)}`;
+}
+
+/** `original` without the null-valued keys that `rust` does not have, at any depth. */
+function withoutNullKeysMissingIn(original: Json, rust: Json): Json {
+  if (Array.isArray(original) && Array.isArray(rust)) return original.map((item, index) => withoutNullKeysMissingIn(item, rust[index] ?? null));
+  if (original === null || typeof original !== "object" || Array.isArray(original) || rust === null || typeof rust !== "object" || Array.isArray(rust)) return original;
+  const out: Record<string, Json> = {};
+  for (const [key, value] of Object.entries(original)) {
+    if (value === null && !(key in rust)) continue;
+    out[key] = withoutNullKeysMissingIn(value, (rust as Record<string, Json>)[key] ?? null);
+  }
+  return out;
+}
+
+/** Rust's `f64` (the locked type of `Schema.Number`) cannot hold Effect's "NaN" and "Infinity". */
+const NON_FINITE = /string "(NaN|-?Infinity)", expected f64/;
+
+// ---------------------------------------------------------------- one repo
+
+async function evalRepo(target: string) {
+  // A test repo name, or any directory (handy for a small fixture).
+  const repoDir = existsSync(target) ? resolve(target) : join(reposDir, target);
+  const repo = basename(repoDir);
+  if (!existsSync(repoDir)) throw new Error(`${repoDir} is missing; run \`vp run test-repos\` first`);
+  const work = join(outDir, repo);
+  rmSync(work, { recursive: true, force: true });
+  mkdirSync(join(work, "inspect"), { recursive: true });
+
+  const files = discover(repoDir);
+  console.log(`${repo}: ${files.length} candidate modules`);
+  const inspected = await pool(files, Math.max(2, Math.floor(cpus().length / 2)), async (file, index) => {
+    const out = join(work, "inspect", `${index}.json`);
+    await runChild([inspectScript, "inspect", file, out], 120_000);
+    return readJson<Inspected>(out) ?? { loadError: "timed out or crashed while loading" };
+  });
+
+  const loadFailures = new Map<string, Array<string>>();
+  const stubbed = new Map<string, number>();
+  const results = new Map<number, SchemaResult>();
+  const schemaData = new Map<number, InspectedSchema & { file: string }>();
+  let nextId = 0;
+  inspected.forEach((module, index) => {
+    const file = relative(repoDir, files[index]!).replaceAll("\\", "/");
+    if (module.loadError) {
+      const key = bucket(module.loadError);
+      loadFailures.set(key, [...(loadFailures.get(key) ?? []), file]);
+      return;
+    }
+    for (const name of module.stubbed ?? []) stubbed.set(name, (stubbed.get(name) ?? 0) + 1);
+    for (const schema of module.schemas ?? []) {
+      const id = nextId++;
+      const result: SchemaResult = { id, module: file, name: schema.name, stage: "done" };
+      results.set(id, result);
+      schemaData.set(id, { ...schema, file: files[index]! });
+      if (schema.documentError) {
+        result.stage = "document";
+        fail(result, `document: ${bucket(schema.documentError)}`, schema.documentError);
+      } else if (schema.sampleError) {
+        result.stage = "sample";
+        fail(result, `sample: ${bucket(schema.sampleError)}`, schema.sampleError);
+      }
+    }
+  });
+  const loaded = inspected.filter((module) => !module.loadError).length;
+  console.log(`${repo}: ${loaded}/${files.length} modules loaded, ${results.size} schemas`);
+
+  // Generate Rust, one module per schema.
+  const crate = join(work, "crate");
+  mkdirSync(join(crate, "src"), { recursive: true });
+  const generatable = [...schemaData].filter(([id]) => results.get(id)!.stage === "done");
+  writeFileSync(join(work, "generate.json"), JSON.stringify(generatable.map(([id, schema]) => ({ id, export: schema.export }))));
+  const generated = cargo(["run", "--quiet", "-p", "rsfx-cli", "--example", "eval_codegen", "--", join(work, "generate.json"), join(crate, "src")], root);
+  const generateFailures = JSON.parse(generated.trim() || "[]") as Array<{ id: number; errors: Array<string> }>;
+  for (const { id, errors } of generateFailures) {
+    const result = results.get(id)!;
+    result.stage = "generate";
+    const message = errors[0]!.replace(/^[^:]*: /, "");
+    fail(result, `generate: ${bucket(message)}`, errors[0]!);
+  }
+  const compiled = new Set(generatable.map(([id]) => id).filter((id) => results.get(id)!.stage === "done"));
+  writeFileSync(join(crate, "Cargo.toml"), `[package]
+name = "${crateName(repo)}"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+rsfx = { path = ${JSON.stringify(join(root, "crates", "rsfx").replaceAll("\\", "/"))} }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+`);
+  if (!existsSync(join(crate, "Cargo.lock"))) writeFileSync(join(crate, "Cargo.lock"), readFileSync(join(root, "Cargo.lock")));
+  console.log(`${repo}: compiling ${compiled.size} generated schemas`);
+  const binary = compiled.size > 0 ? compile(repo, crate, compiled, results) : undefined;
+
+  // Ask the Rust side about every sample and mutation, and for its own document.
+  const requests: Array<{ id: number; op: string; json?: string; kind: string; index: number }> = [];
+  for (const id of binary ? compiled : []) {
+    const data = schemaData.get(id)!;
+    requests.push({ id, op: "document", kind: "document", index: 0 });
+    (data.samples ?? []).forEach((sample, index) => requests.push({ id, op: "roundtrip", json: JSON.stringify(sample), kind: "sample", index }));
+    (data.mutations ?? []).forEach((mutation, index) => requests.push({ id, op: "roundtrip", json: JSON.stringify(mutation.json), kind: "mutation", index }));
+  }
+  const responses: Array<{ ok?: string; error?: string }> = [];
+  if (binary && requests.length > 0) {
+    const input = join(work, "requests.jsonl");
+    writeFileSync(input, requests.map(({ id, op, json }) => JSON.stringify({ id, op, json })).join("\n") + "\n");
+    const output = execFileSync(binary, { input: readFileSync(input), maxBuffer: 1 << 30, encoding: "utf8" });
+    for (const line of output.split("\n")) if (line.trim()) responses.push(JSON.parse(line));
+  }
+
+  const judgeCases = new Map<string, Array<{ id: number; name: string; original: Json; rust: Json }>>();
+  requests.forEach((request, index) => {
+    const response = responses[index];
+    const result = results.get(request.id)!;
+    const data = schemaData.get(request.id)!;
+    if (!response) {
+      result.stage = "run";
+      fail(result, "run: the Rust runner stopped", "no response");
+      return;
+    }
+    if (request.kind === "document") {
+      if (response.error) return fail(result, `rust-document: ${bucket(response.error)}`, response.error);
+      result.document = checkDocument(data.export!, JSON.parse(response.ok!) as ExportJson, data.samples ?? []);
+      return;
+    }
+    if (request.kind === "sample") {
+      const round = (result.roundTrip ??= { identical: 0, equivalent: 0, failed: 0, loneSurrogate: 0, nonFinite: 0, undefinedDropped: 0, total: 0 });
+      round.total++;
+      const original = data.samples![request.index]!;
+      if (hasLoneSurrogate(original)) {
+        round.loneSurrogate++;
+        return;
+      }
+      if (response.error && NON_FINITE.test(response.error)) {
+        round.nonFinite++;
+        return;
+      }
+      if (response.error) {
+        round.failed++;
+        return fail(result, `rust-rejects-effect-value: ${bucket(response.error)}`, `${response.error}\n  value: ${JSON.stringify(original).slice(0, 300)}`);
+      }
+      const rust = JSON.parse(response.ok!) as Json;
+      if (deepEqual(rust, original)) round.identical++;
+      else if (deepEqual(rust, withoutNullKeysMissingIn(original, rust))) {
+        // Effect sent an optional key as undefined (JSON null); Rust's Option<T> drops it.
+        round.undefinedDropped++;
+        fail(result, "optional key: undefined comes back missing", `effect: ${JSON.stringify(original).slice(0, 200)}
+  rust:   ${JSON.stringify(rust).slice(0, 200)}`);
+      } else {
+        const cases = judgeCases.get(data.file) ?? [];
+        cases.push({ id: request.id, name: data.name, original, rust });
+        judgeCases.set(data.file, cases);
+      }
+      return;
+    }
+    const mutation = data.mutations![request.index]!;
+    const invalid = (result.invalid ??= { agree: 0, rustLenient: 0, rustStrict: 0, nonFinite: 0, total: 0 });
+    if (hasLoneSurrogate(mutation.json)) return;
+    invalid.total++;
+    const rustAccepts = response.ok !== undefined;
+    if (!rustAccepts && mutation.effect && NON_FINITE.test(response.error ?? "")) {
+      invalid.total--;
+      invalid.nonFinite++;
+      return;
+    }
+    if (rustAccepts === mutation.effect) invalid.agree++;
+    else if (rustAccepts) {
+      invalid.rustLenient++;
+      fail(result, "rust-accepts-what-effect-rejects", JSON.stringify(mutation.json).slice(0, 300));
+    } else {
+      invalid.rustStrict++;
+      fail(result, `rust-rejects-what-effect-accepts: ${bucket(response.error ?? "")}`, `${response.error}\n  value: ${JSON.stringify(mutation.json).slice(0, 300)}`);
+    }
+  });
+
+  // Rust wrote different JSON: Effect decides whether it still means the same value.
+  await pool([...judgeCases], 4, async ([file, cases], index) => {
+    const input = join(work, `judge-${index}.json`);
+    const output = join(work, `judge-${index}.out.json`);
+    writeFileSync(input, JSON.stringify(cases));
+    await runChild([inspectScript, "judge", file, input, output], 120_000);
+    const verdicts = readJson<Array<{ verdict: string }>>(output);
+    cases.forEach((entry, caseIndex) => {
+      const result = results.get(entry.id)!;
+      const verdict = Array.isArray(verdicts) ? verdicts[caseIndex]?.verdict ?? "no-verdict" : "judge-failed";
+      if (verdict === "equivalent") result.roundTrip!.equivalent++;
+      else {
+        result.roundTrip!.failed++;
+        fail(result, `round-trip: ${verdict}`, `effect: ${JSON.stringify(entry.original).slice(0, 200)}\n  rust:   ${JSON.stringify(entry.rust).slice(0, 200)}`);
+      }
+    });
+  });
+
+  return { repo, files: files.length, loaded, loadFailures, stubbed, results: [...results.values()] };
+}
+
+// ---------------------------------------------------------------- report
+
+type RepoReport = Awaited<ReturnType<typeof evalRepo>>;
+
+function score(report: RepoReport) {
+  const all = report.results;
+  const generated = all.filter((result) => !["document", "sample", "generate"].includes(result.stage));
+  const compiled = generated.filter((result) => result.stage !== "compile");
+  const ran = compiled.filter((result) => result.roundTrip);
+  const roundTrippedLoose = ran.filter((result) => result.roundTrip!.failed === 0);
+  const roundTripped = roundTrippedLoose.filter((result) => result.roundTrip!.undefinedDropped === 0);
+  const strictRoundTripped = roundTripped.filter((result) => result.roundTrip!.equivalent === 0);
+  const withInvalid = ran.filter((result) => result.invalid && result.invalid.total > 0);
+  const invalidAgree = withInvalid.filter((result) => result.invalid!.agree === result.invalid!.total);
+  const documents = compiled.filter((result) => result.document);
+  return {
+    modules: `${report.loaded}/${report.files}`,
+    schemas: all.length,
+    documented: all.filter((result) => result.stage !== "document").length,
+    generated: generated.length,
+    compiled: compiled.length,
+    roundTripped: roundTripped.length,
+    roundTrippedLoose: roundTrippedLoose.length,
+    roundTrippedIdentical: strictRoundTripped.length,
+    invalidAgree: `${invalidAgree.length}/${withInvalid.length}`,
+    documentReadByEffect: documents.filter((result) => result.document!.effectReads).length,
+    documentEquivalent: documents.filter((result) => result.document!.equivalent).length,
+    documentAcceptsSamples: documents.filter((result) => result.document!.acceptsSamples).length,
+    typescriptFromRust: documents.filter((result) => result.document!.typescript).length,
+    samples: ran.reduce((sum, result) => sum + result.roundTrip!.total, 0),
+    loneSurrogateSamples: ran.reduce((sum, result) => sum + result.roundTrip!.loneSurrogate, 0),
+    nonFiniteSamples: ran.reduce((sum, result) => sum + result.roundTrip!.nonFinite, 0),
+  };
+}
+
+function render(reports: ReadonlyArray<RepoReport>): string {
+  const lines = ["# rsfx eval", "", `Effect ${readJson<{ version: string }>(join(import.meta.dirname, "..", "node_modules", "effect", "package.json"))?.version}. Generated ${new Date().toISOString()}.`, ""];
+  lines.push("| repo | modules loaded | schemas | documented | Rust generated | compiled | round-tripped (all samples) | of which byte-identical | + if undefined optional keys may come back missing | invalid values agree | Rust doc read by Effect | Rust doc equivalent | Rust doc accepts samples | TS from Rust doc |");
+  lines.push("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+  for (const report of reports) {
+    const s = score(report);
+    lines.push(`| ${report.repo} | ${s.modules} | ${s.schemas} | ${s.documented} | ${s.generated} | ${s.compiled} | ${s.roundTripped} | ${s.roundTrippedIdentical} | ${s.roundTrippedLoose} | ${s.invalidAgree} | ${s.documentReadByEffect} | ${s.documentEquivalent} | ${s.documentAcceptsSamples} | ${s.typescriptFromRust} |`);
+  }
+  lines.push("", "Samples skipped as known, locked gaps: lone UTF-16 surrogates (no Rust `String` holds them) and non-finite numbers (`Schema.Number` is `f64`, which cannot hold \"NaN\"/\"Infinity\"):", "");
+  for (const report of reports) lines.push(`- ${report.repo}: ${score(report).loneSurrogateSamples} lone-surrogate and ${score(report).nonFiniteSamples} non-finite of ${score(report).samples} samples`);
+  for (const report of reports) {
+    lines.push("", `## ${report.repo}`, "");
+    const categories = new Map<string, Array<SchemaResult>>();
+    for (const result of report.results) {
+      if (!result.failure) continue;
+      categories.set(result.failure.category, [...(categories.get(result.failure.category) ?? []), result]);
+    }
+    lines.push("### Schema failures (first failure per schema)", "");
+    for (const [category, results] of [...categories].sort((a, b) => b[1].length - a[1].length)) {
+      lines.push(`- **${results.length}** ${category}`);
+      const example = results[0]!;
+      lines.push(`  - e.g. \`${example.module}\` ${example.name}: ${example.failure!.detail.replaceAll("\n", " ").slice(0, 300)}`);
+    }
+    const documentDifferences = new Map<string, Array<SchemaResult>>();
+    for (const result of report.results) {
+      if (!result.document?.difference) continue;
+      const key = documentCategory(result.document.difference);
+      documentDifferences.set(key, [...(documentDifferences.get(key) ?? []), result]);
+    }
+    lines.push("", "### Document round trip differences (TS document vs the generated Rust type's document)", "");
+    for (const [key, results] of [...documentDifferences].sort((a, b) => b[1].length - a[1].length)) {
+      lines.push(`- **${results.length}** at \`${key}\`, e.g. ${results[0]!.name}: ${results[0]!.document!.difference}`);
+    }
+    lines.push("", "### Modules that did not load", "");
+    for (const [key, modules] of [...report.loadFailures].sort((a, b) => b[1].length - a[1].length)) {
+      lines.push(`- **${modules.length}** ${key} (e.g. \`${modules[0]}\`)`);
+    }
+    lines.push("", "### Packages stubbed while loading (not installed; imports replaced by inert values)", "");
+    lines.push([...report.stubbed].sort((a, b) => b[1] - a[1]).slice(0, 30).map(([name, count]) => `\`${name}\` (${count})`).join(", ") || "none");
+  }
+  return lines.join("\n") + "\n";
+}
+
+const requested = process.argv.slice(2);
+const repos = requested.length > 0 ? requested : ALL_REPOS;
+mkdirSync(outDir, { recursive: true });
+const reports = [];
+for (const repo of repos) reports.push(await evalRepo(repo));
+const markdown = render(reports);
+writeFileSync(join(outDir, "report.md"), markdown);
+writeFileSync(join(outDir, "report.json"), JSON.stringify(reports.map((report) => ({ ...report, loadFailures: [...report.loadFailures], stubbed: [...report.stubbed], score: score(report) })), null, 1));
+console.log(markdown.split("\n").slice(0, 12).join("\n"));
+console.log(`\nFull report: ${join(outDir, "report.md")}`);

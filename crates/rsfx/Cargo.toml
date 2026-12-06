@@ -15,7 +15,7 @@ codegen = []
 rsfx-macros.workspace = true
 regex-lite = "0.1"
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true

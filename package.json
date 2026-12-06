@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "sync:repos": "node scripts/sync-repos.ts"
+    "sync:repos": "node scripts/sync-repos.ts",
+    "test-repos": "node scripts/test-repos.ts",
+    "eval": "node packages/codegen/eval/run.ts"
   },
   "devDependencies": {
     "vite-plus": "1.9.0"

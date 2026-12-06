@@ -12,3 +12,5 @@ name = "rsfx"
 path = "src/main.rs"
 
 [dependencies]
+rsfx = { workspace = true, features = ["codegen"] }
+serde_json.workspace = true

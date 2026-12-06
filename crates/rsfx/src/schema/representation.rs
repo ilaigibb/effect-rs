@@ -239,6 +239,11 @@ pub struct CheckRepresentation {
 }
 
 impl Representation {
+    /// Parses a representation from its persistent JSON, for generated code that embeds one verbatim.
+    pub fn from_json(text: &str) -> Self {
+        serde_json::from_str(text).expect("generated representations are valid JSON")
+    }
+
     pub fn string() -> Self {
         Self::String { annotations: None, checks: Vec::new(), content: None }
     }
