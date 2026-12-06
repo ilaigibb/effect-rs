@@ -1,0 +1,117 @@
+[
+  { "name": "bearer missing", "method": "GET", "path": "/secure/bearer" },
+  {
+    "name": "bearer ok",
+    "method": "GET",
+    "path": "/secure/bearer",
+    "headers": { "authorization": "Bearer good-token" }
+  },
+  {
+    "name": "bearer lowercase scheme",
+    "method": "GET",
+    "path": "/secure/bearer",
+    "headers": { "authorization": "bearer good-token" }
+  },
+  {
+    "name": "bearer extra spaces",
+    "method": "GET",
+    "path": "/secure/bearer",
+    "headers": { "authorization": "Bearer    good-token" }
+  },
+  {
+    "name": "bearer wrong token",
+    "method": "GET",
+    "path": "/secure/bearer",
+    "headers": { "authorization": "Bearer nope" }
+  },
+  {
+    "name": "bearer wrong scheme",
+    "method": "GET",
+    "path": "/secure/bearer",
+    "headers": { "authorization": "Basic good-token" }
+  },
+  {
+    "name": "bearer no space",
+    "method": "GET",
+    "path": "/secure/bearer",
+    "headers": { "authorization": "Bearergood-token" }
+  },
+  {
+    "name": "api key header",
+    "method": "GET",
+    "path": "/secure/key",
+    "headers": { "x-api-key": "good-key" }
+  },
+  { "name": "api key query", "method": "GET", "path": "/secure/key?api_key=good-key" },
+  {
+    "name": "api key cookie",
+    "method": "GET",
+    "path": "/secure/key",
+    "headers": { "cookie": "a=b; session=good-key" }
+  },
+  {
+    "name": "api key wrong header, right query",
+    "method": "GET",
+    "path": "/secure/key?api_key=good-key",
+    "headers": { "x-api-key": "bad" }
+  },
+  { "name": "api key missing", "method": "GET", "path": "/secure/key" },
+  {
+    "name": "api key repeated query",
+    "method": "GET",
+    "path": "/secure/key?api_key=good-key&api_key=x"
+  },
+  {
+    "name": "basic ok",
+    "method": "GET",
+    "path": "/secure/basic",
+    "headers": { "authorization": "Basic YWxpY2U6c2VjcmV0" }
+  },
+  {
+    "name": "basic password with colon",
+    "method": "GET",
+    "path": "/secure/basic",
+    "headers": { "authorization": "Basic YWxpY2U6c2VjOnJldA==" }
+  },
+  {
+    "name": "basic bad base64",
+    "method": "GET",
+    "path": "/secure/basic",
+    "headers": { "authorization": "Basic !!!" }
+  },
+  {
+    "name": "basic no colon",
+    "method": "GET",
+    "path": "/secure/basic",
+    "headers": { "authorization": "Basic YWxpY2U=" }
+  },
+  { "name": "basic missing", "method": "GET", "path": "/secure/basic" },
+  { "name": "gate passes", "method": "GET", "path": "/misc/gated" },
+  { "name": "gate blocks", "method": "GET", "path": "/misc/gated", "headers": { "x-block": "me" } },
+  {
+    "name": "two middlewares, both fail",
+    "method": "GET",
+    "path": "/secure/both",
+    "headers": { "x-block": "me" }
+  },
+  {
+    "name": "two middlewares, gate fails",
+    "method": "GET",
+    "path": "/secure/both",
+    "headers": { "x-block": "me", "authorization": "Bearer good-token" }
+  },
+  { "name": "two middlewares, auth fails", "method": "GET", "path": "/secure/both" },
+  {
+    "name": "two middlewares, pass",
+    "method": "GET",
+    "path": "/secure/both",
+    "headers": { "authorization": "Bearer good-token" }
+  },
+  { "name": "auth before bad param", "method": "GET", "path": "/secure/item/x" },
+  {
+    "name": "auth ok then bad param",
+    "method": "GET",
+    "path": "/secure/item/x",
+    "headers": { "authorization": "Bearer good-token" }
+  }
+]

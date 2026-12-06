@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "sync:repos": "node scripts/sync-repos.ts"
+    "sync:repos": "node scripts/sync-repos.ts",
+    "http:probe": "node conformance/http-api/probe.ts"
   },
   "devDependencies": {
     "vite-plus": "1.9.0"

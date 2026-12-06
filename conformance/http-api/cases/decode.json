@@ -1,0 +1,82 @@
+[
+  { "name": "int param", "method": "GET", "path": "/users/2" },
+  { "name": "int param not a number", "method": "GET", "path": "/users/abc" },
+  { "name": "int param fractional", "method": "GET", "path": "/users/1.5" },
+  { "name": "int param exponent", "method": "GET", "path": "/users/1e0" },
+  { "name": "int param hex", "method": "GET", "path": "/users/0x1" },
+  { "name": "int param padded", "method": "GET", "path": "/users/%201%20" },
+  { "name": "int param negative", "method": "GET", "path": "/users/-1" },
+  { "name": "int param plus sign", "method": "GET", "path": "/users/+2" },
+  { "name": "int param leading zero", "method": "GET", "path": "/users/007" },
+  { "name": "int param too big", "method": "GET", "path": "/users/9007199254740993" },
+  { "name": "finite params", "method": "GET", "path": "/misc/numbers/1.5/2" },
+  {
+    "name": "finite Infinity",
+    "method": "GET",
+    "path": "/misc/numbers/Infinity/2",
+    "knownDiff": "schema: serde_json writes a non-finite f64 as null, Effect Schema.Number writes \"Infinity\"/\"NaN\""
+  },
+  {
+    "name": "finite NaN",
+    "method": "GET",
+    "path": "/misc/numbers/NaN/2",
+    "knownDiff": "schema: serde_json writes a non-finite f64 as null, Effect Schema.Number writes \"Infinity\"/\"NaN\""
+  },
+  { "name": "boolean query true", "method": "GET", "path": "/misc/numbers/1/2?flag=true" },
+  { "name": "boolean query false", "method": "GET", "path": "/misc/numbers/1/2?flag=false" },
+  { "name": "boolean query bad", "method": "GET", "path": "/misc/numbers/1/2?flag=yes" },
+  {
+    "name": "boolean query twice",
+    "method": "GET",
+    "path": "/misc/numbers/1/2?flag=true&flag=false"
+  },
+  { "name": "list without query", "method": "GET", "path": "/users" },
+  { "name": "list with search", "method": "GET", "path": "/users?search=B" },
+  { "name": "list with plus as space", "method": "GET", "path": "/users?search=A+B" },
+  { "name": "list with percent encoding", "method": "GET", "path": "/users?search=%41" },
+  { "name": "list with bad percent encoding", "method": "GET", "path": "/users?search=%E0%A4%A" },
+  { "name": "list with limit", "method": "GET", "path": "/users?limit=1" },
+  { "name": "list with bad limit", "method": "GET", "path": "/users?limit=x" },
+  { "name": "list with empty limit", "method": "GET", "path": "/users?limit=" },
+  { "name": "list with one tag", "method": "GET", "path": "/users?tag=a" },
+  { "name": "list with two tags", "method": "GET", "path": "/users?tag=a&tag=b" },
+  { "name": "list with bracket tags", "method": "GET", "path": "/users?tag[]=a&tag[]=b" },
+  { "name": "list with option cursor", "method": "GET", "path": "/users?cursor=abc" },
+  { "name": "list with empty cursor", "method": "GET", "path": "/users?cursor=" },
+  { "name": "list with key only", "method": "GET", "path": "/users?search" },
+  { "name": "list with repeated search", "method": "GET", "path": "/users?search=A&search=B" },
+  { "name": "list with unknown query key", "method": "GET", "path": "/users?zzz=1" },
+  {
+    "name": "list with everything",
+    "method": "GET",
+    "path": "/users?search=A&tag=x&tag=y&cursor=c&limit=5"
+  },
+  {
+    "name": "header present",
+    "method": "PATCH",
+    "path": "/users/1",
+    "headers": { "x-request-id": "r1", "content-type": "application/json" },
+    "bodyJson": { "name": "Al" }
+  },
+  {
+    "name": "header uppercase name",
+    "method": "PATCH",
+    "path": "/users/1",
+    "headers": { "X-Request-Id": "r2", "content-type": "application/json" },
+    "bodyJson": { "name": "Al" }
+  },
+  {
+    "name": "header missing",
+    "method": "PATCH",
+    "path": "/users/1",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": { "name": "Al" }
+  },
+  {
+    "name": "header and bad param",
+    "method": "PATCH",
+    "path": "/users/x",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": { "name": "Al" }
+  }
+]
