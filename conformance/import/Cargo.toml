@@ -1,0 +1,15 @@
+# A user's workspace, as small as it gets: TypeScript contracts in `contracts/`, two crates that
+# import the same types and pass them to each other, and a crate of imports that must fail.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+rsfx = { path = "../../crates/rsfx" }
+rsfx-ts = { path = "../../crates/rsfx-ts" }
+serde = "1"
+serde_json = "1"

@@ -1,0 +1,9 @@
+[package]
+name = "todo-store"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rsfx.workspace = true
+rsfx-ts.workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "import-errors"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+# One feature per import that must fail; `import.test.ts` checks each one's error.
+[features]
+unknown_name = []
+filter = []
+function = []
+rpc_group = []
+unknown_subpath = []
+not_configured = []
+unresolvable = []
+missing_file = []
+not_reached = []
+
+[dependencies]
+rsfx.workspace = true
+rsfx-ts.workspace = true
