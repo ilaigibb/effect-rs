@@ -1,0 +1,4 @@
+# git autocrlf=true converts LF to CRLF on Windows. Keep every file LF.
+* text=auto eol=lf
+# Other projects' source, kept for reading. Not our code.
+.repos/** linguist-vendored

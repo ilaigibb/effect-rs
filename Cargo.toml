@@ -5,6 +5,8 @@ members = [
     "crates/rsfx-macros",
     "crates/rsfx-rpc",
 ]
+# Reference sources contain their own Cargo workspaces. Keep cargo out of them.
+exclude = [".repos"]
 
 [workspace.package]
 version = "0.1.0"
