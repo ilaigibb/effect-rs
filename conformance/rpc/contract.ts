@@ -67,4 +67,9 @@ export const ConformanceRpcs = RpcGroup.make(
     }),
   }),
   Rpc.make("WhoAmI", { success: Schema.String }).middleware(AuthMiddleware),
+  // Tags are any string, payloads may be empty structs, as in t3code.
+  Rpc.make("server.getConfig", { payload: Schema.Struct({}) }),
+  // Snapshot then live values, cleaned up in the stream's scope.
+  Rpc.make("Subscribe", { payload: Key, success: Schema.String, stream: true }),
+  Rpc.make("Publish", { payload: { key: Schema.String, value: Schema.String } }),
 );

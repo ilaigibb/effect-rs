@@ -152,15 +152,13 @@ for (const implementation of implementations) {
                   yield* Fiber.interrupt(fiber);
                   yield* client.Release({ key: `${k}:release` });
                   // The client does not wait for the server's Exit, so poll the log the finalizer writes.
-                  return yield* client
-                    .GetLog({ key: k })
-                    .pipe(
-                      Effect.repeat({
-                        until: (log) => log.length > 0,
-                        schedule: Schedule.spaced("5 millis"),
-                      }),
-                      Effect.timeoutOption("5 seconds"),
-                    );
+                  return yield* client.GetLog({ key: k }).pipe(
+                    Effect.repeat({
+                      until: (log) => log.length > 0,
+                      schedule: Schedule.spaced("5 millis"),
+                    }),
+                    Effect.timeoutOption("5 seconds"),
+                  );
                 }),
               );
               expect(exit).toEqual(Exit.succeed(Option.some(["finalized"])));

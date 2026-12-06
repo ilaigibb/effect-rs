@@ -1,5 +1,5 @@
 // Real Effect handlers for the conformance group.
-import { Deferred, Effect, Layer, Option, Stream } from "effect";
+import { Deferred, Effect, Layer, Option, Queue, Stream } from "effect";
 import {
   AuthMiddleware,
   ConformanceRpcs,
@@ -26,6 +26,16 @@ const record = (key: string, entry: string) =>
     const log = logs.get(key) ?? [];
     log.push(entry);
     logs.set(key, log);
+  });
+
+const topics = new Map<string, Queue.Queue<string>>();
+const topic = (key: string) =>
+  Effect.suspend(() => {
+    const existing = topics.get(key);
+    if (existing) return Effect.succeed(existing);
+    return Effect.tap(Queue.unbounded<string>(), (queue) =>
+      Effect.sync(() => topics.set(key, queue)),
+    );
   });
 
 const range = (count: number) => Array.from({ length: count }, (_, i) => i);
@@ -96,6 +106,18 @@ export const HandlersLive = ConformanceRpcs.toLayer({
       sampled: span.sampled,
     })),
   WhoAmI: () => Effect.map(CurrentUser, (user) => user.name),
+  "server.getConfig": () => Effect.void,
+  Subscribe: ({ key }) =>
+    Stream.unwrap(
+      Effect.map(topic(key), (queue) =>
+        Stream.make("snapshot").pipe(
+          Stream.concat(Stream.fromQueue(queue)),
+          Stream.ensuring(record(key, "unsubscribed")),
+        ),
+      ),
+    ),
+  Publish: ({ key, value }) =>
+    Effect.flatMap(topic(key), (queue) => Effect.asVoid(Queue.offer(queue, value))),
 });
 
 export const AuthLive = Layer.succeed(AuthMiddleware)(

@@ -113,7 +113,25 @@ pub struct Span;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WhoAmI;
 
+#[rpc(tag = "server.getConfig")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GetConfig {}
+
+#[rpc(stream, success = String)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Subscribe {
+    pub key: String,
+}
+
+#[rpc]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Publish {
+    pub key: String,
+    pub value: String,
+}
+
 rpc_group!(pub struct Conformance {
     Echo, Add, Void, Fail, Die, Crash, StreamCount, StreamEach, StreamFail, StreamEmpty, StreamNever,
     SlowEnsuring, SlowScoped, Uninterruptible, Wait, Release, Record, GetLog, Headers, Span, WhoAmI,
+    GetConfig, Subscribe, Publish,
 });

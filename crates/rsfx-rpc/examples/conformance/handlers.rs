@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use futures_util::stream::{self, StreamExt};
 use rsfx_rpc::{RpcContext, RpcMiddleware, RpcServer, RpcServerOptions};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, mpsc};
 
 use super::contract::*;
 
@@ -17,6 +17,20 @@ struct Gate {
 }
 
 static GATES: LazyLock<Mutex<HashMap<String, Arc<Gate>>>> = LazyLock::new(Default::default);
+type Topic = (
+    mpsc::UnboundedSender<String>,
+    Option<mpsc::UnboundedReceiver<String>>,
+);
+static TOPICS: LazyLock<Mutex<HashMap<String, Topic>>> = LazyLock::new(Default::default);
+
+fn topic<T>(key: &str, f: impl FnOnce(&mut Topic) -> T) -> T {
+    let mut topics = TOPICS.lock().unwrap();
+    f(topics.entry(key.to_owned()).or_insert_with(|| {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        (sender, Some(receiver))
+    }))
+}
+
 static LOGS: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Default::default);
 
 fn gate(key: &str) -> Arc<Gate> {
@@ -187,6 +201,20 @@ pub fn server(options: RpcServerOptions) -> RpcServer {
                 .expect("provided by Auth")
                 .0
                 .clone())
+        })
+        .handle(|GetConfig {}, _| async { Ok(()) })
+        .handle_stream(|Subscribe { key }, _| {
+            let receiver = topic(&key, |topic| topic.1.take()).expect("one subscriber per topic");
+            let guard = RecordOnDrop(key, "unsubscribed");
+            let live = stream::unfold((receiver, guard), |(mut receiver, guard)| async move {
+                let value = receiver.recv().await?;
+                Some((Ok(value), (receiver, guard)))
+            });
+            stream::iter([Ok("snapshot".to_owned())]).chain(live)
+        })
+        .handle(|Publish { key, value }, _| async move {
+            let _ = topic(&key, |topic| topic.0.send(value));
+            Ok(())
         })
         .middleware_for::<WhoAmI>(Auth)
         .options(options)
