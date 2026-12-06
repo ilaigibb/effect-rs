@@ -1,0 +1,29 @@
+{
+  "description": "Effect.die with fatal defects off: a Die reason in the Exit.",
+  "serverArgs": ["--no-fatal-defects"],
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Die",
+        "payload": null,
+        "headers": []
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 2,
+        "tag": "Crash",
+        "payload": null,
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [1, 2]
+      }
+    }
+  ]
+}

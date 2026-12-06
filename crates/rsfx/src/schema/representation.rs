@@ -245,7 +245,11 @@ impl Representation {
     }
 
     pub fn string() -> Self {
-        Self::String { annotations: None, checks: Vec::new(), content: None }
+        Self::String {
+            annotations: None,
+            checks: Vec::new(),
+            content: None,
+        }
     }
 
     pub fn number() -> Self {
@@ -265,7 +269,11 @@ impl Representation {
     }
 
     pub fn literal(value: LiteralValue) -> Self {
-        Self::Literal { annotations: None, checks: Vec::new(), literal: value }
+        Self::Literal {
+            annotations: None,
+            checks: Vec::new(),
+            literal: value,
+        }
     }
 
     pub fn string_literal(value: impl Into<String>) -> Self {
@@ -273,19 +281,38 @@ impl Representation {
     }
 
     pub fn array(item: Representation) -> Self {
-        Self::Arrays { annotations: None, checks: Vec::new(), elements: Vec::new(), rest: vec![item] }
+        Self::Arrays {
+            annotations: None,
+            checks: Vec::new(),
+            elements: Vec::new(),
+            rest: vec![item],
+        }
     }
 
     pub fn tuple(items: Vec<Representation>) -> Self {
         let elements = items
             .into_iter()
-            .map(|ty| Element { is_optional: false, ty, annotations: None })
+            .map(|ty| Element {
+                is_optional: false,
+                ty,
+                annotations: None,
+            })
             .collect();
-        Self::Arrays { annotations: None, checks: Vec::new(), elements, rest: Vec::new() }
+        Self::Arrays {
+            annotations: None,
+            checks: Vec::new(),
+            elements,
+            rest: Vec::new(),
+        }
     }
 
     pub fn union(types: Vec<Representation>) -> Self {
-        Self::Union { annotations: None, checks: Vec::new(), types, options: None }
+        Self::Union {
+            annotations: None,
+            checks: Vec::new(),
+            types,
+            options: None,
+        }
     }
 
     pub fn objects(property_signatures: Vec<PropertySignature>) -> Self {
@@ -302,13 +329,19 @@ impl Representation {
             annotations: None,
             checks: Vec::new(),
             property_signatures: Vec::new(),
-            index_signatures: vec![IndexSignature { parameter: key, ty: value }],
+            index_signatures: vec![IndexSignature {
+                parameter: key,
+                ty: value,
+            }],
         }
     }
 
     pub fn declaration(id: &str, type_parameters: Vec<Representation>) -> Self {
         Self::Declaration {
-            representation: RepresentationAnnotation { id: id.into(), payload: Value::Null },
+            representation: RepresentationAnnotation {
+                id: id.into(),
+                payload: Value::Null,
+            },
             annotations: None,
             type_parameters,
             checks: Vec::new(),
@@ -316,7 +349,9 @@ impl Representation {
     }
 
     pub fn reference(name: impl Into<String>) -> Self {
-        Self::Reference { reference: name.into() }
+        Self::Reference {
+            reference: name.into(),
+        }
     }
 
     /// The node's checks, or `None` for nodes that cannot carry checks (`Reference`).
@@ -439,14 +474,19 @@ impl Representation {
                 existing.extend(checks);
                 Ok(self)
             }
-            None => Err("a named type cannot take checks where it is used; put the checks on the type".into()),
+            None => Err(
+                "a named type cannot take checks where it is used; put the checks on the type"
+                    .into(),
+            ),
         }
     }
 
     /// Sets one annotation on this node (no-op on a `Reference`).
     pub fn annotate(mut self, key: &str, value: impl Into<Value>) -> Self {
         if let Some(annotations) = self.annotations_mut() {
-            annotations.get_or_insert_with(Map::new).insert(key.into(), value.into());
+            annotations
+                .get_or_insert_with(Map::new)
+                .insert(key.into(), value.into());
         }
         self
     }

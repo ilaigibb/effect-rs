@@ -1,0 +1,65 @@
+{
+  "description": "Over websockets the server waits for an Ack before the next chunk.",
+  "transports": ["websocket", "socket"],
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "StreamEach",
+        "payload": {
+          "count": 3
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "messages": 1
+      }
+    },
+    {
+      "await": {
+        "pong": true
+      }
+    },
+    {
+      "send": {
+        "_tag": "Ack",
+        "requestId": 1
+      }
+    },
+    {
+      "await": {
+        "messages": 1
+      }
+    },
+    {
+      "await": {
+        "pong": true
+      }
+    },
+    {
+      "send": {
+        "_tag": "Ack",
+        "requestId": 1
+      }
+    },
+    {
+      "await": {
+        "messages": 1
+      }
+    },
+    {
+      "send": {
+        "_tag": "Ack",
+        "requestId": 1
+      }
+    },
+    {
+      "await": {
+        "exits": [1]
+      }
+    }
+  ]
+}

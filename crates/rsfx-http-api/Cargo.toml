@@ -8,5 +8,15 @@ homepage.workspace = true
 description = "rsfx counterpart of effect/http-api: declarative HTTP APIs whose server and client match Effect's."
 
 [dependencies]
+futures-core.workspace = true
+http.workspace = true
+http-body.workspace = true
 rsfx.workspace = true
 rsfx-http.workspace = true
+rsfx-macros.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

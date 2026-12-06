@@ -1,0 +1,19 @@
+{
+  "description": "A void payload must be null; a missing one dies.",
+  "knownDiff": "The Die message is a schema issue: Effect formats it with its schema formatter, Rust with serde.",
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Void",
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [1]
+      }
+    }
+  ]
+}

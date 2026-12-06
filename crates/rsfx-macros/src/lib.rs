@@ -1,5 +1,29 @@
 //! Proc macros for `rsfx` (`#[derive(EffectSchema, EffectError)]`, `#[effect_rpc]`).
 
+use proc_macro::TokenStream;
+
+mod rpc;
+
+/// Implements `rsfx_rpc::Rpc` for a payload type, as `Rpc.make` in Effect.
+///
+/// `#[rpc(success = User, error = NotFound)]` on `struct GetUser { .. }`. Options: `tag = "..."`
+/// (defaults to the type name), `success` (defaults to `()`), `error` (defaults to `Never`) and
+/// `stream` for an RPC that answers with a stream of `success` values.
+#[proc_macro_attribute]
+pub fn rpc(attr: TokenStream, item: TokenStream) -> TokenStream {
+    rpc::expand(attr, item)
+}
+
+mod http_api;
+
+/// `#[derive(HttpApiError)]` for `rsfx_http_api`. See `rsfx_http_api::http_api_error`.
+#[proc_macro_derive(HttpApiError, attributes(http_api))]
+pub fn derive_http_api_error(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    http_api::derive_error(syn::parse_macro_input!(input as syn::DeriveInput))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 mod schema;
 
 /// Describes a type's serde JSON form as an Effect schema. See `rsfx::schema::Schema`.

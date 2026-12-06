@@ -8,4 +8,12 @@ homepage.workspace = true
 description = "rsfx counterpart of effect/http: HTTP server and client plumbing shared by rsfx-rpc and rsfx-http-api."
 
 [dependencies]
-rsfx.workspace = true
+bytes.workspace = true
+futures-core.workspace = true
+http.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio.workspace = true
+tracing.workspace = true

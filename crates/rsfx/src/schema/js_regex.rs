@@ -10,10 +10,15 @@ pub struct JsRegex {
 }
 
 pub fn compile(source: &str, flags: &str) -> Result<JsRegex, String> {
-    let regex = regress::Regex::with_flags(source, flags)
-        .map_err(|error| format!("pattern /{source}/{flags} is not a JavaScript regex rsfx can run: {error}"))?;
+    let regex = regress::Regex::with_flags(source, flags).map_err(|error| {
+        format!("pattern /{source}/{flags} is not a JavaScript regex rsfx can run: {error}")
+    })?;
     let unicode = flags.contains('u') || flags.contains('v');
-    Ok(JsRegex { regex, unicode, sticky: flags.contains('y') })
+    Ok(JsRegex {
+        regex,
+        unicode,
+        sticky: flags.contains('y'),
+    })
 }
 
 impl JsRegex {
@@ -41,7 +46,11 @@ mod tests {
         assert!(trimmed.test("a\u{0085}"));
         assert!(!compile("^.$", "").unwrap().test("\r"));
         assert!(compile("^.$", "s").unwrap().test("\r"));
-        assert!(compile(r"^(?=.*\d)(?<!x)\p{L}+\d$", "u").unwrap().test("ab1"));
+        assert!(
+            compile(r"^(?=.*\d)(?<!x)\p{L}+\d$", "u")
+                .unwrap()
+                .test("ab1")
+        );
         // Without `u`, an astral character is two code units.
         assert!(compile("^..$", "").unwrap().test("😀"));
         assert!(compile("^.$", "u").unwrap().test("😀"));

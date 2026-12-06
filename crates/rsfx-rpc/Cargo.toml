@@ -5,17 +5,39 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Native effect/rpc v4 wire protocol and transports for rsfx."
+description = "rsfx counterpart of effect/rpc: an RpcServer and RpcClient that speak Effect's wire."
 
 [features]
-default = ["memory"]
-memory = []
-tauri = []
-ws = []
+default = []
+# RPC over HTTP POST, plus the small router that serves RPC routes.
+http = ["dep:bytes", "dep:http-body-util", "dep:hyper", "dep:hyper-util"]
+# RPC over websockets. Serving them needs the router, so this turns on `http` too.
+websocket = ["http", "rsfx-socket/websocket"]
 
 [dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 rsfx.workspace = true
+rsfx-macros.workspace = true
+rsfx-socket.workspace = true
+ryu = "1"
 serde.workspace = true
 serde_json.workspace = true
+thiserror = "2"
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
+
+bytes = { version = "1", optional = true }
+http-body-util = { version = "0.1", optional = true }
+hyper = { version = "1", features = ["server", "client", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+
+[dev-dependencies]
+# The conformance tests talk to real servers over websockets and HTTP.
+rsfx-rpc = { path = ".", features = ["websocket"] }
+serde = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["full"] }
+
+[[example]]
+name = "conformance_server"
+required-features = ["websocket"]

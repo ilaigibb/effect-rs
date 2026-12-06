@@ -14,6 +14,12 @@
 			"runOnWorktreeCreate": false
 		},
 		{
+			"name": "RPC diff",
+			"command": "node conformance/rpc/diff.ts",
+			"icon": "test",
+			"runOnWorktreeCreate": false
+		},
+		{
 			"name": "Check",
 			"command": "cargo clippy --workspace --all-targets -- -D warnings",
 			"icon": "lint",

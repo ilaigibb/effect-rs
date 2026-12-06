@@ -8,14 +8,19 @@ homepage.workspace = true
 description = "Rust Effects: idiomatic Effect patterns for Rust with native effect/rpc and effect/Schema interop."
 
 [features]
+default = ["derive"]
+# `#[derive(Schema)]`, re-exported from rsfx-macros the way serde re-exports its derives.
+derive = ["dep:rsfx-macros"]
 # Rust code generation from a SchemaRepresentation document. Only the `rsfx` command needs it.
 codegen = []
 
 [dependencies]
-rsfx-macros.workspace = true
+pin-project-lite = "0.2"
 regress = { version = "0.12", default-features = false, features = ["std", "utf16"] }
+rsfx-macros = { workspace = true, optional = true }
 serde.workspace = true
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+# Effect writes object keys in insertion order; so must we. `float_roundtrip` reads every f64
+# back exactly as JavaScript wrote it.
+serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
 tokio.workspace = true
-tokio-util.workspace = true
 tracing.workspace = true

@@ -99,7 +99,10 @@ fn serde_attrs(attrs: &[Attribute]) -> syn::Result<SerdeAttrs> {
                 skip_value(meta.input)?;
             } else if path.is_ident("flatten") {
                 out.flatten = true;
-            } else if path.is_ident("with") || path.is_ident("serialize_with") || path.is_ident("deserialize_with") {
+            } else if path.is_ident("with")
+                || path.is_ident("serialize_with")
+                || path.is_ident("deserialize_with")
+            {
                 out.with = Some(meta.value()?.parse::<LitStr>()?.value());
             } else if path.is_ident("deny_unknown_fields") {
                 out.deny_unknown_fields = true;
@@ -154,7 +157,9 @@ fn split_commas(tokens: TokenStream) -> Vec<TokenStream> {
 
 /// serde's `rename_all` rules. `pascal` says whether `name` is a variant (PascalCase) or a field.
 fn rename(name: &str, rule: Option<&str>, pascal: bool, span: Span) -> syn::Result<String> {
-    let Some(rule) = rule else { return Ok(name.to_string()) };
+    let Some(rule) = rule else {
+        return Ok(name.to_string());
+    };
     let words: Vec<String> = if pascal {
         let mut words = Vec::new();
         for c in name.chars() {
@@ -170,7 +175,10 @@ fn rename(name: &str, rule: Option<&str>, pascal: bool, span: Span) -> syn::Resu
     let lower: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
     let capitalize = |word: &String| {
         let mut chars = word.chars();
-        chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+        chars
+            .next()
+            .map(|first| first.to_uppercase().chain(chars).collect::<String>())
+            .unwrap_or_default()
     };
     Ok(match rule {
         "lowercase" => name.to_lowercase(),
@@ -178,15 +186,27 @@ fn rename(name: &str, rule: Option<&str>, pascal: bool, span: Span) -> syn::Resu
         "PascalCase" if pascal => name.to_string(),
         "PascalCase" => lower.iter().map(capitalize).collect(),
         "camelCase" => {
-            let pascal_name: String = if pascal { name.to_string() } else { lower.iter().map(capitalize).collect() };
+            let pascal_name: String = if pascal {
+                name.to_string()
+            } else {
+                lower.iter().map(capitalize).collect()
+            };
             let mut chars = pascal_name.chars();
-            chars.next().map(|first| first.to_lowercase().chain(chars).collect()).unwrap_or_default()
+            chars
+                .next()
+                .map(|first| first.to_lowercase().chain(chars).collect())
+                .unwrap_or_default()
         }
         "snake_case" => lower.join("_"),
         "SCREAMING_SNAKE_CASE" => lower.join("_").to_uppercase(),
         "kebab-case" => lower.join("-"),
         "SCREAMING-KEBAB-CASE" => lower.join("-").to_uppercase(),
-        other => return Err(syn::Error::new(span, format!("unknown serde rename rule `{other}`"))),
+        other => {
+            return Err(syn::Error::new(
+                span,
+                format!("unknown serde rename rule `{other}`"),
+            ));
+        }
     })
 }
 
@@ -212,10 +232,19 @@ fn mentions_wide_int(ty: &Type) -> bool {
         let mut after_string_int = false;
         for token in tokens {
             match &token {
-                TokenTree::Punct(punct) if punct.as_char() == '<' && (after_string_int || skipping > 0) => skipping += 1,
+                TokenTree::Punct(punct)
+                    if punct.as_char() == '<' && (after_string_int || skipping > 0) =>
+                {
+                    skipping += 1
+                }
                 TokenTree::Punct(punct) if punct.as_char() == '>' && skipping > 0 => skipping -= 1,
                 _ if skipping > 0 => {}
-                TokenTree::Ident(ident) if matches!(ident.to_string().as_str(), "i64" | "u64" | "isize" | "usize" | "i128" | "u128") => {
+                TokenTree::Ident(ident)
+                    if matches!(
+                        ident.to_string().as_str(),
+                        "i64" | "u64" | "isize" | "usize" | "i128" | "u128"
+                    ) =>
+                {
                     return true;
                 }
                 TokenTree::Group(group) if scan(group.stream()) => return true,
@@ -247,7 +276,12 @@ fn apply_checks(representation: TokenStream, checks: &[TokenStream], context: &s
 }
 
 /// The representation of a value of type `ty` described by a field's attributes.
-fn value_representation(ty: &Type, schema: &SchemaAttrs, serde: &SerdeAttrs, context: &str) -> syn::Result<TokenStream> {
+fn value_representation(
+    ty: &Type,
+    schema: &SchemaAttrs,
+    serde: &SerdeAttrs,
+    context: &str,
+) -> syn::Result<TokenStream> {
     if let Some(with) = &serde.with
         && schema.as_type.is_none()
         && !with.starts_with("rsfx::schema::")
@@ -255,13 +289,17 @@ fn value_representation(ty: &Type, schema: &SchemaAttrs, serde: &SerdeAttrs, con
     {
         return Err(syn::Error::new(
             ty.span(),
-            format!("`{context}` uses serde `with = \"{with}\"`, so its JSON form is not its type's; describe it with `#[schema(as = TypeWithThatJsonForm)]`"),
+            format!(
+                "`{context}` uses serde `with = \"{with}\"`, so its JSON form is not its type's; describe it with `#[schema(as = TypeWithThatJsonForm)]`"
+            ),
         ));
     }
     if schema.as_type.is_none() && !schema.safe_int && mentions_wide_int(ty) {
         return Err(syn::Error::new(
             ty.span(),
-            format!("`{context}` holds a 64-bit integer, which does not fit a JavaScript number. Use `rsfx::schema::StringInt<i64>` to cross as a bigint string, or add `#[schema(safe_int)]` if values stay within ±2^53"),
+            format!(
+                "`{context}` holds a 64-bit integer, which does not fit a JavaScript number. Use `rsfx::schema::StringInt<i64>` to cross as a bigint string, or add `#[schema(safe_int)]` if values stay within ±2^53"
+            ),
         ));
     }
     let described = schema.as_type.as_ref().unwrap_or(ty);
@@ -282,15 +320,25 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let body = match &input.data {
         Data::Struct(data) => struct_body(&wire_name, &data.fields, &serde)?,
         Data::Enum(data) => enum_body(data, &serde)?,
-        Data::Union(_) => return Err(syn::Error::new(name.span(), "Schema cannot be derived for unions")),
+        Data::Union(_) => {
+            return Err(syn::Error::new(
+                name.span(),
+                "Schema cannot be derived for unions",
+            ));
+        }
     };
     let body = apply_checks(body, &schema.checks, &wire_name);
 
     let mut generics = input.generics.clone();
-    let type_params: Vec<_> = generics.type_params().map(|param| param.ident.clone()).collect();
+    let type_params: Vec<_> = generics
+        .type_params()
+        .map(|param| param.ident.clone())
+        .collect();
     let where_clause = generics.make_where_clause();
     for param in &type_params {
-        where_clause.predicates.push(syn::parse_quote!(#param: ::rsfx::schema::Schema));
+        where_clause
+            .predicates
+            .push(syn::parse_quote!(#param: ::rsfx::schema::Schema));
     }
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     // Generic types are inlined, like Effect's schema functions; name them with `identifier`.
@@ -309,7 +357,12 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 }
 
 /// Properties of named fields, pushed onto `properties` / `indexes`.
-fn fields_body(fields: &syn::FieldsNamed, rule: Option<&str>, container_default: bool, owner: &str) -> syn::Result<TokenStream> {
+fn fields_body(
+    fields: &syn::FieldsNamed,
+    rule: Option<&str>,
+    container_default: bool,
+    owner: &str,
+) -> syn::Result<TokenStream> {
     let mut statements = Vec::new();
     for field in &fields.named {
         let serde = serde_attrs(&field.attrs)?;
@@ -322,7 +375,10 @@ fn fields_body(fields: &syn::FieldsNamed, rule: Option<&str>, container_default:
         let context = format!("{owner}.{key}");
         if serde.flatten {
             let (inner, optional) = match is_option(ty) {
-                true => (quote!(<#ty as ::rsfx::schema::OptionalField>::inner_representation(builder)), true),
+                true => (
+                    quote!(<#ty as ::rsfx::schema::OptionalField>::inner_representation(builder)),
+                    true,
+                ),
                 false => (value_representation(ty, &schema, &serde, &context)?, false),
             };
             statements.push(quote! {{
@@ -340,16 +396,23 @@ fn fields_body(fields: &syn::FieldsNamed, rule: Option<&str>, container_default:
             if wide {
                 value_representation(ty, &schema, &serde, &context)?;
             }
-            let inner = quote!(<#ty as ::rsfx::schema::OptionalField>::inner_representation(builder));
+            let inner =
+                quote!(<#ty as ::rsfx::schema::OptionalField>::inner_representation(builder));
             let inner = apply_checks(inner, &schema.checks, &context);
             match schema.optional_key {
                 // `Schema.optionalKey(T)`: the key may be missing, but `null` is not `T`.
                 true => inner,
                 // `Schema.optional(T)`: missing, `undefined` (JSON `null`) or `T`.
-                false => quote!(::rsfx::schema::Representation::union(::std::vec![#inner, ::rsfx::schema::Representation::undefined()])),
+                false => quote!(::rsfx::schema::Representation::union(
+                    ::std::vec![#inner, ::rsfx::schema::Representation::undefined()]
+                )),
             }
         } else {
-            apply_checks(value_representation(ty, &schema, &serde, &context)?, &schema.checks, &context)
+            apply_checks(
+                value_representation(ty, &schema, &serde, &context)?,
+                &schema.checks,
+                &context,
+            )
         };
         statements.push(quote! {
             properties.push(::rsfx::schema::PropertySignature::new(#key, #representation, #optional));
@@ -379,7 +442,10 @@ fn tag_property(tag: &str, value: &str) -> TokenStream {
     }
 }
 
-fn unnamed_representations(fields: &syn::FieldsUnnamed, owner: &str) -> syn::Result<Vec<TokenStream>> {
+fn unnamed_representations(
+    fields: &syn::FieldsUnnamed,
+    owner: &str,
+) -> syn::Result<Vec<TokenStream>> {
     let mut out = Vec::new();
     for (index, field) in fields.unnamed.iter().enumerate() {
         let serde = serde_attrs(&field.attrs)?;
@@ -388,7 +454,11 @@ fn unnamed_representations(fields: &syn::FieldsUnnamed, owner: &str) -> syn::Res
             continue;
         }
         let context = format!("{owner}.{index}");
-        out.push(apply_checks(value_representation(&field.ty, &schema, &serde, &context)?, &schema.checks, &context));
+        out.push(apply_checks(
+            value_representation(&field.ty, &schema, &serde, &context)?,
+            &schema.checks,
+            &context,
+        ));
     }
     Ok(out)
 }
@@ -401,24 +471,32 @@ fn struct_body(wire_name: &str, fields: &Fields, serde: &SerdeAttrs) -> syn::Res
                     .named
                     .iter()
                     .find(|field| serde_attrs(&field.attrs).is_ok_and(|attrs| !attrs.skip))
-                    .ok_or_else(|| syn::Error::new(named.span(), "transparent struct without a field"))?;
+                    .ok_or_else(|| {
+                        syn::Error::new(named.span(), "transparent struct without a field")
+                    })?;
                 let field_serde = serde_attrs(&field.attrs)?;
                 let schema = schema_attrs(&field.attrs)?;
-                let representation = value_representation(&field.ty, &schema, &field_serde, wire_name)?;
+                let representation =
+                    value_representation(&field.ty, &schema, &field_serde, wire_name)?;
                 return Ok(apply_checks(representation, &schema.checks, wire_name));
             }
             let prefix = match &serde.tag {
                 Some(tag) => tag_property(tag, wire_name),
                 None => quote!(),
             };
-            Ok(objects(prefix, fields_body(named, serde.rename_all.as_deref(), serde.default, wire_name)?))
+            Ok(objects(
+                prefix,
+                fields_body(named, serde.rename_all.as_deref(), serde.default, wire_name)?,
+            ))
         }
         Fields::Unnamed(unnamed) => {
             let items = unnamed_representations(unnamed, wire_name)?;
             Ok(match items.len() {
                 // A newtype struct is its inner value on the wire.
                 1 => items.into_iter().next().unwrap(),
-                _ => quote!(::rsfx::schema::Representation::tuple(::std::vec![#(#items),*])),
+                _ => quote!(::rsfx::schema::Representation::tuple(
+                    ::std::vec![#(#items),*]
+                )),
             })
         }
         Fields::Unit => Ok(quote!(::rsfx::schema::Representation::null())),
@@ -434,23 +512,39 @@ fn enum_body(data: &syn::DataEnum, serde: &SerdeAttrs) -> syn::Result<TokenStrea
         }
         let name = match &variant_serde.rename {
             Some(name) => name.clone(),
-            None => rename(&variant.ident.to_string(), serde.rename_all.as_deref(), true, variant.ident.span())?,
+            None => rename(
+                &variant.ident.to_string(),
+                serde.rename_all.as_deref(),
+                true,
+                variant.ident.span(),
+            )?,
         };
-        let field_rule = variant_serde.rename_all.as_deref().or(serde.rename_all_fields.as_deref());
+        let field_rule = variant_serde
+            .rename_all
+            .as_deref()
+            .or(serde.rename_all_fields.as_deref());
         let literal = quote!(::rsfx::schema::Representation::string_literal(#name));
         let payload = match &variant.fields {
             Fields::Unit => None,
-            Fields::Named(named) => Some(objects(quote!(), fields_body(named, field_rule, false, &name)?)),
+            Fields::Named(named) => Some(objects(
+                quote!(),
+                fields_body(named, field_rule, false, &name)?,
+            )),
             Fields::Unnamed(unnamed) => {
                 let items = unnamed_representations(unnamed, &name)?;
                 Some(match items.len() {
                     1 => items.into_iter().next().unwrap(),
-                    _ => quote!(::rsfx::schema::Representation::tuple(::std::vec![#(#items),*])),
+                    _ => quote!(::rsfx::schema::Representation::tuple(
+                        ::std::vec![#(#items),*]
+                    )),
                 })
             }
         };
         let single = |key: TokenStream, value: TokenStream| {
-            objects(quote!(properties.push(::rsfx::schema::PropertySignature::new(#key, #value, false));), quote!())
+            objects(
+                quote!(properties.push(::rsfx::schema::PropertySignature::new(#key, #value, false));),
+                quote!(),
+            )
         };
         let member = match (serde.untagged, &serde.tag, &serde.content, payload) {
             // Untagged: the payload alone; a unit variant is `null`.
@@ -459,7 +553,10 @@ fn enum_body(data: &syn::DataEnum, serde: &SerdeAttrs) -> syn::Result<TokenStrea
             // Internally tagged: the tag joins the payload fields.
             (false, Some(tag), None, None) => objects(tag_property(tag, &name), quote!()),
             (false, Some(tag), None, Some(payload)) => match &variant.fields {
-                Fields::Named(named) => objects(tag_property(tag, &name), fields_body(named, field_rule, false, &name)?),
+                Fields::Named(named) => objects(
+                    tag_property(tag, &name),
+                    fields_body(named, field_rule, false, &name)?,
+                ),
                 _ => {
                     let context = format!("internally tagged variant `{name}`");
                     objects(
@@ -486,5 +583,7 @@ fn enum_body(data: &syn::DataEnum, serde: &SerdeAttrs) -> syn::Result<TokenStrea
         };
         members.push(member);
     }
-    Ok(quote!(::rsfx::schema::Representation::union(::std::vec![#(#members),*])))
+    Ok(quote!(::rsfx::schema::Representation::union(
+        ::std::vec![#(#members),*]
+    )))
 }

@@ -32,7 +32,9 @@ impl DateTimeUtc {
         let since_epoch = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
-        Self { epoch_millis: since_epoch.as_millis() as i64 }
+        Self {
+            epoch_millis: since_epoch.as_millis() as i64,
+        }
     }
 }
 
@@ -49,7 +51,10 @@ impl fmt::Display for DateTimeUtc {
             year if year < 0 => write!(f, "-{:06}", -year)?,
             year => write!(f, "+{year:06}")?,
         }
-        write!(f, "-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+        write!(
+            f,
+            "-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z"
+        )
     }
 }
 
@@ -64,7 +69,11 @@ impl<'de> Deserialize<'de> for DateTimeUtc {
         let text = String::deserialize(deserializer)?;
         parse_millis(&text)
             .map(|epoch_millis| Self { epoch_millis })
-            .ok_or_else(|| serde::de::Error::custom(format!("Expected a valid UTC DateTime string, got {text:?}")))
+            .ok_or_else(|| {
+                serde::de::Error::custom(format!(
+                    "Expected a valid UTC DateTime string, got {text:?}"
+                ))
+            })
     }
 }
 
@@ -150,12 +159,14 @@ pub(crate) fn parse_millis(text: &str) -> Option<i64> {
     if cursor != bytes.len() {
         return None;
     }
-    let valid_time = hour < 24 && minute < 60 && second < 60 || (hour == 24 && minute == 0 && second == 0 && millis == 0);
+    let valid_time = hour < 24 && minute < 60 && second < 60
+        || (hour == 24 && minute == 0 && second == 0 && millis == 0);
     if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) || !valid_time {
         return None;
     }
     let days = days_from_civil(year, month, day);
-    let millis = days * 86_400_000 + ((hour * 60 + minute - offset_minutes) * 60 + second) * 1000 + millis;
+    let millis =
+        days * 86_400_000 + ((hour * 60 + minute - offset_minutes) * 60 + second) * 1000 + millis;
     (millis.abs() <= MAX_MILLIS).then_some(millis)
 }
 
@@ -182,11 +193,16 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let days = days + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days - era * 146_097;
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let month_index = (5 * day_of_year + 2) / 153;
     let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 { month_index + 3 } else { month_index - 9 };
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
     (year, month, day)
 }
@@ -213,8 +229,14 @@ mod tests {
 
     #[test]
     fn parses_iso_forms_and_offsets() {
-        assert_eq!(parse_millis("2020-01-01"), parse_millis("2020-01-01T00:00:00.000Z"));
-        assert_eq!(parse_millis("2020-01-01T02:00+02:00"), parse_millis("2020-01-01T00:00Z"));
+        assert_eq!(
+            parse_millis("2020-01-01"),
+            parse_millis("2020-01-01T00:00:00.000Z")
+        );
+        assert_eq!(
+            parse_millis("2020-01-01T02:00+02:00"),
+            parse_millis("2020-01-01T00:00Z")
+        );
         assert_eq!(parse_millis("2020-02-30"), None);
         assert_eq!(parse_millis("-000000-01-01"), None);
         assert_eq!(parse_millis("Jan 1 2020"), None);

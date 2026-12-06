@@ -122,7 +122,10 @@ fn at(segment: String, outcome: Outcome) -> Outcome {
 impl Parser {
     /// Compiles a document. Fails if it uses a check, declaration or pattern Rust cannot enforce.
     pub fn new(document: Document) -> Result<Self, SchemaError> {
-        let mut parser = Parser { document, patterns: HashMap::new() };
+        let mut parser = Parser {
+            document,
+            patterns: HashMap::new(),
+        };
         let mut nodes = vec![parser.document.representation.clone()];
         nodes.extend(parser.document.references.values().cloned());
         for node in &nodes {
@@ -137,10 +140,11 @@ impl Parser {
 
     /// Checks a JSON value against the document's root representation.
     pub fn validate(&self, value: &Value) -> Result<(), SchemaError> {
-        self.check(&self.document.representation, value).map_err(|(path, message)| SchemaError::Invalid {
-            path: path.into_iter().rev().collect(),
-            message,
-        })
+        self.check(&self.document.representation, value)
+            .map_err(|(path, message)| SchemaError::Invalid {
+                path: path.into_iter().rev().collect(),
+                message,
+            })
     }
 
     /// Effect's decoded form of an accepted value: [`Self::validate`], then keys the schema does
@@ -152,17 +156,32 @@ impl Parser {
     }
 
     fn strip(&self, node: &Representation, value: &Value) -> Value {
-        let Ok(node) = self.resolve(node) else { return value.clone() };
+        let Ok(node) = self.resolve(node) else {
+            return value.clone();
+        };
         match (node, value) {
-            (Representation::Objects { property_signatures, index_signatures, .. }, Value::Object(object)) => {
+            (
+                Representation::Objects {
+                    property_signatures,
+                    index_signatures,
+                    ..
+                },
+                Value::Object(object),
+            ) => {
                 let mut out = Map::new();
                 for (key, item) in object {
-                    if let Some(property) = property_signatures.iter().find(|property| property.name.as_json_key() == *key) {
+                    if let Some(property) = property_signatures
+                        .iter()
+                        .find(|property| property.name.as_json_key() == *key)
+                    {
                         out.insert(key.clone(), self.strip(&property.ty, item));
                         continue;
                     }
                     let key_value = Value::String(key.clone());
-                    if let Some(index) = index_signatures.iter().find(|index| self.check(&index.parameter, &key_value).is_ok()) {
+                    if let Some(index) = index_signatures
+                        .iter()
+                        .find(|index| self.check(&index.parameter, &key_value).is_ok())
+                    {
                         out.insert(key.clone(), self.strip(&index.ty, item));
                     }
                 }
@@ -181,36 +200,59 @@ impl Parser {
                 });
                 Value::Array(stripped.collect())
             }
-            (Representation::Union { types, .. }, value) => match types.iter().find(|member| self.check(member, value).is_ok()) {
+            (Representation::Union { types, .. }, value) => match types
+                .iter()
+                .find(|member| self.check(member, value).is_ok())
+            {
                 Some(member) => self.strip(member, value),
                 None => value.clone(),
             },
-            (Representation::Declaration { representation, type_parameters, .. }, value) => {
+            (
+                Representation::Declaration {
+                    representation,
+                    type_parameters,
+                    ..
+                },
+                value,
+            ) => {
                 let parameter = |index: usize| type_parameters.get(index);
                 match (representation.id.as_str(), value) {
-                    ("effect/schema/Option", Value::Object(object)) => match (object.get("value"), parameter(0)) {
-                        (Some(inner), Some(ty)) if object.get("_tag") == Some(&Value::from("Some")) => {
-                            serde_json::json!({ "_tag": "Some", "value": self.strip(ty, inner) })
+                    ("effect/schema/Option", Value::Object(object)) => {
+                        match (object.get("value"), parameter(0)) {
+                            (Some(inner), Some(ty))
+                                if object.get("_tag") == Some(&Value::from("Some")) =>
+                            {
+                                serde_json::json!({ "_tag": "Some", "value": self.strip(ty, inner) })
+                            }
+                            _ => serde_json::json!({ "_tag": "None" }),
                         }
-                        _ => serde_json::json!({ "_tag": "None" }),
-                    },
-                    ("effect/schema/Redacted", value) => parameter(0).map_or(value.clone(), |ty| self.strip(ty, value)),
+                    }
+                    ("effect/schema/Redacted", value) => {
+                        parameter(0).map_or(value.clone(), |ty| self.strip(ty, value))
+                    }
                     ("effect/schema/ReadonlySet", Value::Array(items)) => match parameter(0) {
-                        Some(ty) => Value::Array(items.iter().map(|item| self.strip(ty, item)).collect()),
+                        Some(ty) => {
+                            Value::Array(items.iter().map(|item| self.strip(ty, item)).collect())
+                        }
                         None => value.clone(),
                     },
-                    ("effect/schema/ReadonlyMap", Value::Array(entries)) => match (parameter(0), parameter(1)) {
-                        (Some(key), Some(item)) => Value::Array(
-                            entries
-                                .iter()
-                                .map(|entry| match entry.as_array().map(Vec::as_slice) {
-                                    Some([k, v]) => Value::Array(vec![self.strip(key, k), self.strip(item, v)]),
-                                    _ => entry.clone(),
-                                })
-                                .collect(),
-                        ),
-                        _ => value.clone(),
-                    },
+                    ("effect/schema/ReadonlyMap", Value::Array(entries)) => {
+                        match (parameter(0), parameter(1)) {
+                            (Some(key), Some(item)) => Value::Array(
+                                entries
+                                    .iter()
+                                    .map(|entry| match entry.as_array().map(Vec::as_slice) {
+                                        Some([k, v]) => Value::Array(vec![
+                                            self.strip(key, k),
+                                            self.strip(item, v),
+                                        ]),
+                                        _ => entry.clone(),
+                                    })
+                                    .collect(),
+                            ),
+                            _ => value.clone(),
+                        }
+                    }
                     _ => value.clone(),
                 }
             }
@@ -223,9 +265,16 @@ impl Parser {
             self.prepare_check(check)?;
         }
         match node {
-            Representation::Declaration { representation, type_parameters, .. } => {
+            Representation::Declaration {
+                representation,
+                type_parameters,
+                ..
+            } => {
                 if !SUPPORTED_DECLARATIONS.contains(&representation.id.as_str()) {
-                    return Err(format!("declaration `{}` has no Rust JSON codec", representation.id));
+                    return Err(format!(
+                        "declaration `{}` has no Rust JSON codec",
+                        representation.id
+                    ));
                 }
                 for parameter in type_parameters {
                     self.prepare(parameter)?;
@@ -233,7 +282,10 @@ impl Parser {
             }
             Representation::Suspend { thunk, .. } => self.prepare(thunk)?,
             Representation::TemplateLiteral { parts, .. } => {
-                let source = format!("^{}$", template_literal_pattern(parts, &self.document.references)?);
+                let source = format!(
+                    "^{}$",
+                    template_literal_pattern(parts, &self.document.references)?
+                );
                 if let Entry::Vacant(entry) = self.patterns.entry(source) {
                     let regex = js_regex::compile(entry.key(), "")?;
                     entry.insert(regex);
@@ -247,7 +299,11 @@ impl Parser {
                     self.prepare(item)?;
                 }
             }
-            Representation::Objects { property_signatures, index_signatures, .. } => {
+            Representation::Objects {
+                property_signatures,
+                index_signatures,
+                ..
+            } => {
                 for property in property_signatures {
                     self.prepare(&property.ty)?;
                 }
@@ -277,7 +333,11 @@ impl Parser {
                 }
                 Ok(())
             }
-            Check::Filter { representation, annotations, .. } => {
+            Check::Filter {
+                representation,
+                annotations,
+                ..
+            } => {
                 let Some(representation) = representation else {
                     let expected = annotations
                         .as_ref()
@@ -288,12 +348,20 @@ impl Parser {
                         "check `{expected}` has no representation id; give the Effect filter a `representation` annotation"
                     ));
                 };
-                let name = representation.id.strip_prefix("effect/schema/").unwrap_or(&representation.id);
+                let name = representation
+                    .id
+                    .strip_prefix("effect/schema/")
+                    .unwrap_or(&representation.id);
                 if !SUPPORTED_CHECKS.contains(&name) {
-                    return Err(format!("check `{}` is not enforced in Rust", representation.id));
+                    return Err(format!(
+                        "check `{}` is not enforced in Rust",
+                        representation.id
+                    ));
                 }
                 if name == "isPattern" {
-                    let source = representation.payload["source"].as_str().unwrap_or_default();
+                    let source = representation.payload["source"]
+                        .as_str()
+                        .unwrap_or_default();
                     let flags = representation.payload["flags"].as_str().unwrap_or_default();
                     let key = pattern_key(source, flags);
                     if let Entry::Vacant(entry) = self.patterns.entry(key) {
@@ -333,7 +401,9 @@ impl Parser {
 
     fn structure(&self, node: &Representation, value: &Value) -> Outcome {
         match node {
-            Representation::Reference { .. } | Representation::Suspend { .. } => unreachable!("resolved"),
+            Representation::Reference { .. } | Representation::Suspend { .. } => {
+                unreachable!("resolved")
+            }
             Representation::Null(_) | Representation::Undefined(_) | Representation::Void(_) => {
                 expect(value.is_null(), "Expected null")
             }
@@ -345,28 +415,41 @@ impl Parser {
             Representation::String { .. } => expect(value.is_string(), "Expected string"),
             Representation::Number(_) => expect(json_number(value).is_some(), "Expected number"),
             Representation::Boolean(_) => expect(value.is_boolean(), "Expected boolean"),
-            Representation::BigInt(_) => {
-                expect(value.as_str().is_some_and(is_bigint_string), "Expected a string representing a bigint")
+            Representation::BigInt(_) => expect(
+                value.as_str().is_some_and(is_bigint_string),
+                "Expected a string representing a bigint",
+            ),
+            Representation::Symbol(_) | Representation::UniqueSymbol { .. } => {
+                invalid("Expected symbol")
             }
-            Representation::Symbol(_) | Representation::UniqueSymbol { .. } => invalid("Expected symbol"),
-            Representation::Literal { literal, .. } => {
-                expect(literal_matches(literal, value), format!("Expected {}", literal_display(literal)))
-            }
+            Representation::Literal { literal, .. } => expect(
+                literal_matches(literal, value),
+                format!("Expected {}", literal_display(literal)),
+            ),
             Representation::Enum { enums, .. } => expect(
-                enums.iter().any(|(_, literal)| literal_matches(literal, value)),
+                enums
+                    .iter()
+                    .any(|(_, literal)| literal_matches(literal, value)),
                 "Expected a value of the enum",
             ),
             Representation::TemplateLiteral { parts, .. } => {
-                let Some(text) = value.as_str() else { return invalid("Expected string") };
+                let Some(text) = value.as_str() else {
+                    return invalid("Expected string");
+                };
                 let source = match template_literal_pattern(parts, &self.document.references) {
                     Ok(pattern) => format!("^{pattern}$"),
                     Err(message) => return invalid(message),
                 };
-                let matched = self.patterns.get(&source).is_some_and(|regex| regex.test(text));
+                let matched = self
+                    .patterns
+                    .get(&source)
+                    .is_some_and(|regex| regex.test(text));
                 expect(matched, "Expected a string matching the template literal")
             }
             Representation::Arrays { elements, rest, .. } => {
-                let Some(items) = value.as_array() else { return invalid("Expected array") };
+                let Some(items) = value.as_array() else {
+                    return invalid("Expected array");
+                };
                 for (index, element) in elements.iter().enumerate() {
                     match items.get(index) {
                         Some(item) => at(index.to_string(), self.check(&element.ty, item))?,
@@ -394,8 +477,14 @@ impl Parser {
                 }
                 Ok(())
             }
-            Representation::Objects { property_signatures, index_signatures, .. } => {
-                let Some(object) = value.as_object() else { return invalid("Expected object") };
+            Representation::Objects {
+                property_signatures,
+                index_signatures,
+                ..
+            } => {
+                let Some(object) = value.as_object() else {
+                    return invalid("Expected object");
+                };
                 for property in property_signatures {
                     let key = property.name.as_json_key();
                     match object.get(&key) {
@@ -406,11 +495,17 @@ impl Parser {
                 }
                 if !index_signatures.is_empty() {
                     for (key, item) in object {
-                        if property_signatures.iter().any(|property| property.name.as_json_key() == *key) {
+                        if property_signatures
+                            .iter()
+                            .any(|property| property.name.as_json_key() == *key)
+                        {
                             continue;
                         }
                         for index in index_signatures {
-                            if self.check(&index.parameter, &Value::String(key.clone())).is_ok() {
+                            if self
+                                .check(&index.parameter, &Value::String(key.clone()))
+                                .is_ok()
+                            {
                                 at(quote(key), self.check(&index.ty, item))?;
                             }
                         }
@@ -430,17 +525,25 @@ impl Parser {
                 }
                 Err(first_error.unwrap_or_else(|| (Vec::new(), "Expected never".into())))
             }
-            Representation::Declaration { representation, type_parameters, .. } => {
-                self.declaration(&representation.id, type_parameters, value)
-            }
+            Representation::Declaration {
+                representation,
+                type_parameters,
+                ..
+            } => self.declaration(&representation.id, type_parameters, value),
         }
     }
 
     fn declaration(&self, id: &str, parameters: &[Representation], value: &Value) -> Outcome {
-        let parameter = |index: usize| parameters.get(index).ok_or_else(|| (Vec::new(), format!("{id} needs a type parameter")));
+        let parameter = |index: usize| {
+            parameters
+                .get(index)
+                .ok_or_else(|| (Vec::new(), format!("{id} needs a type parameter")))
+        };
         match id {
             "effect/schema/Option" => {
-                let Some(object) = value.as_object() else { return invalid("Expected Option") };
+                let Some(object) = value.as_object() else {
+                    return invalid("Expected Option");
+                };
                 match object.get("_tag").and_then(Value::as_str) {
                     Some("None") => Ok(()),
                     Some("Some") => match object.get("value") {
@@ -452,16 +555,22 @@ impl Parser {
             }
             "effect/schema/Redacted" => self.check(parameter(0)?, value),
             "effect/schema/Uint8Array" => expect(
-                value.as_str().is_some_and(|text| super::types::base64_decode(text).is_some()),
+                value
+                    .as_str()
+                    .is_some_and(|text| super::types::base64_decode(text).is_some()),
                 "Expected a valid Base64 string",
             ),
             "effect/schema/DateTimeUtc" | "effect/schema/Date" => expect(
-                value.as_str().is_some_and(|text| date_time::parse_millis(text).is_some()),
+                value
+                    .as_str()
+                    .is_some_and(|text| date_time::parse_millis(text).is_some()),
                 "Expected a valid date string",
             ),
             "effect/schema/Json" | "effect/schema/MutableJson" => Ok(()),
             "effect/schema/ReadonlySet" => {
-                let Some(items) = value.as_array() else { return invalid("Expected array") };
+                let Some(items) = value.as_array() else {
+                    return invalid("Expected array");
+                };
                 let item = parameter(0)?;
                 for (index, value) in items.iter().enumerate() {
                     at(index.to_string(), self.check(item, value))?;
@@ -469,17 +578,26 @@ impl Parser {
                 Ok(())
             }
             "effect/schema/ReadonlyMap" => {
-                let Some(entries) = value.as_array() else { return invalid("Expected array") };
+                let Some(entries) = value.as_array() else {
+                    return invalid("Expected array");
+                };
                 let (key, item) = (parameter(0)?, parameter(1)?);
                 for (index, entry) in entries.iter().enumerate() {
                     let pair = entry.as_array().filter(|pair| pair.len() == 2);
-                    let Some(pair) = pair else { return at(index.to_string(), invalid("Expected [key, value]")) };
+                    let Some(pair) = pair else {
+                        return at(index.to_string(), invalid("Expected [key, value]"));
+                    };
                     at(index.to_string(), at("0".into(), self.check(key, &pair[0])))?;
-                    at(index.to_string(), at("1".into(), self.check(item, &pair[1])))?;
+                    at(
+                        index.to_string(),
+                        at("1".into(), self.check(item, &pair[1])),
+                    )?;
                 }
                 Ok(())
             }
-            "effect/schema/URL" => expect(value.as_str().is_some_and(looks_like_url), "Expected a URL"),
+            "effect/schema/URL" => {
+                expect(value.as_str().is_some_and(looks_like_url), "Expected a URL")
+            }
             other => invalid(format!("declaration `{other}` has no Rust JSON codec")),
         }
     }
@@ -499,12 +617,24 @@ impl Parser {
                 }
                 Ok(())
             }
-            Check::Filter { representation: None, .. } => invalid("custom check without a representation"),
-            Check::Filter { representation: Some(representation), .. } => {
-                let name = representation.id.strip_prefix("effect/schema/").unwrap_or(&representation.id);
+            Check::Filter {
+                representation: None,
+                ..
+            } => invalid("custom check without a representation"),
+            Check::Filter {
+                representation: Some(representation),
+                ..
+            } => {
+                let name = representation
+                    .id
+                    .strip_prefix("effect/schema/")
+                    .unwrap_or(&representation.id);
                 let subject = Subject::of(node, value);
                 let ok = self.evaluate(name, &representation.payload, &subject);
-                expect(ok, format!("Expected {}", describe_check(name, &representation.payload)))
+                expect(
+                    ok,
+                    format!("Expected {}", describe_check(name, &representation.payload)),
+                )
             }
         }
     }
@@ -514,13 +644,21 @@ impl Parser {
         let text = |key: &str| payload[key].as_str().unwrap_or_default();
         let length = || subject.length();
         match (name, subject) {
-            ("isMinLength", _) => length().is_some_and(|length| length as f64 >= number("minLength")),
-            ("isMaxLength", _) => length().is_some_and(|length| length as f64 <= number("maxLength")),
+            ("isMinLength", _) => {
+                length().is_some_and(|length| length as f64 >= number("minLength"))
+            }
+            ("isMaxLength", _) => {
+                length().is_some_and(|length| length as f64 <= number("maxLength"))
+            }
             ("isLengthBetween" | "isBetweenLength", _) => length().is_some_and(|length| {
                 length as f64 >= number("minimum") && length as f64 <= number("maximum")
             }),
-            ("isMinCodePoints", Subject::Text(s)) => s.chars().count() as f64 >= number("minCodePoints"),
-            ("isMaxCodePoints", Subject::Text(s)) => s.chars().count() as f64 <= number("maxCodePoints"),
+            ("isMinCodePoints", Subject::Text(s)) => {
+                s.chars().count() as f64 >= number("minCodePoints")
+            }
+            ("isMaxCodePoints", Subject::Text(s)) => {
+                s.chars().count() as f64 <= number("maxCodePoints")
+            }
             ("isPattern", Subject::Text(s)) => self
                 .patterns
                 .get(&pattern_key(text("source"), text("flags")))
@@ -537,8 +675,12 @@ impl Parser {
             ("isIncluding", Subject::Text(s)) => s.contains(text("includes")),
             ("isUppercased", Subject::Text(s)) => !s.chars().any(|c| c.is_ascii_lowercase()),
             ("isLowercased", Subject::Text(s)) => !s.chars().any(|c| c.is_ascii_uppercase()),
-            ("isCapitalized", Subject::Text(s)) => !s.chars().next().is_some_and(|c| c.is_ascii_lowercase()),
-            ("isUncapitalized", Subject::Text(s)) => !s.chars().next().is_some_and(|c| c.is_ascii_uppercase()),
+            ("isCapitalized", Subject::Text(s)) => {
+                !s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+            }
+            ("isUncapitalized", Subject::Text(s)) => {
+                !s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            }
             ("isStringFinite", Subject::Text(s)) => is_finite_string(s),
             ("isStringBigInt", Subject::Text(s)) => is_bigint_string(s),
             ("isFinite", Subject::Number(n)) => n.is_finite(),
@@ -559,11 +701,16 @@ impl Parser {
                 lower && upper
             }
             ("isMultipleOf", Subject::Number(n)) => is_multiple_of(*n, number("divisor").abs()),
-            ("isUnique", Subject::Items(items)) => {
-                items.iter().enumerate().all(|(index, item)| !items[..index].contains(item))
+            ("isUnique", Subject::Items(items)) => items
+                .iter()
+                .enumerate()
+                .all(|(index, item)| !items[..index].contains(item)),
+            ("isMinProperties", Subject::Object(object)) => {
+                object.len() as f64 >= number("minProperties")
             }
-            ("isMinProperties", Subject::Object(object)) => object.len() as f64 >= number("minProperties"),
-            ("isMaxProperties", Subject::Object(object)) => object.len() as f64 <= number("maxProperties"),
+            ("isMaxProperties", Subject::Object(object)) => {
+                object.len() as f64 <= number("maxProperties")
+            }
             ("isMinSize", _) => length().is_some_and(|size| size as f64 >= number("minSize")),
             ("isMaxSize", _) => length().is_some_and(|size| size as f64 <= number("maxSize")),
             ("isGreaterThanBigInt", Subject::BigInt(n)) => {
@@ -603,9 +750,12 @@ impl<'a> Subject<'a> {
     fn of(node: &Representation, value: &'a Value) -> Self {
         match (node, value) {
             (Representation::BigInt(_), Value::String(text)) => Subject::BigInt(text),
-            (Representation::Number(_), value) => json_number(value).map_or(Subject::Other, Subject::Number),
+            (Representation::Number(_), value) => {
+                json_number(value).map_or(Subject::Other, Subject::Number)
+            }
             (Representation::Declaration { representation, .. }, Value::Array(items))
-                if representation.id == "effect/schema/ReadonlyMap" || representation.id == "effect/schema/ReadonlySet" =>
+                if representation.id == "effect/schema/ReadonlyMap"
+                    || representation.id == "effect/schema/ReadonlySet" =>
             {
                 Subject::Items(items.iter().collect())
             }
@@ -656,10 +806,13 @@ pub(crate) fn json_number(value: &Value) -> Option<f64> {
 fn literal_matches(literal: &LiteralValue, value: &Value) -> bool {
     match (literal, value) {
         (LiteralValue::String(expected), Value::String(actual)) => expected == actual,
-        (LiteralValue::Number(expected), Value::Number(actual)) => actual.as_f64() == Some(*expected),
+        (LiteralValue::Number(expected), Value::Number(actual)) => {
+            actual.as_f64() == Some(*expected)
+        }
         (LiteralValue::Boolean(expected), Value::Bool(actual)) => expected == actual,
         (LiteralValue::Bigint(expected), Value::String(actual)) => {
-            is_bigint_string(actual) && compare_bigint(actual, expected) == std::cmp::Ordering::Equal
+            is_bigint_string(actual)
+                && compare_bigint(actual, expected) == std::cmp::Ordering::Equal
         }
         _ => false,
     }
@@ -699,7 +852,10 @@ pub(crate) fn compare_bigint(left: &str, right: &str) -> std::cmp::Ordering {
     };
     let (left_negative, left_digits) = split(left);
     let (right_negative, right_digits) = split(right);
-    let magnitude = left_digits.len().cmp(&right_digits.len()).then_with(|| left_digits.cmp(&right_digits));
+    let magnitude = left_digits
+        .len()
+        .cmp(&right_digits.len())
+        .then_with(|| left_digits.cmp(&right_digits));
     match (left_negative, right_negative) {
         (false, true) => Ordering::Greater,
         (true, false) => Ordering::Less,
@@ -719,7 +875,8 @@ fn is_finite_string(text: &str) -> bool {
         Some((whole, fraction)) => (whole.is_empty() || digits(whole)) && digits(fraction),
         None => digits(mantissa),
     };
-    let exponent_ok = exponent.is_none_or(|exponent| digits(exponent.strip_prefix(['+', '-']).unwrap_or(exponent)));
+    let exponent_ok = exponent
+        .is_none_or(|exponent| digits(exponent.strip_prefix(['+', '-']).unwrap_or(exponent)));
     mantissa_ok && exponent_ok
 }
 
@@ -728,8 +885,14 @@ fn js_trim(text: &str) -> &str {
     let is_js_space = |c: char| {
         matches!(
             c,
-            '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
-                | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+            '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+                ..='\u{200A}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{202F}'
+                    | '\u{205F}'
+                    | '\u{3000}'
+                    | '\u{FEFF}'
         )
     };
     text.trim_matches(is_js_space)
@@ -743,11 +906,17 @@ fn uuid_groups(text: &str) -> Option<[&str; 5]> {
     let groups: Vec<&str> = text.split('-').collect();
     let groups: [&str; 5] = groups.try_into().ok()?;
     let lengths = [8, 4, 4, 4, 12];
-    groups.iter().zip(lengths).all(|(group, length)| is_hex_group(group, length)).then_some(groups)
+    groups
+        .iter()
+        .zip(lengths)
+        .all(|(group, length)| is_hex_group(group, length))
+        .then_some(groups)
 }
 
 fn is_uuid(text: &str, version: Option<u64>) -> bool {
-    let Some(groups) = uuid_groups(text) else { return false };
+    let Some(groups) = uuid_groups(text) else {
+        return false;
+    };
     let version_digit = groups[2].as_bytes()[0];
     let variant = groups[3].as_bytes()[0].to_ascii_lowercase();
     let standard = matches!(variant, b'8' | b'9' | b'a' | b'b');
@@ -767,20 +936,29 @@ fn is_guid(text: &str) -> bool {
 
 fn is_ulid(text: &str) -> bool {
     const ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZabcdefghjkmnpqrstvwxyz";
-    text.len() == 26 && matches!(text.as_bytes()[0], b'0'..=b'7') && text.bytes().all(|byte| ALPHABET.contains(&byte))
+    text.len() == 26
+        && matches!(text.as_bytes()[0], b'0'..=b'7')
+        && text.bytes().all(|byte| ALPHABET.contains(&byte))
 }
 
 fn is_base64_shape(text: &str, url: bool) -> bool {
     let body = text.trim_end_matches('=');
     let padding = text.len() - body.len();
     let alphabet_ok = body.bytes().all(|byte| {
-        byte.is_ascii_alphanumeric() || if url { byte == b'-' || byte == b'_' } else { byte == b'+' || byte == b'/' }
+        byte.is_ascii_alphanumeric()
+            || if url {
+                byte == b'-' || byte == b'_'
+            } else {
+                byte == b'+' || byte == b'/'
+            }
     });
     alphabet_ok && padding <= 2 && (url || text.len().is_multiple_of(4))
 }
 
 fn looks_like_url(text: &str) -> bool {
-    let Some((scheme, _)) = text.split_once(':') else { return false };
+    let Some((scheme, _)) = text.split_once(':') else {
+        return false;
+    };
     let mut chars = scheme.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic())
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
@@ -799,15 +977,31 @@ fn is_multiple_of(n: f64, divisor: f64) -> bool {
         let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
         let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
         let exponent: i32 = exponent.parse().unwrap_or(0);
-        (digits.parse().unwrap_or(0), exponent - digits.len() as i32 + 1)
+        (
+            digits.parse().unwrap_or(0),
+            exponent - digits.len() as i32 + 1,
+        )
     };
-    let (n_coefficient, n_exponent) = if n.fract() == 0.0 { (n.abs() as u128, 0) } else { scientific(n) };
-    let (d_coefficient, d_exponent) = if divisor.fract() == 0.0 { (divisor as u128, 0) } else { scientific(divisor) };
+    let (n_coefficient, n_exponent) = if n.fract() == 0.0 {
+        (n.abs() as u128, 0)
+    } else {
+        scientific(n)
+    };
+    let (d_coefficient, d_exponent) = if divisor.fract() == 0.0 {
+        (divisor as u128, 0)
+    } else {
+        scientific(divisor)
+    };
     let exponent = n_exponent.min(d_exponent);
     let scale = |coefficient: u128, power: i32| -> Option<u128> {
-        10u128.checked_pow(power as u32).and_then(|factor| coefficient.checked_mul(factor))
+        10u128
+            .checked_pow(power as u32)
+            .and_then(|factor| coefficient.checked_mul(factor))
     };
-    match (scale(n_coefficient, n_exponent - exponent), scale(d_coefficient, d_exponent - exponent)) {
+    match (
+        scale(n_coefficient, n_exponent - exponent),
+        scale(d_coefficient, d_exponent - exponent),
+    ) {
         (Some(n), Some(d)) => n % d == 0,
         // The divisor outgrew u128 while `n` is small: only zero divides evenly.
         (Some(n), None) => n == 0,
@@ -823,7 +1017,10 @@ fn is_multiple_of(n: f64, divisor: f64) -> bool {
 }
 
 /// The JavaScript pattern a template literal's parts must match.
-fn template_literal_pattern(parts: &[Representation], references: &References) -> Result<String, String> {
+fn template_literal_pattern(
+    parts: &[Representation],
+    references: &References,
+) -> Result<String, String> {
     let mut pattern = String::new();
     for part in parts {
         pattern.push_str(&template_part_pattern(part, references)?);
@@ -834,7 +1031,9 @@ fn template_literal_pattern(parts: &[Representation], references: &References) -
 fn template_part_pattern(part: &Representation, references: &References) -> Result<String, String> {
     Ok(match part {
         Representation::Reference { reference } => {
-            let target = references.get(reference).ok_or_else(|| format!("missing reference `{reference}`"))?;
+            let target = references
+                .get(reference)
+                .ok_or_else(|| format!("missing reference `{reference}`"))?;
             template_part_pattern(target, references)?
         }
         Representation::Literal { literal, .. } => escape_js(&match literal {
@@ -849,10 +1048,14 @@ fn template_part_pattern(part: &Representation, references: &References) -> Resu
         }
         Representation::BigInt(_) => r"-?\d+".into(),
         Representation::Boolean(_) => "(?:true|false)".into(),
-        Representation::TemplateLiteral { parts, .. } => format!("(?:{})", template_literal_pattern(parts, references)?),
+        Representation::TemplateLiteral { parts, .. } => {
+            format!("(?:{})", template_literal_pattern(parts, references)?)
+        }
         Representation::Union { types, .. } => {
-            let members: Result<Vec<String>, String> =
-                types.iter().map(|member| template_part_pattern(member, references)).collect();
+            let members: Result<Vec<String>, String> = types
+                .iter()
+                .map(|member| template_part_pattern(member, references))
+                .collect();
             format!("(?:{})", members?.join("|"))
         }
         other => return Err(format!("template literal part {other:?} is not supported")),

@@ -1,0 +1,200 @@
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use bytes::Bytes;
+use futures_util::{Sink, SinkExt, Stream, StreamExt, sink};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio_util::io::ReaderStream;
+
+/// One frame read from or written to a socket. A byte stream reads as `Binary` chunks with no
+/// message boundaries; a websocket reads one frame per message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Frame {
+    Text(String),
+    Binary(Bytes),
+}
+
+/// Closes a socket, as Effect's `Socket.CloseEvent`. A byte stream has no close codes and
+/// just shuts down its write side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloseEvent {
+    pub code: u16,
+    pub reason: String,
+}
+
+impl CloseEvent {
+    pub fn new(code: u16, reason: impl Into<String>) -> Self {
+        Self {
+            code,
+            reason: reason.into(),
+        }
+    }
+}
+
+impl Default for CloseEvent {
+    fn default() -> Self {
+        Self::new(1000, "")
+    }
+}
+
+/// Why a socket failed, as the reasons of Effect's `SocketError`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SocketError {
+    #[error("could not open the socket: {0}")]
+    Open(String),
+    #[error("could not read from the socket: {0}")]
+    Read(String),
+    #[error("could not write to the socket: {0}")]
+    Write(String),
+}
+
+enum Write {
+    Frame(Frame),
+    // Only websockets send the code and reason.
+    Close(#[cfg_attr(not(feature = "websocket"), allow(dead_code))] CloseEvent),
+}
+
+/// The frames a socket receives. It ends when the peer closes.
+pub struct SocketReader(Pin<Box<dyn Stream<Item = Result<Frame, SocketError>> + Send>>);
+
+impl Stream for SocketReader {
+    type Item = Result<Frame, SocketError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.as_mut().poll_next(cx)
+    }
+}
+
+/// Sends frames, then optionally a close.
+pub struct SocketWriter(Pin<Box<dyn Sink<Write, Error = SocketError> + Send>>);
+
+impl SocketWriter {
+    pub async fn write(&mut self, frame: Frame) -> Result<(), SocketError> {
+        self.0.send(Write::Frame(frame)).await
+    }
+
+    pub async fn close(&mut self, event: CloseEvent) -> Result<(), SocketError> {
+        self.0.send(Write::Close(event)).await
+    }
+}
+
+/// A duplex connection that carries frames, as Effect's `Socket`.
+pub struct Socket {
+    reader: SocketReader,
+    writer: SocketWriter,
+}
+
+impl Socket {
+    /// A socket over a byte stream that is already open: a TCP or QUIC stream, a pipe, or a
+    /// connection a proxy hands over. As in Effect, its frames are whatever chunks arrive, so
+    /// the protocol on top must frame its own messages.
+    pub fn from_stream<S>(io: S) -> Self
+    where
+        S: AsyncRead + AsyncWrite + Send + 'static,
+    {
+        let (read, write) = tokio::io::split(io);
+        let reader = ReaderStream::new(read).map(|chunk| {
+            chunk
+                .map(Frame::Binary)
+                .map_err(|error| SocketError::Read(error.to_string()))
+        });
+        let writer = sink::unfold(write, |mut write, item: Write| async move {
+            let written = match item {
+                Write::Frame(Frame::Text(text)) => write.write_all(text.as_bytes()).await,
+                Write::Frame(Frame::Binary(bytes)) => write.write_all(&bytes).await,
+                Write::Close(_) => write.shutdown().await,
+            };
+            written.map_err(|error| SocketError::Write(error.to_string()))?;
+            Ok(write)
+        });
+        Self {
+            reader: SocketReader(Box::pin(reader)),
+            writer: SocketWriter(Box::pin(writer)),
+        }
+    }
+
+    /// Connects a websocket client to `url`, sending `headers` with the upgrade request.
+    #[cfg(feature = "websocket")]
+    pub async fn connect_websocket<'a>(
+        url: &str,
+        headers: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Self, SocketError> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
+
+        let open = |error: &dyn std::fmt::Display| SocketError::Open(error.to_string());
+        let mut request = url.into_client_request().map_err(|e| open(&e))?;
+        for (name, value) in headers {
+            let name = HeaderName::from_bytes(name.as_bytes()).map_err(|e| open(&e))?;
+            let value = HeaderValue::from_str(value).map_err(|e| open(&e))?;
+            request.headers_mut().append(name, value);
+        }
+        let (socket, _) = tokio_tungstenite::connect_async(request)
+            .await
+            .map_err(|e| open(&e))?;
+        Ok(Self::from_websocket(socket))
+    }
+
+    /// The server side of a websocket over a connection an HTTP server just upgraded. The
+    /// handshake is done: answer the upgrade request with [`websocket_accept_key`] first.
+    #[cfg(feature = "websocket")]
+    pub async fn accept_websocket<S>(upgraded: S) -> Self
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        let socket =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(upgraded, Role::Server, None).await;
+        Self::from_websocket(socket)
+    }
+
+    /// A socket over an open websocket, such as one a server just upgraded.
+    #[cfg(feature = "websocket")]
+    pub fn from_websocket<S>(socket: tokio_tungstenite::WebSocketStream<S>) -> Self
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        use tokio_tungstenite::tungstenite::Message;
+        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+
+        let (sink, source) = socket.split();
+        let reader = source
+            .take_while(|message| std::future::ready(!matches!(message, Ok(Message::Close(_)))))
+            .filter_map(|message| {
+                std::future::ready(match message {
+                    Ok(Message::Text(text)) => Some(Ok(Frame::Text(text.as_str().to_owned()))),
+                    Ok(Message::Binary(bytes)) => Some(Ok(Frame::Binary(bytes))),
+                    Ok(_) => None,
+                    Err(error) => Some(Err(SocketError::Read(error.to_string()))),
+                })
+            });
+        let writer = sink
+            .with(|item: Write| {
+                std::future::ready(Ok::<_, tokio_tungstenite::tungstenite::Error>(match item {
+                    Write::Frame(Frame::Text(text)) => Message::text(text),
+                    Write::Frame(Frame::Binary(bytes)) => Message::binary(bytes),
+                    Write::Close(event) => Message::Close(Some(CloseFrame {
+                        code: event.code.into(),
+                        reason: event.reason.into(),
+                    })),
+                }))
+            })
+            .sink_map_err(|error| SocketError::Write(error.to_string()));
+        Self {
+            reader: SocketReader(Box::pin(reader)),
+            writer: SocketWriter(Box::pin(writer)),
+        }
+    }
+
+    /// The reader and writer, to read and write from separate tasks.
+    pub fn split(self) -> (SocketReader, SocketWriter) {
+        (self.reader, self.writer)
+    }
+}
+
+/// The `sec-websocket-accept` header that answers an upgrade request's `sec-websocket-key`.
+#[cfg(feature = "websocket")]
+pub fn websocket_accept_key(key: &[u8]) -> String {
+    tokio_tungstenite::tungstenite::handshake::derive_accept_key(key)
+}

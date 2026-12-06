@@ -35,11 +35,14 @@ use serde_json::Value;
 pub use date_time::DateTimeUtc;
 pub use parser::{Parser, SchemaError};
 pub use representation::{
-    Annotations, Check, Document, IndexSignature, LiteralValue, MultiDocument, PropertySignature, Representation,
+    Annotations, Check, Document, IndexSignature, LiteralValue, MultiDocument, PropertySignature,
+    Representation,
 };
+#[cfg(feature = "derive")]
 pub use rsfx_macros::Schema;
 pub use types::{
-    BigInt, BoolLiteral, IntLiteral, Json, NonEmptyArray, Null, StringInt, TaggedOption, Uint8Array, double_option, number,
+    BigInt, BoolLiteral, IntLiteral, Json, NonEmptyArray, Null, StringInt, TaggedOption,
+    Uint8Array, double_option, number,
 };
 
 /// `Schema.Unknown`: any JSON value.
@@ -75,12 +78,20 @@ impl DocumentBuilder {
     /// Registers `T` under `name` and returns a reference to it. Recursive uses return a suspended
     /// reference, which is how Effect marks recursion. Two different types asking for the same name
     /// get `name_1`, `name_2`, ... like Effect's reference allocation.
-    pub fn named<T: ?Sized>(&mut self, name: &str, build: impl FnOnce(&mut Self) -> Representation) -> Representation {
+    pub fn named<T: ?Sized>(
+        &mut self,
+        name: &str,
+        build: impl FnOnce(&mut Self) -> Representation,
+    ) -> Representation {
         let owner = std::any::type_name::<T>();
         if let Some(existing) = self.names.get(owner).cloned() {
             let reference = Representation::reference(existing.clone());
             return match self.in_progress.contains(&existing) {
-                true => Representation::Suspend { annotations: None, checks: Vec::new(), thunk: Box::new(reference) },
+                true => Representation::Suspend {
+                    annotations: None,
+                    checks: Vec::new(),
+                    thunk: Box::new(reference),
+                },
                 false => reference,
             };
         }
@@ -121,9 +132,11 @@ impl DocumentBuilder {
         context: &str,
     ) -> (Vec<PropertySignature>, Vec<IndexSignature>) {
         match self.resolve(representation) {
-            Representation::Objects { property_signatures, index_signatures, .. } => {
-                (property_signatures.clone(), index_signatures.clone())
-            }
+            Representation::Objects {
+                property_signatures,
+                index_signatures,
+                ..
+            } => (property_signatures.clone(), index_signatures.clone()),
             other => panic!("{context}: expected a struct or map, found {other:?}"),
         }
     }
@@ -148,7 +161,10 @@ impl<T: Schema> OptionalField for Option<T> {
 pub fn document<T: Schema + ?Sized>() -> Document {
     let mut builder = DocumentBuilder::new();
     let representation = T::representation(&mut builder);
-    Document { representation, references: builder.into_references() }
+    Document {
+        representation,
+        references: builder.into_references(),
+    }
 }
 
 /// Named schemas exported together, sharing one reference table: a `MultiDocument` plus the name
@@ -196,11 +212,18 @@ fn parsers() -> &'static Mutex<HashMap<TypeId, Arc<Parser>>> {
 /// The compiled parser of `T`, built once per type.
 pub fn parser<T: Schema + ?Sized + 'static>() -> Result<Arc<Parser>, SchemaError> {
     let id = TypeId::of::<T>();
-    if let Some(parser) = parsers().lock().unwrap_or_else(|poison| poison.into_inner()).get(&id) {
+    if let Some(parser) = parsers()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(&id)
+    {
         return Ok(parser.clone());
     }
     let parser = Arc::new(Parser::new(document::<T>())?);
-    parsers().lock().unwrap_or_else(|poison| poison.into_inner()).insert(id, parser.clone());
+    parsers()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .insert(id, parser.clone());
     Ok(parser)
 }
 
@@ -213,14 +236,16 @@ pub fn decode<T: Schema + DeserializeOwned + 'static>(value: Value) -> Result<T,
 
 /// [`decode`] from JSON text.
 pub fn decode_str<T: Schema + DeserializeOwned + 'static>(text: &str) -> Result<T, SchemaError> {
-    let value = serde_json::from_str(text).map_err(|error| SchemaError::Serde(error.to_string()))?;
+    let value =
+        serde_json::from_str(text).map_err(|error| SchemaError::Serde(error.to_string()))?;
     decode(value)
 }
 
 /// Encodes to JSON and checks the result against `T`'s schema, so Rust never sends a value Effect
 /// would reject (an out-of-range integer, a non-finite number, a failed check).
 pub fn encode<T: Schema + Serialize + 'static>(value: &T) -> Result<Value, SchemaError> {
-    let json = serde_json::to_value(value).map_err(|error| SchemaError::Serde(error.to_string()))?;
+    let json =
+        serde_json::to_value(value).map_err(|error| SchemaError::Serde(error.to_string()))?;
     parser::<T>()?.validate(&json)?;
     Ok(json)
 }

@@ -1,0 +1,28 @@
+{
+  "description": "Middleware rejects a request with a typed error or provides a value.",
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "WhoAmI",
+        "payload": null,
+        "headers": []
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 2,
+        "tag": "WhoAmI",
+        "payload": null,
+        "headers": [["x-user", "ann"]]
+      }
+    },
+    {
+      "await": {
+        "exits": [1, 2]
+      }
+    }
+  ]
+}

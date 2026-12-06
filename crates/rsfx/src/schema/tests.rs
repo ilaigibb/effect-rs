@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{self as schema, BigInt, BoolLiteral, DateTimeUtc, IntLiteral, Schema, StringInt, TaggedOption, Uint8Array};
+use super::{
+    self as schema, BigInt, BoolLiteral, DateTimeUtc, IntLiteral, Schema, StringInt, TaggedOption,
+    Uint8Array,
+};
 
 #[derive(Schema, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -36,13 +39,20 @@ fn struct_rules_follow_effect_not_serde() {
         assert!(schema::decode::<User>(value.clone()).is_err(), "{value}");
     }
     // `Schema.optional` takes `null` as `undefined`; extra keys are ignored like Effect does.
-    let lenient = json!({ "displayName": "Ada", "age": 1, "manager": "Bo", "nickname": null, "extra": 1 });
+    let lenient =
+        json!({ "displayName": "Ada", "age": 1, "manager": "Bo", "nickname": null, "extra": 1 });
     assert_eq!(schema::decode::<User>(lenient).unwrap().nickname, None);
 }
 
 #[test]
 fn encode_refuses_what_effect_would_reject() {
-    let user = User { display_name: String::new(), age: 1, nickname: None, team: None, manager: None };
+    let user = User {
+        display_name: String::new(),
+        age: 1,
+        nickname: None,
+        team: None,
+        manager: None,
+    };
     assert!(schema::encode(&user).is_err());
     assert!(schema::encode(&f64::NAN).is_err());
 }
@@ -69,7 +79,10 @@ fn enums_describe_their_serde_representation() {
     assert_eq!(json, json!({ "_tag": "Circle", "radius": 1.5 }));
     assert_eq!(schema::decode::<Shape>(json).unwrap(), shape);
     assert!(schema::decode::<Shape>(json!({ "_tag": "Circle" })).is_err());
-    assert_eq!(schema::decode::<Mode>(json!("read-only")).unwrap(), Mode::ReadOnly);
+    assert_eq!(
+        schema::decode::<Mode>(json!("read-only")).unwrap(),
+        Mode::ReadOnly
+    );
     assert!(schema::decode::<Mode>(json!("ReadOnly")).is_err());
 }
 
@@ -82,9 +95,15 @@ struct Tree {
 #[test]
 fn recursion_is_a_suspended_reference() {
     let document = schema::document::<Tree>();
-    assert_eq!(document.representation, schema::Representation::reference("Tree"));
+    assert_eq!(
+        document.representation,
+        schema::Representation::reference("Tree")
+    );
     let tree = serde_json::to_value(&document.references["Tree"]).unwrap();
-    assert_eq!(tree["propertySignatures"][1]["type"]["rest"][0], json!({ "_tag": "Suspend", "checks": [], "thunk": { "_tag": "Reference", "$ref": "Tree" } }));
+    assert_eq!(
+        tree["propertySignatures"][1]["type"]["rest"][0],
+        json!({ "_tag": "Suspend", "checks": [], "thunk": { "_tag": "Reference", "$ref": "Tree" } })
+    );
     let nested = json!({ "value": 1, "children": [{ "value": 2, "children": [{ "value": "x", "children": [] }] }] });
     assert!(schema::decode::<Tree>(nested).is_err());
 }
@@ -96,7 +115,10 @@ struct Slug(String);
 
 #[test]
 fn newtypes_are_named_and_carry_their_checks() {
-    assert_eq!(schema::document::<Slug>().representation, schema::Representation::reference("Slug"));
+    assert_eq!(
+        schema::document::<Slug>().representation,
+        schema::Representation::reference("Slug")
+    );
     assert!(schema::decode::<Slug>(json!("abc")).is_ok());
     assert!(schema::decode::<Slug>(json!("ABC")).is_err());
 }
@@ -106,11 +128,17 @@ fn ready_made_types_use_effect_json_forms() {
     let bytes = Uint8Array(vec![1, 2, 255]);
     assert_eq!(schema::encode(&bytes).unwrap(), json!("AQL/"));
     let date: DateTimeUtc = schema::decode(json!("2020-01-01T00:00:00+02:00")).unwrap();
-    assert_eq!(schema::encode(&date).unwrap(), json!("2019-12-31T22:00:00.000Z"));
+    assert_eq!(
+        schema::encode(&date).unwrap(),
+        json!("2019-12-31T22:00:00.000Z")
+    );
     let big: BigInt = schema::decode(json!("-007")).unwrap();
     assert_eq!(schema::encode(&big).unwrap(), json!("-7"));
     let wide = StringInt(u64::MAX);
-    assert_eq!(schema::encode(&wide).unwrap(), json!("18446744073709551615"));
+    assert_eq!(
+        schema::encode(&wide).unwrap(),
+        json!("18446744073709551615")
+    );
     assert!(schema::decode::<StringInt<u64>>(json!("-1")).is_err());
     let some: TaggedOption<u8> = schema::decode(json!({ "_tag": "Some", "value": 3 })).unwrap();
     assert_eq!(some, TaggedOption::Some(3));
@@ -120,16 +148,33 @@ fn ready_made_types_use_effect_json_forms() {
 #[derive(Schema, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(untagged)]
 enum Versioned {
-    V1 { version: IntLiteral<1>, ok: BoolLiteral<true> },
-    V2 { version: IntLiteral<2> },
+    V1 {
+        version: IntLiteral<1>,
+        ok: BoolLiteral<true>,
+    },
+    V2 {
+        version: IntLiteral<2>,
+    },
 }
 
 #[test]
 fn number_and_boolean_literals_pick_union_members() {
     let v1: Versioned = schema::decode(json!({ "version": 1.0, "ok": true })).unwrap();
-    assert_eq!(v1, Versioned::V1 { version: IntLiteral, ok: BoolLiteral });
-    assert_eq!(schema::encode(&v1).unwrap(), json!({ "version": 1, "ok": true }));
-    assert!(matches!(schema::decode(json!({ "version": 2 })).unwrap(), Versioned::V2 { .. }));
+    assert_eq!(
+        v1,
+        Versioned::V1 {
+            version: IntLiteral,
+            ok: BoolLiteral
+        }
+    );
+    assert_eq!(
+        schema::encode(&v1).unwrap(),
+        json!({ "version": 1, "ok": true })
+    );
+    assert!(matches!(
+        schema::decode(json!({ "version": 2 })).unwrap(),
+        Versioned::V2 { .. }
+    ));
     assert!(schema::decode::<Versioned>(json!({ "version": 1, "ok": false })).is_err());
     assert!(schema::decode::<Versioned>(json!({ "version": 3 })).is_err());
 }
@@ -138,7 +183,11 @@ fn number_and_boolean_literals_pick_union_members() {
 struct Reading {
     #[serde(with = "rsfx::schema::number")]
     value: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "rsfx::schema::number")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "rsfx::schema::number"
+    )]
     previous: Option<f64>,
     #[serde(with = "rsfx::schema::number")]
     history: Vec<f64>,
@@ -163,5 +212,8 @@ fn unsupported_checks_fail_when_the_parser_is_built() {
             .unwrap(),
         references: Default::default(),
     };
-    assert!(matches!(schema::Parser::new(document), Err(schema::SchemaError::Unsupported(_))));
+    assert!(matches!(
+        schema::Parser::new(document),
+        Err(schema::SchemaError::Unsupported(_))
+    ));
 }

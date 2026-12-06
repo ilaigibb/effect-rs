@@ -4,6 +4,7 @@ members = [
     "crates/rsfx",
     "crates/rsfx-macros",
     "crates/rsfx-rpc",
+    "crates/rsfx-socket",
     "crates/rsfx-http",
     "crates/rsfx-http-api",
     "crates/rsfx-cli",
@@ -22,6 +23,7 @@ homepage = "https://github.com/ilaigibb/rsfx"
 rsfx = { path = "crates/rsfx", version = "0.1.0" }
 rsfx-macros = { path = "crates/rsfx-macros", version = "0.1.0" }
 rsfx-rpc = { path = "crates/rsfx-rpc", version = "0.1.0" }
+rsfx-socket = { path = "crates/rsfx-socket", version = "0.1.0" }
 rsfx-http = { path = "crates/rsfx-http", version = "0.1.0" }
 rsfx-http-api = { path = "crates/rsfx-http-api", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
@@ -29,3 +31,10 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"
+bytes = "1"
+futures-core = "0.3"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"] }

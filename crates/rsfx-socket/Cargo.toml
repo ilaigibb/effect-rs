@@ -1,0 +1,24 @@
+[package]
+name = "rsfx-socket"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "rsfx counterpart of effect/socket: a Socket over websockets or any byte stream, and a SocketServer."
+
+[features]
+default = []
+# Websocket sockets, as Socket.makeWebSocket and Socket.fromWebSocket in Effect.
+websocket = ["dep:tokio-tungstenite"]
+
+[dependencies]
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+thiserror = "2"
+tokio.workspace = true
+tokio-util = { workspace = true, features = ["io"] }
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"], optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full"] }

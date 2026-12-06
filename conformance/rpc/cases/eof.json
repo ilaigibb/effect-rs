@@ -1,0 +1,65 @@
+{
+  "description": "After Eof an interrupt for a live request still applies, and once nothing is live the client starts fresh.",
+  "transports": ["websocket", "socket"],
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Wait",
+        "payload": {
+          "key": "$RUN:never"
+        },
+        "headers": []
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 2,
+        "tag": "Echo",
+        "payload": {
+          "message": "live"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [2]
+      }
+    },
+    {
+      "send": {
+        "_tag": "Eof"
+      }
+    },
+    {
+      "send": {
+        "_tag": "Interrupt",
+        "requestId": 1
+      }
+    },
+    {
+      "await": {
+        "exits": [1]
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 3,
+        "tag": "Echo",
+        "payload": {
+          "message": "fresh"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [3]
+      }
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+[
+  { "name": "ndjson", "method": "GET", "path": "/misc/ndjson?count=3" },
+  { "name": "ndjson empty", "method": "GET", "path": "/misc/ndjson?count=0" },
+  { "name": "ndjson bad query", "method": "GET", "path": "/misc/ndjson" },
+  { "name": "sse", "method": "GET", "path": "/misc/sse?count=2" },
+  { "name": "sse empty", "method": "GET", "path": "/misc/sse?count=0" },
+  { "name": "sse failing stream", "method": "GET", "path": "/misc/sse-fail" }
+]

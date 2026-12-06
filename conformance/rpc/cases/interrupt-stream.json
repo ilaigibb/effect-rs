@@ -1,0 +1,71 @@
+{
+  "description": "Interrupting a stream runs its finalizer.",
+  "transports": ["websocket", "socket"],
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "StreamNever",
+        "payload": {
+          "key": "$RUN"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "messages": 1
+      }
+    },
+    {
+      "send": {
+        "_tag": "Ack",
+        "requestId": 1
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 2,
+        "tag": "Wait",
+        "payload": {
+          "key": "$RUN:started"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [2]
+      }
+    },
+    {
+      "send": {
+        "_tag": "Interrupt",
+        "requestId": 1
+      }
+    },
+    {
+      "await": {
+        "exits": [1]
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 3,
+        "tag": "GetLog",
+        "payload": {
+          "key": "$RUN"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [3]
+      }
+    }
+  ]
+}

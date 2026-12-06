@@ -13,7 +13,11 @@ impl Check {
     /// id listed in [`super::parser::SUPPORTED_CHECKS`]; other ids are rejected when a parser is built.
     pub fn filter(id: &str, payload: Value) -> Self {
         Check::Filter {
-            representation: Some(CheckRepresentation { id: id.into(), payload, schemas: None }),
+            representation: Some(CheckRepresentation {
+                id: id.into(),
+                payload,
+                schemas: None,
+            }),
             annotations: None,
             aborted: false,
         }
@@ -23,7 +27,9 @@ impl Check {
     pub fn id(&self) -> Option<&str> {
         match self {
             Check::Filter { representation, .. } | Check::FilterGroup { representation, .. } => {
-                representation.as_ref().map(|representation| representation.id.as_str())
+                representation
+                    .as_ref()
+                    .map(|representation| representation.id.as_str())
             }
         }
     }
@@ -111,19 +117,28 @@ pub fn is_int() -> Check {
     effect("isInt", Value::Null)
 }
 pub fn is_greater_than(exclusive_minimum: f64) -> Check {
-    effect("isGreaterThan", json!({ "exclusiveMinimum": exclusive_minimum }))
+    effect(
+        "isGreaterThan",
+        json!({ "exclusiveMinimum": exclusive_minimum }),
+    )
 }
 pub fn is_greater_than_or_equal_to(minimum: f64) -> Check {
     effect("isGreaterThanOrEqualTo", json!({ "minimum": minimum }))
 }
 pub fn is_less_than(exclusive_maximum: f64) -> Check {
-    effect("isLessThan", json!({ "exclusiveMaximum": exclusive_maximum }))
+    effect(
+        "isLessThan",
+        json!({ "exclusiveMaximum": exclusive_maximum }),
+    )
 }
 pub fn is_less_than_or_equal_to(maximum: f64) -> Check {
     effect("isLessThanOrEqualTo", json!({ "maximum": maximum }))
 }
 pub fn is_between(minimum: f64, maximum: f64) -> Check {
-    effect("isBetween", json!({ "minimum": minimum, "maximum": maximum }))
+    effect(
+        "isBetween",
+        json!({ "minimum": minimum, "maximum": maximum }),
+    )
 }
 pub fn is_multiple_of(divisor: f64) -> Check {
     effect("isMultipleOf", json!({ "divisor": divisor }))
@@ -145,10 +160,16 @@ pub fn is_max_size(max: usize) -> Check {
 }
 /// Bounds for a bigint, in decimal form (Effect persists bigints as strings).
 pub fn is_between_big_int(minimum: impl ToString, maximum: impl ToString) -> Check {
-    effect("isBetweenBigInt", json!({ "minimum": minimum.to_string(), "maximum": maximum.to_string() }))
+    effect(
+        "isBetweenBigInt",
+        json!({ "minimum": minimum.to_string(), "maximum": maximum.to_string() }),
+    )
 }
 pub fn is_greater_than_or_equal_to_big_int(minimum: impl ToString) -> Check {
-    effect("isGreaterThanOrEqualToBigInt", json!({ "minimum": minimum.to_string() }))
+    effect(
+        "isGreaterThanOrEqualToBigInt",
+        json!({ "minimum": minimum.to_string() }),
+    )
 }
 
 /// Parses a JSON payload, for generated code that spells a check by id.

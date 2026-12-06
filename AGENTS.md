@@ -18,6 +18,10 @@ Rust does not need what Effect did to TypeScript. It is a powerful language that
 
 rustc is slow, and it must not get in the way of our work. We make builds, compiles and tests as fast as they can be, and your changes should show that. We also do not slow down the developers who use rsfx: depending on it should cost their build little.
 
+### 4. Shaped like Effect
+
+We like to keep rsfx close to Effect. Packages and the split between them always match: `effect/rpc` is `rsfx-rpc`, and a feature lives in the crate of the Effect package it comes from. Inside a crate, use Effect's file names, type names and logic where they make sense for what we are doing (`RpcServer.ts` as `rpc_server.rs`), and don't force them where they don't. This makes rsfx easier to write, because we know where code belongs by where it lives in Effect. It makes rsfx easier to use, because every user already knows Effect and finds things where they expect.
+
 ## A note from ilai
 
 I like ambitious ideas, simple systems, and software that feels obvious. Do not preserve complexity just because it already exists. Do not introduce machinery because it looks architecturally impressive. Understand the real constraint, then fight for the smallest model that makes the correct behavior unsurprising.
@@ -58,9 +62,15 @@ Most code changes do not need an internal documentation change. Agents can read 
 
 ## Where code lives
 
-- `crates/rsfx` - Rust. The core: `Exit`, `Cause`, `Redacted`, `Scope`. Imports none of our crates.
-- `crates/rsfx-rpc` - Rust. The wire, the server and the client.
-- `crates/rsfx-macros` - Rust. Derives and the RPC attribute. Keep it thin: macros are the slowest thing to compile.
+Each crate mirrors one Effect package or subpath (principle 4):
+
+- `crates/rsfx` - `effect`. The core: `Exit`, `Cause`, `Redacted`, `Scope`, `Schema`. Re-exports the `Schema` derive behind its `derive` feature, the way serde does.
+- `crates/rsfx-rpc` - `effect/rpc`. The wire, the server and the client.
+- `crates/rsfx-socket` - `effect/socket`. Sockets over websockets and any open byte stream.
+- `crates/rsfx-http` - `effect/http`. HTTP server, client, router and trace context.
+- `crates/rsfx-http-api` - `effect/http-api`.
+- `crates/rsfx-macros` - ours. Derives and the RPC attribute. Keep it thin: macros are the slowest thing to compile.
+- `crates/rsfx-cli` - ours. The `rsfx` command.
 - `conformance/` - TypeScript. The tests against real `effect@4.2.0`.
 - `scripts/` - TypeScript run with plain `node`. Repo tooling.
 - `.repos/` - vendored read-only references: `effect`, `tokio`, and Rust's standard library. Never edit or import from them (`vp run sync:repos` updates them; if sparse-checked-out, read via `git show origin/main:.repos/<path>`).

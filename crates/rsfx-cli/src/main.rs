@@ -45,15 +45,22 @@ impl Args {
         let command = raw.next().ok_or(USAGE)?;
         let mut options = Vec::new();
         while let Some(flag) = raw.next() {
-            let name = flag.strip_prefix("--").ok_or_else(|| format!("unexpected argument `{flag}`\n\n{USAGE}"))?;
-            let value = raw.next().ok_or_else(|| format!("`--{name}` needs a value"))?;
+            let name = flag
+                .strip_prefix("--")
+                .ok_or_else(|| format!("unexpected argument `{flag}`\n\n{USAGE}"))?;
+            let value = raw
+                .next()
+                .ok_or_else(|| format!("`--{name}` needs a value"))?;
             options.push((name.to_string(), value));
         }
         Ok(Self { command, options })
     }
 
     fn get(&self, name: &str) -> Option<&str> {
-        self.options.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+        self.options
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
     }
 }
 
@@ -64,7 +71,11 @@ fn run(raw: Vec<String>) -> Result<(), String> {
             let export = match (args.get("from"), args.get("doc")) {
                 (Some(module), None) => {
                     let mut dump = vec!["dump".to_string(), module.to_string()];
-                    dump.extend(args.get("names").into_iter().flat_map(|names| names.split(',').map(str::to_string)));
+                    dump.extend(
+                        args.get("names")
+                            .into_iter()
+                            .flat_map(|names| names.split(',').map(str::to_string)),
+                    );
                     node_codegen(&args, &dump, None)?
                 }
                 (None, Some(path)) => read(path)?,
@@ -87,7 +98,9 @@ fn run(raw: Vec<String>) -> Result<(), String> {
         other => return Err(format!("unknown command `{other}`\n\n{USAGE}")),
     };
     match args.get("out") {
-        Some(path) => std::fs::write(path, output).map_err(|error| format!("cannot write {path}: {error}")),
+        Some(path) => {
+            std::fs::write(path, output).map_err(|error| format!("cannot write {path}: {error}"))
+        }
         None => {
             print!("{output}");
             Ok(())
@@ -101,13 +114,18 @@ fn read(path: &str) -> Result<String, String> {
 
 /// Rust source for an export: `{ names, representations, references }`.
 fn generate_rust(export: &str) -> Result<String, String> {
-    let json: serde_json::Value = serde_json::from_str(export).map_err(|error| format!("the document is not JSON: {error}"))?;
-    let names: Vec<String> = serde_json::from_value(json["names"].clone()).map_err(|_| "the document has no `names` list".to_string())?;
-    let document: MultiDocument =
-        serde_json::from_value(json).map_err(|error| format!("the document is not an Effect MultiDocument: {error}"))?;
+    let json: serde_json::Value = serde_json::from_str(export)
+        .map_err(|error| format!("the document is not JSON: {error}"))?;
+    let names: Vec<String> = serde_json::from_value(json["names"].clone())
+        .map_err(|_| "the document has no `names` list".to_string())?;
+    let document: MultiDocument = serde_json::from_value(json)
+        .map_err(|error| format!("the document is not an Effect MultiDocument: {error}"))?;
     rsfx::codegen::generate(&document, &names).map_err(|errors| {
         let lines: Vec<String> = errors.iter().map(|error| format!("  {error}")).collect();
-        format!("cannot generate Rust for every schema:\n{}", lines.join("\n"))
+        format!(
+            "cannot generate Rust for every schema:\n{}",
+            lines.join("\n")
+        )
     })
 }
 
@@ -117,7 +135,10 @@ fn run_example(example: &str, package: Option<&str>) -> Result<String, String> {
     if let Some(package) = package {
         command.args(["--package", package]);
     }
-    let output = command.stderr(Stdio::inherit()).output().map_err(|error| format!("cannot run cargo: {error}"))?;
+    let output = command
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| format!("cannot run cargo: {error}"))?;
     if !output.status.success() {
         return Err(format!("`cargo run --example {example}` failed"));
     }
@@ -132,18 +153,33 @@ fn node_codegen(args: &Args, arguments: &[String], stdin: Option<&str>) -> Resul
     let mut child = Command::new("node")
         .arg(&cli)
         .args(arguments)
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|error| format!("cannot run node: {error}"))?;
     if let Some(input) = stdin {
         use std::io::Write;
-        child.stdin.take().expect("piped").write_all(input.as_bytes()).map_err(|error| error.to_string())?;
+        child
+            .stdin
+            .take()
+            .expect("piped")
+            .write_all(input.as_bytes())
+            .map_err(|error| error.to_string())?;
     }
-    let output = child.wait_with_output().map_err(|error| error.to_string())?;
+    let output = child
+        .wait_with_output()
+        .map_err(|error| error.to_string())?;
     if !output.status.success() {
-        return Err(format!("`{} {}` failed", cli.display(), arguments.join(" ")));
+        return Err(format!(
+            "`{} {}` failed",
+            cli.display(),
+            arguments.join(" ")
+        ));
     }
     String::from_utf8(output.stdout).map_err(|_| "@rsfx/codegen printed non-UTF-8 output".into())
 }
@@ -151,7 +187,10 @@ fn node_codegen(args: &Args, arguments: &[String], stdin: Option<&str>) -> Resul
 /// `@rsfx/codegen`'s CLI, looked up from the current directory upward.
 fn find_codegen() -> Result<PathBuf, String> {
     let start = std::env::current_dir().map_err(|error| error.to_string())?;
-    let candidates = [Path::new("node_modules/@rsfx/codegen/src/cli.ts"), Path::new("packages/codegen/src/cli.ts")];
+    let candidates = [
+        Path::new("node_modules/@rsfx/codegen/src/cli.ts"),
+        Path::new("packages/codegen/src/cli.ts"),
+    ];
     for directory in start.ancestors() {
         for candidate in candidates {
             let path = directory.join(candidate);

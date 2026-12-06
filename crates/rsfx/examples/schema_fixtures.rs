@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use std::io::BufRead;
 
 use rsfx::Redacted;
-use rsfx::schema::{self, BigInt, DateTimeUtc, Export, Schema, StringInt, TaggedOption, Uint8Array};
+use rsfx::schema::{
+    self, BigInt, DateTimeUtc, Export, Schema, StringInt, TaggedOption, Uint8Array,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Schema, Serialize, Deserialize)]
@@ -84,9 +86,13 @@ struct Wire {
     pair: (String, u8),
 }
 
-fn roundtrip<T: Schema + Serialize + serde::de::DeserializeOwned + 'static>(text: &str) -> Result<String, String> {
+fn roundtrip<T: Schema + Serialize + serde::de::DeserializeOwned + 'static>(
+    text: &str,
+) -> Result<String, String> {
     let value: T = schema::decode_str(text).map_err(|error| error.to_string())?;
-    schema::encode(&value).map(|json| json.to_string()).map_err(|error| error.to_string())
+    schema::encode(&value)
+        .map(|json| json.to_string())
+        .map_err(|error| error.to_string())
 }
 
 fn main() {

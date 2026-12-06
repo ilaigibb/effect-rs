@@ -1,0 +1,114 @@
+//! An HTTP/1.1 server on hyper. Every request runs inside its caller's trace span, a panicking
+//! handler answers an empty 500 (Effect's answer to a defect), and when a client disconnects
+//! hyper drops the handler's future, which is how an in-flight handler is interrupted.
+
+use std::convert::Infallible;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::panic::AssertUnwindSafe;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use http::{Request, Response, StatusCode};
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+use tokio::net::{TcpListener, ToSocketAddrs};
+use tokio::task::JoinSet;
+
+use crate::Body;
+use crate::http_trace_context::{self, SpanContext};
+
+/// Something that answers requests.
+pub trait Handler: Clone + Send + Sync + 'static {
+    fn call(&self, request: Request<Body>)
+    -> impl Future<Output = Response<Body>> + Send + 'static;
+}
+
+impl<F, Fut> Handler for F
+where
+    F: Fn(Request<Body>) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Response<Body>> + Send + 'static,
+{
+    fn call(
+        &self,
+        request: Request<Body>,
+    ) -> impl Future<Output = Response<Body>> + Send + 'static {
+        self(request)
+    }
+}
+
+pub struct HttpServer {
+    listener: TcpListener,
+}
+
+impl HttpServer {
+    /// Binds a listener. Use port 0 for an ephemeral port and read it from [`Self::local_addr`].
+    pub async fn bind(addr: impl ToSocketAddrs) -> std::io::Result<Self> {
+        Ok(Self {
+            listener: TcpListener::bind(addr).await?,
+        })
+    }
+
+    pub fn from_listener(listener: TcpListener) -> Self {
+        Self { listener }
+    }
+
+    pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+
+    /// Serves until the returned future is dropped, which also closes every open connection.
+    pub async fn serve(self, handler: impl Handler) -> std::io::Result<()> {
+        let mut connections = JoinSet::new();
+        loop {
+            let (stream, _) = tokio::select! {
+                accepted = self.listener.accept() => accepted?,
+                Some(_) = connections.join_next(), if !connections.is_empty() => continue,
+            };
+            let handler = handler.clone();
+            connections.spawn(async move {
+                let service = service_fn(move |request: Request<hyper::body::Incoming>| {
+                    let handler = handler.clone();
+                    async move { Ok::<_, Infallible>(respond(handler, request.map(Body::from)).await) }
+                });
+                let connection = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .with_upgrades();
+                if let Err(error) = connection.await {
+                    tracing::debug!(%error, "http connection closed with an error");
+                }
+            });
+        }
+    }
+}
+
+async fn respond(handler: impl Handler, request: Request<Body>) -> Response<Body> {
+    let span = SpanContext::child_of(SpanContext::from_headers(request.headers()).as_ref());
+    let response = CatchUnwind(Box::pin(handler.call(request)));
+    match http_trace_context::scope(span, response).await {
+        Ok(response) => response,
+        Err(()) => empty(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+pub(crate) fn empty(status: StatusCode) -> Response<Body> {
+    let mut response = Response::new(Body::empty());
+    *response.status_mut() = status;
+    response
+}
+
+/// Turns a panic while polling into `Err(())`; the panic hook has already reported it.
+struct CatchUnwind<F>(Pin<Box<F>>);
+
+impl<F: Future> Future for CatchUnwind<F> {
+    type Output = Result<F::Output, ()>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let inner = self.0.as_mut();
+        match std::panic::catch_unwind(AssertUnwindSafe(|| inner.poll(cx))) {
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(_) => Poll::Ready(Err(())),
+        }
+    }
+}

@@ -10,13 +10,17 @@ use serde_json::{Value, json};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [input, out_dir] = args.as_slice() else { panic!("usage: eval_codegen <input.json> <out-dir>") };
-    let items: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(input).expect("input")).expect("JSON");
+    let [input, out_dir] = args.as_slice() else {
+        panic!("usage: eval_codegen <input.json> <out-dir>")
+    };
+    let items: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(input).expect("input")).expect("JSON");
     std::fs::create_dir_all(out_dir).expect("out dir");
     let mut report = Vec::new();
     for item in items {
         let unit = item["unit"].as_str().expect("unit");
-        let names: Vec<String> = serde_json::from_value(item["export"]["names"].clone()).expect("names");
+        let names: Vec<String> =
+            serde_json::from_value(item["export"]["names"].clone()).expect("names");
         let document: MultiDocument = match serde_json::from_value(item["export"].clone()) {
             Ok(document) => document,
             Err(error) => {
@@ -48,7 +52,10 @@ fn main() {
         }
         if !keep.is_empty() {
             let kept = MultiDocument {
-                representations: keep.iter().map(|&index| document.representations[index].clone()).collect(),
+                representations: keep
+                    .iter()
+                    .map(|&index| document.representations[index].clone())
+                    .collect(),
                 references: document.references.clone(),
             };
             let kept_names: Vec<String> = keep.iter().map(|&index| names[index].clone()).collect();
@@ -63,7 +70,10 @@ fn main() {
                 Err(errors) => {
                     // Roots that generate alone but not together: report them all with the shared error.
                     let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
-                    failed.extend(keep.iter().map(|index| json!({ "index": index, "errors": errors })));
+                    failed.extend(
+                        keep.iter()
+                            .map(|index| json!({ "index": index, "errors": errors })),
+                    );
                 }
             }
         }
