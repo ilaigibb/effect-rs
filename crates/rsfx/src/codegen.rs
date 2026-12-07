@@ -72,6 +72,80 @@ pub fn generate_module(
     }
 }
 
+/// [`generate_module`] for roots that need no name of their own: a root that would be a newtype or
+/// an alias is its plain Rust type instead (`Vec<Todo>`, `String`, `Todo`). Gives the module and
+/// each root's type.
+/// A root that holds a `Schema.Number` keeps its newtype, whose number codec sends `NaN` and the
+/// infinities as Effect does; plain serde would send `null`.
+pub fn generate_types(
+    document: &MultiDocument,
+    names: &[String],
+    external: &HashMap<String, String>,
+) -> std::result::Result<(String, Vec<String>), Vec<CodegenError>> {
+    let mut generator = Generator::new(document);
+    generator.reference_names.extend(external.clone());
+    let mut errors = Vec::new();
+    let mut types = Vec::new();
+    let items: Vec<String> = names.iter().map(|name| generator.allocate(name)).collect();
+    for ((name, item), representation) in names.iter().zip(items).zip(&document.representations) {
+        if item != pascal_case(name) {
+            let message = format!(
+                "another root already takes the Rust name `{}`",
+                pascal_case(name)
+            );
+            errors.push(CodegenError {
+                path: name.clone(),
+                message,
+            });
+            continue;
+        }
+        let named = match representation {
+            Representation::Objects {
+                property_signatures,
+                index_signatures,
+                ..
+            } => !property_signatures.is_empty() || index_signatures.is_empty(),
+            Representation::Union { .. }
+            | Representation::Enum { .. }
+            | Representation::TemplateLiteral { .. }
+            | Representation::Literal {
+                literal: LiteralValue::String(_),
+                ..
+            } => true,
+            _ => false,
+        };
+        let result = match named {
+            true => generator.root(&item, name, representation).map(|()| item),
+            false => generator
+                .map(representation, &item, true, name)
+                .map(|mapped| match mapped.checks.is_empty() && !holds_numbers(&mapped.ty) {
+                    true => mapped.ty,
+                    false => {
+                        let checks = match mapped.checks.is_empty() {
+                            true => String::new(),
+                            false => format!("#[schema(check({}))]\n", mapped.checks.join(", ")),
+                        };
+                        let derives = generator.newtype_derives(&item, &mapped.ty);
+                        generator.items.push(format!(
+                            "{derives}\n#[serde(transparent)]\n{checks}pub struct {item}({}pub {});\n",
+                            value_attrs(mapped.wide, &mapped.ty),
+                            mapped.ty
+                        ));
+                        item
+                    }
+                }),
+        };
+        match result {
+            Ok(ty) => types.push(ty),
+            Err(error) => errors.push(error),
+        }
+    }
+    match errors.is_empty() {
+        true => Ok((generator.finish(), types)),
+        false => Err(errors),
+    }
+}
+
 /// What a representation maps to: a Rust type, plus checks that must sit on this exact node.
 struct Mapped {
     ty: String,
@@ -1227,7 +1301,8 @@ fn variant_label(
     references: &BTreeMap<String, Representation>,
 ) -> String {
     match member {
-        Representation::Reference { .. } => ty.to_string(),
+        // A type from another module is a path; the variant takes its name.
+        Representation::Reference { .. } => ty.rsplit("::").next().unwrap_or(ty).to_string(),
         _ => match resolve(member, references) {
             Representation::String { .. } => "String".into(),
             Representation::Number(_) => "Number".into(),
@@ -1385,5 +1460,25 @@ mod tests {
         let errors = generate(&document, &["Meeting".into()]).unwrap_err();
         assert_eq!(errors[0].path, "Meeting.when");
         assert!(errors[0].message.contains("effect/schema/Duration"));
+    }
+
+    #[test]
+    fn unnamed_roots_are_plain_types_unless_they_hold_numbers() {
+        let document = document(serde_json::json!({
+            "representations": [
+                { "_tag": "Arrays", "checks": [], "elements": [], "rest": [{ "_tag": "Reference", "$ref": "Todo" }] },
+                { "_tag": "Number", "checks": [] },
+                { "_tag": "Objects", "checks": [], "indexSignatures": [], "propertySignatures": [] }
+            ],
+            "references": {}
+        }));
+        let external = HashMap::from([("Todo".to_string(), "crate::todos::Todo".to_string())]);
+        let names = ["ListSuccess".into(), "CountSuccess".into(), "Ping".into()];
+        let (module, types) = generate_types(&document, &names, &external).unwrap();
+        assert_eq!(types, ["Vec<crate::todos::Todo>", "CountSuccess", "Ping"]);
+        assert!(module.contains(
+            "pub struct CountSuccess(#[serde(with = \"::rsfx::schema::number\")] pub f64);"
+        ));
+        assert!(!module.contains("ListSuccess"));
     }
 }
