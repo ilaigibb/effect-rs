@@ -203,8 +203,12 @@ impl<T: Schema> OptionalField for Option<T> {
 
 /// The document of one type.
 pub fn document<T: Schema + ?Sized>() -> Document {
+    document_of(T::representation)
+}
+
+fn document_of(describe: fn(&mut DocumentBuilder) -> Representation) -> Document {
     let mut builder = DocumentBuilder::new();
-    let representation = T::representation(&mut builder);
+    let representation = describe(&mut builder);
     Document {
         representation,
         references: builder.into_references(),
@@ -226,8 +230,12 @@ impl Export {
     }
 
     /// Adds `T` under the name the other language should use for it.
-    pub fn schema<T: Schema + ?Sized>(mut self, name: &str) -> Self {
-        let representation = T::representation(&mut self.builder);
+    pub fn schema<T: Schema + ?Sized>(self, name: &str) -> Self {
+        self.push(name, T::representation)
+    }
+
+    fn push(mut self, name: &str, describe: fn(&mut DocumentBuilder) -> Representation) -> Self {
+        let representation = describe(&mut self.builder);
         self.names.push(name.to_string());
         self.representations.push(representation);
         self
@@ -284,20 +292,37 @@ fn serde_error(error: serde_json::Error) -> SchemaError {
 /// Decodes a JSON value the way Effect's `Schema.decodeUnknown(Schema.toCodecJson(schema))` would:
 /// the value must satisfy every rule of `T`'s schema, then serde builds it.
 pub fn decode<T: Schema + DeserializeOwned + 'static>(value: Value) -> Result<T, SchemaError> {
-    let decoded = cached_parser(TypeId::of::<T>(), document::<T>)?.decode(&value)?;
-    serde_json::from_value(decoded).map_err(serde_error)
+    match serde_json::from_value(accepted(TypeId::of::<T>(), document::<T>, value)?) {
+        Ok(decoded) => Ok(decoded),
+        Err(error) => Err(serde_error(error)),
+    }
+}
+
+/// What Effect keeps of `value`, if `T`'s schema accepts it.
+fn accepted(id: TypeId, document: fn() -> Document, value: Value) -> Result<Value, SchemaError> {
+    cached_parser(id, document)?.decode(&value)
 }
 
 /// [`decode`] from JSON text.
 pub fn decode_str<T: Schema + DeserializeOwned + 'static>(text: &str) -> Result<T, SchemaError> {
-    decode(serde_json::from_str(text).map_err(serde_error)?)
+    decode(parse(text)?)
+}
+
+fn parse(text: &str) -> Result<Value, SchemaError> {
+    serde_json::from_str(text).map_err(serde_error)
 }
 
 /// Encodes to JSON and checks the result against `T`'s schema, so Rust never sends a value Effect
 /// would reject (an out-of-range integer, a non-finite number, a failed check).
 pub fn encode<T: Schema + Serialize + 'static>(value: &T) -> Result<Value, SchemaError> {
-    let json = serde_json::to_value(value).map_err(serde_error)?;
-    cached_parser(TypeId::of::<T>(), document::<T>)?.validate(&json)?;
+    match serde_json::to_value(value) {
+        Ok(json) => validated(TypeId::of::<T>(), document::<T>, json),
+        Err(error) => Err(serde_error(error)),
+    }
+}
+
+fn validated(id: TypeId, document: fn() -> Document, json: Value) -> Result<Value, SchemaError> {
+    cached_parser(id, document)?.validate(&json)?;
     Ok(json)
 }
 

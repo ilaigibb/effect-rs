@@ -35,7 +35,7 @@ fn invalid(message: impl Into<String>) -> SchemaError {
 }
 
 /// Prefixes `segment` (`["key"]` or `[0]`) to the error's path, as the parser writes paths.
-fn at(error: SchemaError, segment: impl std::fmt::Display) -> SchemaError {
+fn at(error: SchemaError, segment: &dyn std::fmt::Display) -> SchemaError {
     match error {
         SchemaError::Invalid { path, message } => SchemaError::Invalid {
             path: format!("[{segment}]{path}"),
@@ -50,70 +50,116 @@ fn key_segment(key: &str) -> String {
 }
 
 /// The fields of a JSON object being decoded into a struct or a struct variant.
-pub struct Object(Map<String, Value>);
+///
+/// A failed read gives `None` and keeps its error for [`Object::error`], so generated decoders
+/// branch with `let ... else` instead of `?`, which would instantiate `Try` glue per field type.
+pub struct Object {
+    entries: Map<String, Value>,
+    error: Option<SchemaError>,
+}
 
+// The generic methods are instantiated for every field type of every generated type, so each is a
+// call to `T`'s codec around non-generic work, with no closures or iterator adapters.
 impl Object {
     pub fn new(json: Value) -> Result<Self, SchemaError> {
-        match json {
-            Value::Object(object) => Ok(Self(object)),
-            _ => Err(invalid("Expected object")),
-        }
+        entries(json).map(|entries| Self {
+            entries,
+            error: None,
+        })
+    }
+
+    fn fail(&mut self, error: SchemaError) {
+        self.error.get_or_insert(error);
     }
 
     /// A required key. A missing key reads as `null`, so it decodes only into an `Option`.
-    pub fn required<T: JsonCodec>(&mut self, key: &str) -> Result<T, SchemaError> {
-        match self.0.remove(key) {
-            Some(json) => T::from_json(json).map_err(|error| at(error, key_segment(key))),
-            None => T::from_json(Value::Null)
-                .map_err(|_| at(invalid("Missing key"), key_segment(key))),
+    pub fn required<T: JsonCodec>(&mut self, key: &str) -> Option<T> {
+        let json = self.entries.remove(key);
+        let present = json.is_some();
+        match T::from_json(json.unwrap_or(Value::Null)) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.fail(field_error(error, key, present));
+                None
+            }
         }
     }
 
     /// `Schema.optional(T)`: a missing key and `null` (JSON's `undefined`) are both `None`.
-    pub fn optional<T: JsonCodec>(&mut self, key: &str) -> Result<Option<T>, SchemaError> {
-        match self.0.remove(key) {
-            None | Some(Value::Null) => Ok(None),
-            Some(json) => T::from_json(json)
-                .map(Some)
-                .map_err(|error| at(error, key_segment(key))),
+    pub fn optional<T: JsonCodec>(&mut self, key: &str) -> Option<Option<T>> {
+        match self.entries.remove(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(json) => self.present(key, json),
         }
     }
 
     /// `Schema.optionalKey(T)`: only a missing key is `None`; a present `null` is `T`'s.
-    pub fn optional_key<T: JsonCodec>(&mut self, key: &str) -> Result<Option<T>, SchemaError> {
-        match self.0.remove(key) {
-            None => Ok(None),
-            Some(json) => T::from_json(json)
-                .map(Some)
-                .map_err(|error| at(error, key_segment(key))),
+    pub fn optional_key<T: JsonCodec>(&mut self, key: &str) -> Option<Option<T>> {
+        match self.entries.remove(key) {
+            None => Some(None),
+            Some(json) => self.present(key, json),
+        }
+    }
+
+    fn present<T: JsonCodec>(&mut self, key: &str, json: Value) -> Option<Option<T>> {
+        match T::from_json(json) {
+            Ok(value) => Some(Some(value)),
+            Err(error) => {
+                self.fail(field_error(error, key, true));
+                None
+            }
         }
     }
 
     /// Checks a struct's tag key holds `expected`.
-    pub fn tag(&mut self, key: &str, expected: &str) -> Result<(), SchemaError> {
-        match self.0.remove(key) {
-            Some(Value::String(tag)) if tag == expected => Ok(()),
-            _ => Err(at(invalid(format!("Expected {expected:?}")), key_segment(key))),
+    pub fn tag(&mut self, key: &str, expected: &str) {
+        match self.entries.remove(key) {
+            Some(Value::String(tag)) if tag == expected => {}
+            _ => self.fail(at(invalid(format!("Expected {expected:?}")), &key_segment(key))),
         }
     }
 
     /// The tag of an internally tagged enum.
     pub fn take_tag(&mut self, key: &str) -> Result<String, SchemaError> {
-        match self.0.remove(key) {
+        match self.entries.remove(key) {
             Some(Value::String(tag)) => Ok(tag),
-            _ => Err(at(invalid("Expected string"), key_segment(key))),
+            _ => Err(at(invalid("Expected string"), &key_segment(key))),
         }
     }
 
     /// Every key not taken yet, for an index signature (a record) beside named fields.
-    pub fn rest<T: JsonCodec>(&mut self) -> Result<T, SchemaError> {
-        T::from_json(Value::Object(std::mem::take(&mut self.0)))
+    pub fn rest<T: JsonCodec>(&mut self) -> Option<T> {
+        match T::from_json(Value::Object(std::mem::take(&mut self.entries))) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.fail(error);
+                None
+            }
+        }
+    }
+
+    /// The first failed read; for the arm where some read gave `None`.
+    pub fn error(self) -> SchemaError {
+        self.error
+            .unwrap_or_else(|| invalid("Expected an object of this shape"))
+    }
+
+    /// `Ok` unless a read failed, for objects with no fields to build.
+    pub fn finish(self) -> Result<(), SchemaError> {
+        self.error.map_or(Ok(()), Err)
+    }
+}
+
+fn field_error(error: SchemaError, key: &str, present: bool) -> SchemaError {
+    match present {
+        true => at(error, &key_segment(key)),
+        false => at(invalid("Missing key"), &key_segment(key)),
     }
 }
 
 /// An unknown tag of an internally tagged enum.
 pub fn unknown_tag(key: &str, tag: &str) -> SchemaError {
-    at(invalid(format!("Unexpected tag {tag:?}")), key_segment(key))
+    at(invalid(format!("Unexpected tag {tag:?}")), &key_segment(key))
 }
 
 /// Builds the JSON object of a struct or a struct variant, keys in field order.
@@ -130,13 +176,17 @@ impl Writer {
     }
 
     pub fn required<T: JsonCodec>(&mut self, key: &str, value: &T) {
-        self.0.insert(key.to_string(), value.to_json());
+        self.put(key, value.to_json());
+    }
+
+    fn put(&mut self, key: &str, json: Value) {
+        self.0.insert(key.to_string(), json);
     }
 
     /// An optional key: `None` leaves it out.
     pub fn optional<T: JsonCodec>(&mut self, key: &str, value: &Option<T>) {
         if let Some(value) = value {
-            self.0.insert(key.to_string(), value.to_json());
+            self.put(key, value.to_json());
         }
     }
 
@@ -189,7 +239,10 @@ pub fn serialize<T: JsonCodec, S: Serializer>(value: &T, serializer: S) -> Resul
 pub fn deserialize<'de, T: JsonCodec, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<T, D::Error> {
-    T::from_json(Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    match T::from_json(Value::deserialize(deserializer)?) {
+        Ok(value) => Ok(value),
+        Err(error) => Err(serde::de::Error::custom(error)),
+    }
 }
 
 /// The schemas of one generated module: `{ nodes, references }`, parsed on first use. Node `i` is
@@ -356,7 +409,10 @@ impl<T: JsonCodec> JsonCodec for Option<T> {
         }
     }
     fn to_json(&self) -> Value {
-        self.as_ref().map_or(Value::Null, T::to_json)
+        match self {
+            Some(value) => value.to_json(),
+            None => Value::Null,
+        }
     }
 }
 
@@ -369,20 +425,43 @@ impl<T: JsonCodec> JsonCodec for Box<T> {
     }
 }
 
+fn items(json: Value) -> Result<Vec<Value>, SchemaError> {
+    match json {
+        Value::Array(items) => Ok(items),
+        _ => Err(invalid("Expected array")),
+    }
+}
+
+fn entries(json: Value) -> Result<Map<String, Value>, SchemaError> {
+    match json {
+        Value::Object(entries) => Ok(entries),
+        _ => Err(invalid("Expected object")),
+    }
+}
+
 impl<T: JsonCodec> JsonCodec for Vec<T> {
     fn from_json(json: Value) -> Result<Self, SchemaError> {
-        match json {
-            Value::Array(items) => items
-                .into_iter()
-                .enumerate()
-                .map(|(index, item)| T::from_json(item).map_err(|error| at(error, index)))
-                .collect(),
-            _ => Err(invalid("Expected array")),
+        let items = items(json)?;
+        let mut out = Vec::with_capacity(items.len());
+        for (index, item) in items.into_iter().enumerate() {
+            match T::from_json(item) {
+                Ok(value) => out.push(value),
+                Err(error) => return Err(at(error, &index)),
+            }
         }
+        Ok(out)
     }
     fn to_json(&self) -> Value {
-        Value::Array(self.iter().map(T::to_json).collect())
+        slice_to_json(self)
     }
+}
+
+fn slice_to_json<T: JsonCodec>(values: &[T]) -> Value {
+    let mut items = Vec::with_capacity(values.len());
+    for value in values {
+        items.push(value.to_json());
+    }
+    Value::Array(items)
 }
 
 impl<T: JsonCodec> JsonCodec for NonEmptyArray<T> {
@@ -390,36 +469,40 @@ impl<T: JsonCodec> JsonCodec for NonEmptyArray<T> {
         Self::new(Vec::from_json(json)?).ok_or_else(|| invalid("Expected a non-empty array"))
     }
     fn to_json(&self) -> Value {
-        Value::Array(self.iter().map(T::to_json).collect())
+        slice_to_json(self)
     }
 }
 
 /// `Schema.Record(K, V)`: keys are JSON object keys, so `K` reads from and writes to a string.
 impl<K: JsonCodec + Ord, V: JsonCodec> JsonCodec for BTreeMap<K, V> {
     fn from_json(json: Value) -> Result<Self, SchemaError> {
-        match json {
-            Value::Object(entries) => entries
-                .into_iter()
-                .map(|(key, value)| {
-                    let segment = key_segment(&key);
-                    Ok((
-                        K::from_json(Value::String(key)).map_err(|error| at(error, &segment))?,
-                        V::from_json(value).map_err(|error| at(error, &segment))?,
-                    ))
-                })
-                .collect(),
-            _ => Err(invalid("Expected object")),
+        let mut out = BTreeMap::new();
+        for (key, value) in entries(json)? {
+            let segment = key_segment(&key);
+            let key = match K::from_json(Value::String(key)) {
+                Ok(key) => key,
+                Err(error) => return Err(at(error, &segment)),
+            };
+            match V::from_json(value) {
+                Ok(value) => out.insert(key, value),
+                Err(error) => return Err(at(error, &segment)),
+            };
         }
+        Ok(out)
     }
     fn to_json(&self) -> Value {
-        let entries = self.iter().map(|(key, value)| {
-            let key = match key.to_json() {
-                Value::String(key) => key,
-                other => other.to_string(),
-            };
-            (key, value.to_json())
-        });
-        Value::Object(entries.collect())
+        let mut entries = Map::new();
+        for (key, value) in self {
+            entries.insert(object_key(key.to_json()), value.to_json());
+        }
+        Value::Object(entries)
+    }
+}
+
+fn object_key(json: Value) -> String {
+    match json {
+        Value::String(key) => key,
+        other => other.to_string(),
     }
 }
 
@@ -430,7 +513,7 @@ macro_rules! tuple {
                 match json {
                     Value::Array(items) if items.len() == $len => {
                         let mut items = items.into_iter();
-                        Ok(($($name::from_json(items.next().unwrap_or_default()).map_err(|error| at(error, $index))?,)+))
+                        Ok(($($name::from_json(items.next().unwrap_or_default()).map_err(|error| at(error, &$index))?,)+))
                     }
                     _ => Err(invalid(concat!("Expected an array of ", $len))),
                 }
@@ -498,7 +581,10 @@ impl<T: JsonCodec> JsonCodec for TaggedOption<T> {
         let mut object = Object::new(json)?;
         match object.take_tag("_tag")?.as_str() {
             "None" => Ok(TaggedOption::None),
-            "Some" => object.required("value").map(TaggedOption::Some),
+            "Some" => match object.required("value") {
+                Some(value) => Ok(TaggedOption::Some(value)),
+                None => Err(object.error()),
+            },
             other => Err(unknown_tag("_tag", other)),
         }
     }
@@ -579,12 +665,14 @@ mod tests {
     #[test]
     fn optional_and_optional_key_read_null_differently() {
         let mut object = Object::new(json!({ "a": null, "b": null })).unwrap();
-        assert_eq!(object.optional::<String>("a").unwrap(), None);
+        assert_eq!(object.optional::<String>("a"), Some(None));
         // `optionalKey(NullOr(T))`: a present `null` is kept apart from a missing key.
-        assert_eq!(object.optional_key::<Option<String>>("b").unwrap(), Some(None));
-        assert_eq!(object.optional_key::<Option<String>>("c").unwrap(), None);
-        let error = object.required::<String>("d").unwrap_err();
-        assert_eq!(error.to_string(), "Missing key\n  at [\"d\"]");
+        assert_eq!(object.optional_key::<Option<String>>("b"), Some(Some(None)));
+        assert_eq!(object.optional_key::<Option<String>>("c"), Some(None));
+        assert_eq!(object.required::<String>("d"), None);
+        assert_eq!(object.required::<String>("e"), None);
+        // The first failed read is the one reported.
+        assert_eq!(object.error().to_string(), "Missing key\n  at [\"d\"]");
     }
 
     #[test]
