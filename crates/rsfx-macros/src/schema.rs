@@ -506,6 +506,12 @@ fn struct_body(wire_name: &str, fields: &Fields, serde: &SerdeAttrs) -> syn::Res
 fn enum_body(data: &syn::DataEnum, serde: &SerdeAttrs) -> syn::Result<TokenStream> {
     let mut members = Vec::new();
     for variant in &data.variants {
+        if let Some(attr) = variant.attrs.iter().find(|attr| attr.path().is_ident("schema")) {
+            return Err(syn::Error::new(
+                attr.span(),
+                "`#[schema(...)]` does not apply to a variant; put it on the variant's field, e.g. `Number(#[schema(safe_int)] i64)`",
+            ));
+        }
         let variant_serde = serde_attrs(&variant.attrs)?;
         if variant_serde.skip {
             continue;
@@ -586,4 +592,20 @@ fn enum_body(data: &syn::DataEnum, serde: &SerdeAttrs) -> syn::Result<TokenStrea
     Ok(quote!(::rsfx::schema::Representation::union(
         ::std::vec![#(#members),*]
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn schema_attributes_on_variants_fail_loudly() {
+        let input = syn::parse_quote! {
+            enum Count {
+                #[schema(safe_int)]
+                Number(i64),
+                Text(String),
+            }
+        };
+        let error = super::expand(&input).unwrap_err().to_string();
+        assert!(error.contains("put it on the variant's field"), "{error}");
+    }
 }
