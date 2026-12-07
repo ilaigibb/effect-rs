@@ -1,7 +1,6 @@
 //! `rsfx init`: sets a crate up for `import!` once. The only command that edits a user's files.
 
 use std::path::Path;
-use std::process::Command;
 
 use rsfx_build::Config;
 
@@ -17,20 +16,24 @@ pub fn init(package: Option<&str>, contracts: Option<&str>) -> Result<(), String
 
     let manifest = krate.dir.join("Cargo.toml");
     let text = std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
-    let missing: Vec<&str> = ["rsfx", "rsfx-ts"]
-        .into_iter()
-        .filter(|dependency| !has_dependency(&text, dependency))
-        .collect();
-    if !missing.is_empty() {
-        let status = Command::new("cargo")
-            .arg("add")
-            .args(&missing)
-            .args(["--package", &krate.name])
-            .status()
-            .map_err(|error| format!("cannot run cargo: {error}"))?;
-        if !status.success() {
-            return Err(format!("`cargo add {}` failed", missing.join(" ")));
+    // Inherit from the workspace when it declares the dependency, as `cargo add` would.
+    let root_manifest =
+        std::fs::read_to_string(workspace.root.join("Cargo.toml")).unwrap_or_default();
+    let mut edited = text.clone();
+    // Each line goes to the top of the table, so the last one added reads first.
+    for dependency in ["rsfx-ts", "rsfx"] {
+        if has_dependency(&text, dependency) {
+            continue;
         }
+        let line = match has_dependency(&workspace_dependencies(&root_manifest), dependency) {
+            true => format!("{dependency}.workspace = true"),
+            false => format!("{dependency} = \"0.1\""),
+        };
+        edited = with_line_in_table(&edited, "[dependencies]", &line);
+        println!("rsfx: added `{line}` to {}", manifest.display());
+    }
+    if edited != text {
+        std::fs::write(&manifest, edited).map_err(|error| error.to_string())?;
     }
 
     for root in &krate.roots {
@@ -68,7 +71,8 @@ pub fn init(package: Option<&str>, contracts: Option<&str>) -> Result<(), String
             );
             std::fs::create_dir_all(workspace.root.join(".cargo"))
                 .map_err(|error| error.to_string())?;
-            std::fs::write(&path, with_env_line(&old, &line)).map_err(|error| error.to_string())?;
+            std::fs::write(&path, with_line_in_table(&old, "[env]", &line))
+                .map_err(|error| error.to_string())?;
             println!("rsfx: added `{line}` to {}", path.display());
             Config {
                 packages: vec![directory],
@@ -166,22 +170,39 @@ fn brackets(line: &str) -> i32 {
         .sum()
 }
 
-/// A cargo config with `line` in its `[env]` table.
-fn with_env_line(config: &str, line: &str) -> String {
-    let mut lines: Vec<String> = config.lines().map(str::to_string).collect();
-    match lines.iter().position(|existing| existing.trim() == "[env]") {
+/// A TOML file with `line` at the top of `table`, which is created if missing.
+fn with_line_in_table(text: &str, table: &str, line: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    match lines.iter().position(|existing| existing.trim() == table) {
         Some(at) => lines.insert(at + 1, line.to_string()),
         None => {
             if lines.last().is_some_and(|last| !last.trim().is_empty()) {
                 lines.push(String::new());
             }
-            lines.push("[env]".into());
+            lines.push(table.into());
             lines.push(line.into());
         }
     }
     let mut text = lines.join("\n");
     text.push('\n');
     text
+}
+
+/// The `[workspace.dependencies]` table of a workspace manifest, as text.
+fn workspace_dependencies(manifest: &str) -> String {
+    let mut inside = false;
+    let mut out = String::new();
+    for line in manifest.lines() {
+        if line.trim_start().starts_with('[') {
+            inside = line.trim() == "[workspace.dependencies]";
+            continue;
+        }
+        if inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -201,13 +222,13 @@ mod tests {
     }
 
     #[test]
-    fn env_line_joins_an_existing_env_table() {
+    fn lines_join_an_existing_table() {
         assert_eq!(
-            with_env_line("[env]\nA = \"1\"\n", "B = \"2\""),
+            with_line_in_table("[env]\nA = \"1\"\n", "[env]", "B = \"2\""),
             "[env]\nB = \"2\"\nA = \"1\"\n"
         );
         assert_eq!(
-            with_env_line("[build]\njobs = 2\n", "B = \"2\""),
+            with_line_in_table("[build]\njobs = 2\n", "[env]", "B = \"2\""),
             "[build]\njobs = 2\n\n[env]\nB = \"2\"\n"
         );
     }
@@ -223,5 +244,9 @@ mod tests {
             "[dependencies]\nrsfx-ts = \"0.1\"\n",
             "rsfx"
         ));
+        let root =
+            "[workspace.dependencies]\nrsfx = { path = \"x\" }\n[profile.dev]\nrsfx-ts = 1\n";
+        assert!(has_dependency(&workspace_dependencies(root), "rsfx"));
+        assert!(!has_dependency(&workspace_dependencies(root), "rsfx-ts"));
     }
 }

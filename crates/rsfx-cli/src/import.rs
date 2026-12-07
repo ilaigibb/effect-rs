@@ -366,7 +366,7 @@ fn find_imports(text: &str) -> Vec<FoundImport> {
             .map(str::to_string)
             .collect();
         found.push(FoundImport {
-            line: text[..offset].lines().count().max(1),
+            line: text[..offset].matches('\n').count() + 1,
             bare,
             names,
             specifier: after[start + 1..start + 1 + end].to_string(),
