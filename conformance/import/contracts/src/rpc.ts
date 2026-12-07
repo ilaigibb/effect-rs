@@ -20,6 +20,7 @@ export const TODO_METHODS = {
   getConfig: "server.getConfig",
   parseNumber: "math.parseNumber",
   openThread: "threads.open",
+  threadSettings: "threads.settings",
 } as const;
 
 // Shared by several RPCs, as t3code shares `PullRequestRef`.
@@ -45,6 +46,20 @@ export const ThreadStats = Schema.Struct({
 export const IssueTags = Schema.Array(Schema.String).pipe(
   Schema.catchDecoding((issue) => Effect.succeedSome([String(issue)])),
 );
+
+// Filled in the way t3code reads settings an older build stored without them.
+export const ThreadSettings = Schema.Struct({
+  archived: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  label: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed("inbox"))),
+  retries: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(2))),
+  // The default is the encoded value: milliseconds, not a Duration.
+  refreshEvery: Schema.DurationFromMillis.pipe(Schema.withDecodingDefault(Effect.succeed(60_000))),
+});
+
+// Its default changes every time it runs.
+export const OpenedAt = Schema.Struct({
+  at: Schema.Number.pipe(Schema.withDecodingDefault(Effect.sync(() => Date.now()))),
+});
 
 export const TodoFilter = Schema.Union([
   Schema.Struct({ type: Schema.Literal("all") }),
@@ -98,6 +113,7 @@ export const TodoRpcGroup = RpcGroup.make(
     success: Schema.Number,
   }),
   Rpc.make(TODO_METHODS.openThread, { payload: ThreadStats, success: ThreadStats }),
+  Rpc.make(TODO_METHODS.threadSettings, { payload: ThreadSettings, success: ThreadSettings }),
 ).middleware(TodoAuth);
 
 // Groups Rust cannot honour, each failing at its own import line.

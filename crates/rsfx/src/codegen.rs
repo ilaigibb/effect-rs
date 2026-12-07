@@ -198,6 +198,12 @@ enum FieldKind {
     Optional,
     /// `Schema.optionalKey`: only a missing key is `None`.
     OptionalKey,
+    /// Under `withDecodingDefault` or `withDecodingDefaultKey`: a missing key decodes as the
+    /// default (JSON text), and so does `null` when `null_is_missing` (JSON's `undefined`).
+    Defaulted {
+        default: String,
+        null_is_missing: bool,
+    },
     /// The keys an index signature takes.
     Rest,
 }
@@ -224,10 +230,14 @@ impl Field {
             }
             _ => {}
         }
-        match self.kind {
+        match &self.kind {
             FieldKind::Required => format!("object.required({key:?})"),
             FieldKind::Optional => format!("object.optional({key:?})"),
             FieldKind::OptionalKey => format!("object.optional_key({key:?})"),
+            FieldKind::Defaulted {
+                default,
+                null_is_missing,
+            } => format!("object.defaulted({key:?}, {default:?}, {null_is_missing})"),
             FieldKind::Rest => "object.rest()".into(),
         }
     }
@@ -236,7 +246,9 @@ impl Field {
     fn encode(&self, value: &str) -> String {
         let key = &self.key;
         match self.kind {
-            FieldKind::Required => format!("object.required({key:?}, {value});"),
+            FieldKind::Required | FieldKind::Defaulted { .. } => {
+                format!("object.required({key:?}, {value});")
+            }
             FieldKind::Optional | FieldKind::OptionalKey => {
                 format!("object.optional({key:?}, {value});")
             }
@@ -246,6 +258,8 @@ impl Field {
 }
 
 const CODEC: &str = "::rsfx::schema::codec";
+
+const NO_DEFAULT: &str = "a decoding default here has no Rust form: rsfx follows `withDecodingDefault` and `withDecodingDefaultKey` on a struct field. Fix: move it to the field";
 
 /// The `JsonCodec` impl of `name` from the bodies of its two methods.
 fn codec_impl(name: &str, decode: &str, encode: &str) -> String {
@@ -460,6 +474,7 @@ impl<'a> Generator<'a> {
         // Effect too, so only a fallback value counts.
         let fallback = match representation.decoding() {
             Some(Decoding::Fallback(value)) => Some(value.to_string()),
+            Some(Decoding::Default(_)) => return fail(path, NO_DEFAULT),
             _ => None,
         };
         let outer = std::mem::replace(&mut self.fallback, fallback);
@@ -577,7 +592,7 @@ impl<'a> Generator<'a> {
                 let decode = format!(
                     "        let strict = |json: {CODEC}::Value| -> ::std::result::Result<Self, ::rsfx::schema::SchemaError> {{
 {decode}        }};
-        strict(json).or_else(|_| strict({CODEC}::fallback({fallback:?})))
+        strict(json).or_else(|_| strict({CODEC}::recorded({fallback:?})))
 "
                 );
                 codec_impl(name, &decode, encode)
@@ -804,6 +819,31 @@ impl<'a> Generator<'a> {
         let ident = names.allocate(&key);
         let path = format!("{path}.{key}");
         let hint = format!("{owner}{}", pascal_case(&key));
+        let target = resolve(&property.ty, self.references);
+        if property.is_optional
+            && let Some(Decoding::Default(default)) = target.decoding()
+        {
+            let ty = target.without_decoding();
+            // `withDecodingDefault` takes `undefined` (JSON `null`) as missing, unless `T` takes
+            // `null` itself; `withDecodingDefaultKey` hands `null` to `T`.
+            let (inner, null_is_missing) = match without_undefined(&ty, self.references) {
+                Some(inner) => {
+                    let nullable = split_null(&inner, self.references).0;
+                    (inner, !nullable)
+                }
+                None => (ty, false),
+            };
+            return Ok(Field {
+                ident,
+                ty: self.map(&inner, &hint, true, &path)?,
+                key,
+                kind: FieldKind::Defaulted {
+                    default: default.to_string(),
+                    null_is_missing,
+                },
+                caught: None,
+            });
+        }
         // `catchDecoding` on the field's value, alone or beside `undefined`.
         let mut caught = catch_fallback(&property.ty);
         let ty = property.ty.without_decoding();
@@ -873,11 +913,15 @@ impl<'a> Generator<'a> {
         boxed: bool,
         path: &str,
     ) -> Result<String> {
-        if representation.decoding().is_some() {
-            return fail(
-                path,
-                "`catchDecoding` here has no Rust form: rsfx follows it on a struct field or on a whole exported schema. Fix: move it to the field, or export the schema it wraps",
-            );
+        match representation.decoding() {
+            None => {}
+            Some(Decoding::Default(_)) => return fail(path, NO_DEFAULT),
+            Some(_) => {
+                return fail(
+                    path,
+                    "`catchDecoding` here has no Rust form: rsfx follows it on a struct field or on a whole exported schema. Fix: move it to the field, or export the schema it wraps",
+                );
+            }
         }
         let checks = representation.checks();
         supported_checks(checks, path)?;
@@ -1205,6 +1249,7 @@ fn catch_fallback(representation: &Representation) -> Option<Option<String>> {
     match representation.decoding()? {
         Decoding::Fallback(value) => Some(Some(value.to_string())),
         Decoding::Absent => Some(None),
+        Decoding::Default(_) => None,
     }
 }
 
@@ -1515,6 +1560,20 @@ mod tests {
             errors[0]
                 .message
                 .contains("`catchDecoding` here has no Rust form")
+        );
+    }
+
+    #[test]
+    fn a_decoding_default_off_a_field_fails_loudly() {
+        let document = document(serde_json::json!({
+            "representations": [{ "_tag": "String", "checks": [], "annotations": { "rsfx/decodingDefault": "" } }],
+            "references": {}
+        }));
+        let errors = generate(&document, &["Name".into()]).unwrap_err();
+        assert!(
+            errors[0]
+                .message
+                .contains("a decoding default here has no Rust form")
         );
     }
 

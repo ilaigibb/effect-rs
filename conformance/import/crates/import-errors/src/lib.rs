@@ -28,6 +28,9 @@ rsfx::import!({ TODO_DEFAULTS } from "@acme/contracts");
 #[cfg(feature = "catch_decoding")]
 rsfx::import!({ IssueTags } from "@acme/contracts");
 
+#[cfg(feature = "decoding_default")]
+rsfx::import!({ OpenedAt } from "@acme/contracts");
+
 #[cfg(feature = "unknown_subpath")]
 rsfx::import!({ User } from "@acme/contracts/users");
 

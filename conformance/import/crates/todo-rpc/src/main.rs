@@ -132,6 +132,7 @@ fn server() -> RpcServer {
             })
         })
         .handle(|ThreadsOpen(stats), _| async move { Ok(stats) })
+        .handle(|ThreadsSettings(settings), _| async move { Ok(settings) })
         .handle(|MathParseNumber { text }, _| async move {
             Ok(MathParseNumberSuccess(text.parse().unwrap_or(f64::NAN)))
         })

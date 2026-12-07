@@ -168,6 +168,18 @@ describe("an imported RPC group serves and calls real Effect", () => {
       request(6, "threads.open", { tags: ["a"], pinned: true }),
       { await: { exits: [1, 2, 3, 4, 5, 6] } },
     ],
+    // `withDecodingDefault` and `withDecodingDefaultKey` with fixed defaults, as t3code writes them.
+    decodingDefault: [
+      request(1, "threads.settings", {}),
+      request(2, "threads.settings", {
+        archived: null,
+        label: null,
+        retries: 3,
+        refreshEvery: null,
+      }),
+      request(3, "threads.settings", { archived: true, label: "work", refreshEvery: 5000 }),
+      { await: { exits: [1, 2, 3] } },
+    ],
     interrupt: [
       request(1, "todos.feed", {}),
       { await: { messages: 1 } },
@@ -230,7 +242,9 @@ describe("an imported RPC group serves and calls real Effect", () => {
             request(4, "server.getConfig", null),
             // A fallback stands in for a value that fails, never for a missing required key.
             request(5, "threads.open", { opens: null }),
-            { await: { exits: [1, 2, 3, 4, 5] } },
+            // `withDecodingDefaultKey` fills a missing key only; `null` goes to the schema.
+            request(6, "threads.settings", { retries: null }),
+            { await: { exits: [1, 2, 3, 4, 5, 6] } },
           ];
           const options = { transport, serialization, autoAck: true } as const;
           const [fromEffect, fromRust] = await Promise.all([
@@ -245,7 +259,7 @@ describe("an imported RPC group serves and calls real Effect", () => {
                 frame.replace(/("defect":)("(?:[^"\\]|\\.)*"|\{[^}]*\})/g, '$1"<issue>"'),
               )
               .sort();
-          expect(exits(fromEffect)).toHaveLength(5);
+          expect(exits(fromEffect)).toHaveLength(6);
           expect(exits(fromEffect).every((exit) => exit.includes('"Die"'))).toBe(true);
           expect(exits(fromRust)).toEqual(exits(fromEffect));
           // Refused as a payload, before the handler runs: a handler that echoes the bad id would
@@ -286,6 +300,10 @@ describe("imports that cannot cross fail at the import line", () => {
     [
       "catch_decoding",
       "`IssueTags` uses `catchDecoding` with a fallback that reads its argument. Fix: write the fallback as `() => Effect.succeedSome(<value>)`, or remove catchDecoding",
+    ],
+    [
+      "decoding_default",
+      "`OpenedAt` uses a decoding default that runs an effect, so it may change or need services. Fix: write the default as `Effect.succeed(<value>)`",
     ],
     [
       "unknown_subpath",
@@ -385,7 +403,7 @@ describe("the rsfx command", () => {
   it("check lists every import that cannot cross, without rustc", () => {
     const check = spawnSync(rsfx, ["check"], { cwd: workspace, env, encoding: "utf8" });
     expect(check.status).toBe(1);
-    expect(check.stdout).toMatch(/34 imported names, 14 problems/);
+    expect(check.stdout).toMatch(/35 imported names, 15 problems/);
     expect(check.stdout).toContain("`slugify` is a function");
   }, 120_000);
 

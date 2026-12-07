@@ -108,7 +108,7 @@ impl Object {
         match self.entries.remove(key) {
             Some(json) => match T::from_json(json) {
                 Ok(value) => Some(value),
-                Err(_) => self.present(key, self::fallback(fallback)).flatten(),
+                Err(_) => self.present(key, recorded(fallback)).flatten(),
             },
             None => {
                 self.fail(at(invalid("Missing key"), &key_segment(key)));
@@ -129,9 +129,25 @@ impl Object {
         };
         match (T::from_json(json), fallback) {
             (Ok(value), _) => Some(Some(value)),
-            (Err(_), Some(fallback)) => self.present(key, self::fallback(fallback)),
+            (Err(_), Some(fallback)) => self.present(key, recorded(fallback)),
             (Err(_), None) => Some(None),
         }
+    }
+
+    /// A key under Effect's `withDecodingDefault` (`null_is_missing`) or
+    /// `withDecodingDefaultKey`: a missing key decodes `default` instead.
+    pub fn defaulted<T: JsonCodec>(
+        &mut self,
+        key: &str,
+        default: &str,
+        null_is_missing: bool,
+    ) -> Option<T> {
+        let json = match self.entries.remove(key) {
+            None => recorded(default),
+            Some(Value::Null) if null_is_missing => recorded(default),
+            Some(json) => json,
+        };
+        self.present(key, json).flatten()
     }
 
     fn present<T: JsonCodec>(&mut self, key: &str, json: Value) -> Option<Option<T>> {
@@ -182,9 +198,10 @@ impl Object {
     }
 }
 
-/// A `catchDecoding` fallback, which generated code holds as JSON text.
-pub fn fallback(text: &str) -> Value {
-    serde_json::from_str(text).expect("rsfx writes a fallback as valid JSON")
+/// A value rsfx recorded from Effect (a `catchDecoding` fallback or a decoding default), which
+/// generated code holds as JSON text.
+pub fn recorded(text: &str) -> Value {
+    serde_json::from_str(text).expect("rsfx records values as valid JSON")
 }
 
 /// An empty struct: like Effect's `Struct({})`, it takes any value but `null`.

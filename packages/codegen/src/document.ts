@@ -99,6 +99,11 @@ const CATCH_DECODING = "rsfx/catchDecoding";
 const CATCH_FIX =
   "Fix: write the fallback as `() => Effect.succeedSome(<value>)`, or remove catchDecoding";
 
+/** The annotation that carries a `withDecodingDefault` value to Rust, in encoded form. */
+const DECODING_DEFAULT = "rsfx/decodingDefault";
+
+const DEFAULT_FIX = "Fix: write the default as `Effect.succeed(<value>)`";
+
 // Effect 4.2.0 keeps these out of its published types; @rsfx/codegen pins that version.
 const Internal = SchemaAST as typeof SchemaAST & {
   replaceEncoding<A extends SchemaAST.AST>(ast: A, encoding: ReadonlyArray<SchemaAST.Link>): A;
@@ -106,10 +111,11 @@ const Internal = SchemaAST as typeof SchemaAST & {
 type Recur = (f: (ast: SchemaAST.AST) => SchemaAST.AST) => SchemaAST.AST;
 
 /**
- * Effect runs `catchDecoding` in JavaScript, so its document leaves it out and Rust would reject
- * what Effect recovers. The returned function rewrites a schema so its encoded node carries the
- * fallback, when the fallback is provably fixed (see `fallbackOf`), and throws otherwise. One
- * function shares its rewrites, so a schema used twice stays one node.
+ * Effect runs `catchDecoding` and `withDecodingDefault` in JavaScript, so its document leaves them
+ * out: Rust would reject what Effect recovers, and leave out what Effect fills in. The returned
+ * function rewrites a schema so its encoded node carries the fallback or default, when it is
+ * provably fixed (see `fallbackOf` and `defaultOf`), and throws otherwise. One function shares its
+ * rewrites, so a schema used twice stays one node.
  */
 export function recordDecoding(): (ast: SchemaAST.AST) => SchemaAST.AST {
   const memo = new Map<SchemaAST.AST, SchemaAST.AST>();
@@ -122,11 +128,19 @@ export function recordDecoding(): (ast: SchemaAST.AST) => SchemaAST.AST {
     if (links !== undefined) {
       // The document follows only the last link of each encoding.
       const last = links[links.length - 1]!;
-      if (links.slice(0, -1).some((link) => fallbackOf(ast, link) !== undefined))
-        throw new Error(`uses \`catchDecoding\` inside a transformation chain. ${CATCH_FIX}`);
+      for (const link of links.slice(0, -1)) {
+        if (fallbackOf(ast, link) !== undefined)
+          throw new Error(`uses \`catchDecoding\` inside a transformation chain. ${CATCH_FIX}`);
+        if (defaultOf(link) !== undefined)
+          throw new Error(
+            "uses a decoding default inside a transformation chain, as `withDecodingDefaultType` does. Fix: use `withDecodingDefault` or `withDecodingDefaultKey`",
+          );
+      }
       const fallback = fallbackOf(ast, last);
+      const fixed = defaultOf(last);
       let to = recur(last.to);
       if (fallback !== undefined) to = annotateEnd(to, { [CATCH_DECODING]: fallback });
+      if (fixed !== undefined) to = annotateEnd(to, { [DECODING_DEFAULT]: fixed.value });
       if (to !== last.to)
         out = Internal.replaceEncoding(ast, [
           ...links.slice(0, -1),
@@ -194,6 +208,57 @@ function fallbackOf(ast: SchemaAST.AST, link: SchemaAST.Link): { value?: unknown
     return fail("in a middleware that also changes values that decode");
   if (Option.isNone(option)) return {};
   const encoded = Schema.encodeUnknownExit(Schema.toCodecJson(Schema.make(ast)))(option.value);
+  if (Exit.isFailure(encoded) || !isConstant(encoded.value))
+    return fail("whose value has no JSON form");
+  return { value: encoded.value };
+}
+
+/**
+ * The value a link's decoding gives a missing key, as `withDecodingDefault` does, or `undefined`
+ * for a link that leaves a missing key missing. Like `fallbackOf`, the value counts only when the
+ * getter answers with an already-finished `Exit`, keeps present values as they are, and the
+ * encoding writes the value back; it is recorded in JSON form.
+ */
+function defaultOf(link: SchemaAST.Link): { value: unknown } | undefined {
+  const transformation = link.transformation;
+  if (transformation._tag !== "Transformation") return undefined;
+  const getter = transformation.decode as {
+    readonly _tag?: string;
+    readonly transform?: (input: Option.Option<unknown>, options: object) => unknown;
+  };
+  if (getter._tag !== "TransformOptionalEffect" || getter.transform === undefined) return undefined;
+  const fail = (why: string): never => {
+    throw new Error(`uses a decoding default ${why}. ${DEFAULT_FIX}`);
+  };
+  const run = (input: Option.Option<unknown>) => {
+    try {
+      return getter.transform!(input, {});
+    } catch {
+      return fail("that throws");
+    }
+  };
+  const missing = run(Option.none());
+  if (!Exit.isExit(missing)) return fail("that runs an effect, so it may change or need services");
+  if (Exit.isFailure(missing)) return fail("that fails");
+  const option: unknown = missing.value;
+  if (!Option.isOption(option)) return fail("that does not give an Option");
+  if (Option.isNone(option)) return undefined;
+  const kept = Symbol("rsfx");
+  const present = run(Option.some(kept));
+  if (
+    !Exit.isExit(present) ||
+    !Exit.isSuccess(present) ||
+    !Option.isOption(present.value) ||
+    Option.getOrUndefined(present.value) !== kept
+  )
+    return fail("in a transformation that also changes present values");
+  // By tag: the schema may come from another copy of effect than ours.
+  if ((transformation.encode as { readonly _tag?: string })._tag !== "Passthrough")
+    throw new Error(
+      'uses a decoding default that the encoding leaves out. Fix: remove `encodingStrategy: "omit"`',
+    );
+  // Effect takes the default in encoded form, so only its JSON form is left to make.
+  const encoded = Schema.encodeUnknownExit(Schema.toCodecJson(Schema.make(link.to)))(option.value);
   if (Exit.isFailure(encoded) || !isConstant(encoded.value))
     return fail("whose value has no JSON form");
   return { value: encoded.value };

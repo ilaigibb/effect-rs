@@ -16,6 +16,10 @@ pub type Annotations = Map<String, Value>;
 /// `{ "value": <encoded fallback> }`, or `{}` when the fallback leaves an optional key out.
 pub const CATCH_DECODING: &str = "rsfx/catchDecoding";
 
+/// The annotation @rsfx/codegen writes for an Effect `withDecodingDefault` or
+/// `withDecodingDefaultKey` whose default is fixed: the encoded default.
+pub const DECODING_DEFAULT: &str = "rsfx/decodingDefault";
+
 /// A decoding step Effect runs in JavaScript, as rsfx recorded it on a node.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Decoding<'a> {
@@ -23,6 +27,8 @@ pub enum Decoding<'a> {
     Fallback(&'a Value),
     /// `catchDecoding(() => Effect.succeedNone)`: a present value that fails leaves its key out.
     Absent,
+    /// `withDecodingDefault`: a missing key decodes as this one.
+    Default(&'a Value),
 }
 
 /// Named representations, keyed by their `$ref`.
@@ -560,7 +566,11 @@ impl Representation {
     /// What rsfx recorded of a decoding step Effect runs in JavaScript (see [`Decoding`]).
     pub fn decoding(&self) -> Option<Decoding<'_>> {
         fn found(annotations: Option<&Annotations>) -> Option<Decoding<'_>> {
-            let caught = annotations?.get(CATCH_DECODING)?;
+            let annotations = annotations?;
+            if let Some(default) = annotations.get(DECODING_DEFAULT) {
+                return Some(Decoding::Default(default));
+            }
+            let caught = annotations.get(CATCH_DECODING)?;
             Some(match caught.get("value") {
                 Some(value) => Decoding::Fallback(value),
                 None => Decoding::Absent,
@@ -582,6 +592,7 @@ impl Representation {
         let strip = |annotations: &mut Option<Annotations>| {
             if let Some(map) = annotations {
                 map.remove(CATCH_DECODING);
+                map.remove(DECODING_DEFAULT);
                 if map.is_empty() {
                     *annotations = None;
                 }
