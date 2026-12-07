@@ -4,6 +4,8 @@ rsfx is the bridge between Rust and TypeScript Effect. A TypeScript Effect app c
 
 rsfx is built first for [Amberite](https://github.com/amberitedev/code), so that Amberite can feel like it was written in one language and skip the pains of a monorepo with two. Developers using rsfx should feel like their repo is one language: the two plug directly into one another as if they were the same. Only after it works perfectly for our needs do we start thinking about other users.
 
+Amberite's code today is not what we are building for. Its main branch keeps contracts in Rust and copies them to TypeScript by hand, which is the drift rsfx exists to end: a copy can disagree silently and only break at runtime, in some rare state. Plan for the Amberite we are building toward. Contracts and RPC groups are written once, in TypeScript (their home), and Rust imports them, so both sides share one definition. Changing a contract then fails every piece of code that relies on it at compile time, or regenerates it, never later. When Amberite's code disagrees with this, this wins.
+
 Nothing is released, so there's nothing to migrate. But there are some things, and ways of thinking, we never compromise on.
 
 ### 1. The caller cannot tell
