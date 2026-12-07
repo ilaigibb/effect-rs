@@ -259,6 +259,7 @@ describe("imports that cannot cross fail at the import line", () => {
       "rpc_defect",
       "`DefectRpcs` cannot cross to Rust: RPC `todos.ping` has a defect schema whose encoded side is not any JSON value",
     ],
+    ["constant", "`TODO_DEFAULTS` is a constant Rust cannot type: `null` has no Rust constant"],
     [
       "unknown_subpath",
       "`@acme/contracts` has no export `./users`; its exports are ., ./ids, ./todos. Fix:",
@@ -357,7 +358,7 @@ describe("the rsfx command", () => {
   it("check lists every import that cannot cross, without rustc", () => {
     const check = spawnSync(rsfx, ["check"], { cwd: workspace, env, encoding: "utf8" });
     expect(check.status).toBe(1);
-    expect(check.stdout).toMatch(/32 imported names, 12 problems/);
+    expect(check.stdout).toMatch(/33 imported names, 13 problems/);
     expect(check.stdout).toContain("`slugify` is a function");
   }, 120_000);
 

@@ -10,6 +10,9 @@ export const TodoLimits = {
   priorities: ["low", "normal", "high"],
 } as const;
 
+// No Rust type holds `null`; `index.ts` re-exports it, and that re-export must not break the build.
+export const TODO_DEFAULTS = { title: "", dueAt: null } as const;
+
 export const TodoPriority = Schema.Literals(TodoLimits.priorities);
 
 export class Todo extends Schema.Class<Todo>("Todo")({

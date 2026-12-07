@@ -81,25 +81,29 @@ pub fn generate(world: &World, cache: &Path) -> Result<Generated, String> {
         ItemKind::Constant { .. } | ItemKind::RpcGroup { .. } => None,
     };
 
-    // Which schemas and groups cross: each one generated alone, with everything it reaches.
+    // Which items cross: each one generated alone, with everything it reaches. A file that
+    // re-exports a failed item gets its error too, never a `pub use` of nothing.
     let mut failed: HashMap<usize, String> = HashMap::new();
     for (index, item) in world.items.iter().enumerate() {
+        let cannot_cross =
+            |reason: String| format!("`{}` cannot cross to Rust: {reason}", item.name);
         let result = match &item.kind {
             ItemKind::Schema { representation } => {
                 document.representations = vec![representations[*representation].clone()];
-                codegen::generate(&document, std::slice::from_ref(&item.name)).map_err(|errors| {
-                    let reasons: Vec<String> = errors.iter().map(ToString::to_string).collect();
-                    reasons.join("; ")
-                })
+                codegen::generate(&document, std::slice::from_ref(&item.name))
+                    .map(drop)
+                    .map_err(|errors| {
+                        let reasons: Vec<String> = errors.iter().map(ToString::to_string).collect();
+                        cannot_cross(reasons.join("; "))
+                    })
             }
-            ItemKind::RpcGroup { rpcs } => check_group(rpcs, &representations, &mut document),
-            ItemKind::Constant { .. } => Ok(String::new()),
+            ItemKind::RpcGroup { rpcs } => check_group(rpcs, &representations, &mut document)
+                .map(drop)
+                .map_err(cannot_cross),
+            ItemKind::Constant { value } => constant(&item.name, value).map(drop),
         };
         if let Err(reason) = result {
-            failed.insert(
-                index,
-                format!("`{}` cannot cross to Rust: {reason}", item.name),
-            );
+            failed.insert(index, reason);
         }
     }
 
