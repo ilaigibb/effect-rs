@@ -77,6 +77,7 @@ const Handlers = TodoRpcGroup.toLayer({
   "accounts.unused": (fields) => Effect.succeed(fields),
   "accounts.never": () => Effect.void,
   "servers.status": (status) => Effect.succeed(status),
+  "tags.stored": (stored) => Effect.succeed(stored),
 });
 
 const Auth = Layer.succeed(TodoAuth)(

@@ -10,7 +10,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { build } from "esbuild";
 import { Schema, SchemaAST, SchemaRepresentation } from "effect";
 import { RpcSchema, type Rpc, type RpcGroup } from "effect/rpc";
-import { isConstant, recordDecoding } from "./document.ts";
+import { isConstant, wireForm } from "./document.ts";
 import { loadModules } from "./load.ts";
 
 export interface ImportJson {
@@ -324,7 +324,7 @@ function toDocument(
   readonly representations: ReadonlyArray<unknown>;
   readonly references: Record<string, unknown>;
 } {
-  const recorded = recordDecoding();
+  const recorded = wireForm();
   const [first, ...rest] = [...schemas.map((entry) => entry.schema.ast), ...unnamed].map(recorded);
   if (first === undefined) return { representations: [], references: {} };
   const exported = new Map<SchemaAST.AST, string>();
@@ -348,7 +348,7 @@ function toDocument(
 function jsonProblem(schema: Schema.Top): string | undefined {
   let ast: SchemaAST.AST;
   try {
-    ast = recordDecoding()(schema.ast);
+    ast = wireForm()(schema.ast);
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -377,7 +377,7 @@ function jsonProblem(schema: Schema.Top): string | undefined {
       return `uses a JavaScript filter function${where.length > 0 ? ` (in ${where.join(".")})` : ""}`;
     }
     if (at.endsWith('["representation"]'))
-      return "encodes through a custom declaration (`Schema.declare`) with no schema document, so Rust cannot know its wire form. Fix: encode it with Schema's built-in transformations";
+      return "encodes through a custom declaration (`Schema.declare`) with no JSON form, so Rust cannot know its wire form. Fix: give it a `toCodecJson` annotation, or encode it with Schema's built-in transformations";
     return `has no Effect schema document: ${text.split("\n")[0]}`;
   }
 }

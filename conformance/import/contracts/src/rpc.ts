@@ -2,6 +2,7 @@
 // payloads shared between RPCs, inline structs, unions, streams and a group middleware.
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
@@ -24,6 +25,7 @@ export const TODO_METHODS = {
   unusedFields: "accounts.unused",
   never: "accounts.never",
   serverStatus: "servers.status",
+  storedTags: "tags.stored",
 } as const;
 
 // Shared by several RPCs, as t3code shares `PullRequestRef`.
@@ -71,6 +73,22 @@ export const ServerStatus = Schema.Struct({
   description: Schema.optionalKey(Schema.Union([Schema.String, Schema.ObjectKeyword])),
   extra: Schema.ObjectKeyword,
 });
+
+// A list JavaScript checks cheaply, with its JSON form declared the way Effect's own
+// declarations declare theirs.
+const isList = (value: unknown): value is ReadonlyArray<string> => Array.isArray(value);
+export const CheapTags = Schema.declare(isList, {
+  toCodecJson: () =>
+    Schema.link<ReadonlyArray<string>>()(
+      Schema.Array(Schema.String),
+      SchemaTransformation.passthrough(),
+    ),
+});
+
+export const TagStore = Schema.Struct({ tags: CheapTags });
+
+// The same list without a JSON form: Effect's codec takes any JSON, then runs `isList`.
+export const GuardedTags = Schema.declare(isList);
 
 // Its default changes every time it runs.
 export const OpenedAt = Schema.Struct({
@@ -134,6 +152,7 @@ export const TodoRpcGroup = RpcGroup.make(
   // No payload decodes, so the handler never runs.
   Rpc.make(TODO_METHODS.never, { payload: Schema.Never }),
   Rpc.make(TODO_METHODS.serverStatus, { payload: ServerStatus, success: ServerStatus }),
+  Rpc.make(TODO_METHODS.storedTags, { payload: TagStore, success: TagStore }),
 ).middleware(TodoAuth);
 
 // Groups Rust cannot honour, each failing at its own import line.

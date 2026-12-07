@@ -136,6 +136,7 @@ fn server() -> RpcServer {
         .handle(|AccountsUnused(fields), _| async move { Ok(fields) })
         .handle(|AccountsNever(never), _| async move { match never {} })
         .handle(|ServersStatus(status), _| async move { Ok(status) })
+        .handle(|TagsStored(stored), _| async move { Ok(stored) })
         .handle(|MathParseNumber { text }, _| async move {
             Ok(MathParseNumberSuccess(text.parse().unwrap_or(f64::NAN)))
         })

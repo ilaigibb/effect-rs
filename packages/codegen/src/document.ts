@@ -13,7 +13,7 @@ export interface ExportJson {
 export function toExport(
   entries: ReadonlyArray<{ readonly name: string; readonly schema: Schema.Top }>,
 ): ExportJson {
-  const recorded = recordDecoding();
+  const recorded = wireForm();
   const [first, ...rest] = entries.map((entry) => recorded(entry.schema.ast));
   if (first === undefined) throw new Error("Nothing to export: no schemas given");
   const document = SchemaRepresentation.toRepresentations([first, ...rest]);
@@ -111,13 +111,16 @@ const Internal = SchemaAST as typeof SchemaAST & {
 type Recur = (f: (ast: SchemaAST.AST) => SchemaAST.AST) => SchemaAST.AST;
 
 /**
- * Effect runs `catchDecoding` and `withDecodingDefault` in JavaScript, so its document leaves them
- * out: Rust would reject what Effect recovers, and leave out what Effect fills in. The returned
- * function rewrites a schema so its encoded node carries the fallback or default, when it is
- * provably fixed (see `fallbackOf` and `defaultOf`), and throws otherwise. One function shares its
- * rewrites, so a schema used twice stays one node.
+ * Rewrites a schema so its document describes what Effect's JSON codec (`Schema.toCodecJson`, the
+ * effect/rpc wire) sends, where Effect's own document does not:
+ * - `catchDecoding` and `withDecodingDefault` run in JavaScript, so the encoded node carries the
+ *   fallback or default when it is provably fixed (see `fallbackOf` and `defaultOf`); otherwise
+ *   this throws.
+ * - A custom declaration crosses as the link its `toCodecJson` (or `toCodec`) annotation gives, as
+ *   the JSON codec does. Declarations Effect names (`DateTimeUtc`, ...) keep their own Rust types.
+ * One function shares its rewrites, so a schema used twice stays one node.
  */
-export function recordDecoding(): (ast: SchemaAST.AST) => SchemaAST.AST {
+export function wireForm(): (ast: SchemaAST.AST) => SchemaAST.AST {
   const memo = new Map<SchemaAST.AST, SchemaAST.AST>();
   const recur = (ast: SchemaAST.AST): SchemaAST.AST => {
     const done = memo.get(ast);
@@ -147,13 +150,35 @@ export function recordDecoding(): (ast: SchemaAST.AST) => SchemaAST.AST {
           new SchemaAST.Link(to, last.transformation),
         ]);
     } else {
-      const children = (ast as { readonly recur?: Recur }).recur;
-      if (children !== undefined) out = children.call(ast, recur);
+      const link = declaredLink(ast);
+      if (link !== undefined)
+        out = Internal.replaceEncoding(ast, [
+          new SchemaAST.Link(recur(link.to), link.transformation),
+        ]);
+      else {
+        const children = (ast as { readonly recur?: Recur }).recur;
+        if (children !== undefined) out = children.call(ast, recur);
+      }
     }
     memo.set(ast, out);
     return out;
   };
   return recur;
+}
+
+/** The JSON link of a custom declaration, built as `Schema.toCodecJson` builds it. */
+function declaredLink(ast: SchemaAST.AST): SchemaAST.Link | undefined {
+  if (ast._tag !== "Declaration" || ast.annotations?.representation !== undefined) return undefined;
+  const hook = ast.annotations?.toCodecJson ?? ast.annotations?.toCodec;
+  if (typeof hook !== "function") return undefined;
+  const parameters = ast.typeParameters.map((parameter) =>
+    Schema.make(SchemaAST.toEncoded(parameter)),
+  );
+  // By shape: the schema may come from another copy of effect than ours.
+  const link = hook(parameters) as Partial<SchemaAST.Link> | undefined;
+  return link?.to !== undefined && link.transformation !== undefined
+    ? (link as SchemaAST.Link)
+    : undefined;
 }
 
 function annotateEnd(ast: SchemaAST.AST, annotations: Record<string, unknown>): SchemaAST.AST {
