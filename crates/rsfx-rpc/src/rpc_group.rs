@@ -1,0 +1,46 @@
+//! Effect's `RpcGroup`: the RPCs a server serves and a client calls together.
+
+use crate::Rpc;
+
+/// What a group knows about each of its RPCs without their types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RpcInfo {
+    pub tag: &'static str,
+    pub stream: bool,
+}
+
+/// A set of RPCs served and called together, as `RpcGroup.make` in Effect. Write one with
+/// [`rpc_group!`](crate::rpc_group).
+pub trait RpcGroup: Send + Sync + 'static {
+    const NAME: &'static str;
+    const RPCS: &'static [RpcInfo];
+}
+
+/// Marks `Self` as part of group `G`, so `G`'s servers and clients accept it.
+pub trait Member<G: RpcGroup>: Rpc {}
+
+/// Declares an [`RpcGroup`]: a unit struct listing its RPCs.
+///
+/// ```ignore
+/// rsfx_rpc::rpc_group!(pub struct Users { GetUser, StreamUsers });
+/// ```
+#[macro_export]
+macro_rules! rpc_group {
+    ($(#[$meta:meta])* $vis:vis struct $name:ident { $($rpc:ty),* $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, Default)]
+        $vis struct $name;
+
+        impl $crate::RpcGroup for $name {
+            const NAME: &'static str = stringify!($name);
+            const RPCS: &'static [$crate::RpcInfo] = &[$(
+                $crate::RpcInfo {
+                    tag: <$rpc as $crate::Rpc>::TAG,
+                    stream: <<$rpc as $crate::Rpc>::Kind as $crate::RpcKind>::STREAM,
+                }
+            ),*];
+        }
+
+        $(impl $crate::Member<$name> for $rpc {})*
+    };
+}

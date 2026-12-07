@@ -1,4 +1,5 @@
-//! Proc macros for `rsfx` (`#[derive(EffectSchema, EffectError)]`, `#[effect_rpc]`).
+//! Proc macros for rsfx: `#[derive(Schema)]`, `#[derive(HttpApiError)]`, `#[rpc]` and `import!`.
+//! Each crate re-exports the ones it uses.
 
 use proc_macro::TokenStream;
 
@@ -30,4 +31,13 @@ mod schema;
 #[proc_macro_derive(Schema, attributes(schema))]
 pub fn derive_schema(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     schema::derive(syn::parse_macro_input!(input as syn::DeriveInput)).into()
+}
+
+mod import;
+
+/// Imports TypeScript contracts into Rust: `import!({ Todo, TodoRpcs } from "@acme/contracts/todos")`.
+/// See the `rsfx-ts` crate.
+#[proc_macro]
+pub fn import(input: TokenStream) -> TokenStream {
+    import::expand(input.into()).into()
 }

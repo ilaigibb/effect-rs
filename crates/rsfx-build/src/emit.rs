@@ -1,0 +1,886 @@
+//! Turns a [`World`] into the cache: one Rust file per TypeScript file, and the cache crate's
+//! module tree with the `__import!` macro that `rsfx::import!` expands to.
+//!
+//! Every schema and constant has one home file, so it is one Rust item: other files re-export it,
+//! and a schema used inside another one names the home's type instead of copying it.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use rsfx::codegen;
+use rsfx::schema::{MultiDocument, Representation};
+use serde_json::Value;
+
+use crate::world::{Export, ItemKind, Unsupported, World};
+
+/// The generated Rust for one TypeScript file.
+#[derive(Debug)]
+pub struct RustFile {
+    /// The TypeScript file as `<package name>/<path in package>`.
+    pub key: String,
+    pub source: PathBuf,
+    /// Where the file lives in the cache.
+    pub path: PathBuf,
+    /// Module path in the cache crate, under `__files`.
+    pub module: Vec<String>,
+    pub content: String,
+    /// Each export with its Rust item name, or why it cannot cross.
+    pub exports: Vec<(String, Result<String, String>)>,
+    /// The exports this file defines rather than re-exports.
+    pub defines: Vec<String>,
+}
+
+/// A package export (`@acme/contracts/todos`) and the file it resolves to.
+#[derive(Debug)]
+pub struct Specifier {
+    pub package: String,
+    pub subpath: String,
+    pub file: usize,
+}
+
+impl Specifier {
+    pub fn text(&self) -> String {
+        format!("{}{}", self.package, &self.subpath[1..])
+    }
+}
+
+#[derive(Debug)]
+pub struct Generated {
+    pub files: Vec<RustFile>,
+    pub specifiers: Vec<Specifier>,
+    /// The cache crate's `lib.rs` body.
+    pub lib: String,
+}
+
+pub fn generate(world: &World, cache: &Path) -> Result<Generated, String> {
+    let representations = world
+        .representations
+        .iter()
+        .map(|value| serde_json::from_value::<Representation>(value.clone()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("Effect wrote a schema document rsfx cannot read: {error}"))?;
+    let mut document: MultiDocument = serde_json::from_value(serde_json::json!({
+        "representations": [],
+        "references": world.references,
+    }))
+    .map_err(|error| format!("Effect wrote a schema document rsfx cannot read: {error}"))?;
+
+    let modules: Vec<Vec<String>> = world
+        .files
+        .iter()
+        .map(|file| file_module(&world.packages[file.package].name, &file.file))
+        .collect();
+    let module_path = |file: usize| format!("crate::__files::{}", modules[file].join("::"));
+    let reference_of = |item: usize| match &world.items[item].kind {
+        ItemKind::Schema { representation } => world.representations[*representation]["$ref"]
+            .as_str()
+            .map(str::to_string),
+        ItemKind::Constant { .. } => None,
+    };
+
+    // Which schemas cross: each one generated alone, with everything it reaches.
+    let mut failed: HashMap<usize, String> = HashMap::new();
+    for (index, item) in world.items.iter().enumerate() {
+        let ItemKind::Schema { representation } = &item.kind else {
+            continue;
+        };
+        document.representations = vec![representations[*representation].clone()];
+        if let Err(errors) = codegen::generate(&document, std::slice::from_ref(&item.name)) {
+            let reasons: Vec<String> = errors.iter().map(ToString::to_string).collect();
+            failed.insert(
+                index,
+                format!(
+                    "`{}` cannot cross to Rust: {}",
+                    item.name,
+                    reasons.join("; ")
+                ),
+            );
+        }
+    }
+
+    // One home per reference: an exported schema's own file, or the first file that uses it.
+    let mut homes: HashMap<String, (usize, String)> = HashMap::new();
+    let mut used: Vec<HashSet<String>> = vec![HashSet::new(); world.files.len()];
+    for (index, item) in world.items.iter().enumerate() {
+        if failed.contains_key(&index) {
+            continue;
+        }
+        let name = rust_item_name(&item.name, &item.kind);
+        used[item.home].insert(name.clone());
+        if let Some(reference) = reference_of(index) {
+            homes.entry(reference).or_insert((item.home, name));
+        }
+    }
+    let mut extra: Vec<Vec<String>> = vec![Vec::new(); world.files.len()];
+    for (index, item) in world.items.iter().enumerate() {
+        let ItemKind::Schema { representation } = &item.kind else {
+            continue;
+        };
+        if failed.contains_key(&index) {
+            continue;
+        }
+        for reference in reachable(&world.representations[*representation], &world.references) {
+            if homes.contains_key(&reference) {
+                continue;
+            }
+            let mut name = reference.clone();
+            let mut suffix = 1;
+            while used[item.home].contains(&codegen::pascal_case(&name)) {
+                suffix += 1;
+                name = format!("{reference}{suffix}");
+            }
+            used[item.home].insert(codegen::pascal_case(&name));
+            extra[item.home].push(reference.clone());
+            homes.insert(reference, (item.home, codegen::pascal_case(&name)));
+        }
+    }
+
+    let mut files = Vec::new();
+    for (index, file) in world.files.iter().enumerate() {
+        let package = &world.packages[file.package];
+        let key = format!("{}/{}", package.name, file.file);
+        let source = file
+            .file
+            .split('/')
+            .fold(package.dir.clone(), |path, segment| path.join(segment));
+        // (Rust name, representation as JSON, representation) of each type this file defines.
+        let mut entries: Vec<(String, Value, Representation)> = Vec::new();
+        for (item_index, item) in world.items.iter().enumerate() {
+            if item.home != index || failed.contains_key(&item_index) {
+                continue;
+            }
+            if let ItemKind::Schema { representation } = &item.kind {
+                entries.push((
+                    item.name.clone(),
+                    world.representations[*representation].clone(),
+                    representations[*representation].clone(),
+                ));
+            }
+        }
+        for reference in &extra[index] {
+            let json = serde_json::json!({ "_tag": "Reference", "$ref": reference });
+            entries.push((
+                homes[reference].1.clone(),
+                json,
+                Representation::reference(reference.clone()),
+            ));
+        }
+        // A type the generator meets first inside another one gets a name of the generator's
+        // choosing, so each type comes before the types that use it.
+        let order = dependency_order(&entries, &world.references);
+        let names: Vec<String> = order
+            .iter()
+            .map(|&entry| entries[entry].0.clone())
+            .collect();
+        let roots: Vec<Representation> = order
+            .iter()
+            .map(|&entry| entries[entry].2.clone())
+            .collect();
+        let external: HashMap<String, String> = homes
+            .iter()
+            .filter(|(_, (home, _))| *home != index)
+            .map(|(reference, (home, name))| {
+                (reference.clone(), format!("{}::{name}", module_path(*home)))
+            })
+            .collect();
+        document.representations = roots;
+        let schemas = codegen::generate_module(&document, &names, &external).map_err(|errors| {
+            let reasons: Vec<String> = errors.iter().map(ToString::to_string).collect();
+            format!("cannot generate Rust for {key}: {}", reasons.join("; "))
+        })?;
+
+        let mut content = format!(
+            "// Generated by rsfx from {} ({key}). Edits are overwritten.\n",
+            source.display()
+        );
+        // Our header replaces the generator's own.
+        content.push_str(schemas.strip_prefix("//").map_or(schemas.as_str(), |rest| {
+            rest.split_once('\n').map_or("", |(_, rest)| rest)
+        }));
+        let mut exports = Vec::new();
+        let mut defines = Vec::new();
+        for export in &file.exports {
+            let result = match export {
+                Export::Unsupported {
+                    name,
+                    unsupported,
+                    detail,
+                } => Err(unsupported_message(name, *unsupported, detail)),
+                Export::Item { name, item } => {
+                    let entry = &world.items[*item];
+                    if let Some(reason) = failed.get(item) {
+                        Err(reason.replace(&format!("`{}`", entry.name), &format!("`{name}`")))
+                    } else {
+                        let own = rust_item_name(&entry.name, &entry.kind);
+                        let local = rust_item_name(name, &entry.kind);
+                        if entry.home == index && entry.name == *name {
+                            defines.push(name.clone());
+                            if let ItemKind::Constant { value } = &entry.kind {
+                                match constant(name, value) {
+                                    Ok(code) => content.push_str(&format!("\n{code}")),
+                                    Err(reason) => {
+                                        exports.push((name.clone(), Err(reason)));
+                                        continue;
+                                    }
+                                }
+                            }
+                        } else {
+                            let alias = match own == local {
+                                true => String::new(),
+                                false => format!(" as {local}"),
+                            };
+                            let _ = writeln!(
+                                content,
+                                "\npub use {}::{own}{alias};",
+                                module_path(entry.home)
+                            );
+                        }
+                        Ok(local)
+                    }
+                }
+            };
+            exports.push((export.name().to_string(), result));
+        }
+        let path = format!("{}/{}", package.name, rust_file_name(&file.file))
+            .split('/')
+            .fold(cache.to_path_buf(), |path, segment| path.join(segment));
+        files.push(RustFile {
+            key,
+            source,
+            path,
+            module: modules[index].clone(),
+            content,
+            exports,
+            defines,
+        });
+    }
+
+    let mut specifiers = Vec::new();
+    for (package_index, package) in world.packages.iter().enumerate() {
+        for (subpath, target) in &package.exports {
+            if let Some(file) = world
+                .files
+                .iter()
+                .position(|file| file.package == package_index && file.file == *target)
+            {
+                specifiers.push(Specifier {
+                    package: package.name.clone(),
+                    subpath: subpath.clone(),
+                    file,
+                });
+            }
+        }
+    }
+    let lib = lib_source(world, &files, &specifiers)?;
+    Ok(Generated {
+        files,
+        specifiers,
+        lib,
+    })
+}
+
+/// The cache crate when nothing could be generated: every import reports `message`.
+pub fn failed_lib(message: &str) -> String {
+    format!(
+        "#[doc(hidden)]\n#[macro_export]\nmacro_rules! __import {{\n    ($($input:tt)*) => {{ ::core::compile_error!({message:?}); }};\n}}\n"
+    )
+}
+
+fn lib_source(
+    world: &World,
+    files: &[RustFile],
+    specifiers: &[Specifier],
+) -> Result<String, String> {
+    let mut hidden = Tree::default();
+    for file in files {
+        hidden.insert(&file.module, Leaf::File(file.path.clone()))?;
+    }
+    let mut public = Tree::default();
+    for specifier in specifiers {
+        let mut path = package_module(&specifier.package);
+        path.extend(subpath_module(&specifier.subpath));
+        public.insert(
+            &path,
+            Leaf::Glob(format!(
+                "crate::__files::{}",
+                files[specifier.file].module.join("::")
+            )),
+        )?;
+    }
+    let mut out = String::from("#[doc(hidden)]\npub mod __files {\n");
+    hidden.print(&mut out, 1);
+    out.push_str("}\n");
+    public.print(&mut out, 0);
+
+    out.push_str("\n#[doc(hidden)]\n#[macro_export]\nmacro_rules! __import {\n");
+    let arm = |out: &mut String, head: String, body: String| {
+        let _ = writeln!(
+            out,
+            "    ({head} $alias:ident $($found:ident)?) => {{ {body} }};"
+        );
+    };
+    let error = |message: &str| format!("::core::compile_error!({message:?});");
+    let listed = |file: &RustFile| {
+        let names: Vec<&str> = file.exports.iter().map(|(name, _)| name.as_str()).collect();
+        match names.is_empty() {
+            true => "it exports nothing".to_string(),
+            false => format!("its exports are {}", names.join(", ")),
+        }
+    };
+    for specifier in specifiers {
+        let file = &files[specifier.file];
+        let mut path = vec!["$crate".to_string()];
+        path.extend(package_module(&specifier.package));
+        path.extend(subpath_module(&specifier.subpath));
+        let head = format!("spec {:?} {:?}", specifier.package, specifier.subpath);
+        for (name, result) in &file.exports {
+            if !is_ident(name) {
+                continue;
+            }
+            match result {
+                Ok(item) => arm(
+                    &mut out,
+                    format!("{head} {name}"),
+                    format!("use {}::{item} as $alias;", path.join("::")),
+                ),
+                Err(message) => arm(&mut out, format!("{head} {name}"), error(message)),
+            }
+        }
+        let message = format!(
+            "is not exported by `{}`; {}",
+            specifier.text(),
+            listed(file)
+        );
+        arm(
+            &mut out,
+            format!("{head} $name:ident"),
+            format!(
+                "::core::compile_error!(::core::concat!(\"`\", ::core::stringify!($name), \"` \", {message:?}));"
+            ),
+        );
+    }
+    for file in files {
+        let (package, path_in_package) = split_key(&file.key);
+        let head = format!("file {package:?} {path_in_package:?}");
+        let path = format!("$crate::__files::{}", file.module.join("::"));
+        for (name, result) in &file.exports {
+            if !is_ident(name) {
+                continue;
+            }
+            match result {
+                Ok(item) => arm(
+                    &mut out,
+                    format!("{head} {name}"),
+                    format!("use {path}::{item} as $alias;"),
+                ),
+                Err(message) => arm(&mut out, format!("{head} {name}"), error(message)),
+            }
+        }
+        let message = format!("is not exported by `{}`; {}", file.key, listed(file));
+        arm(
+            &mut out,
+            format!("{head} $name:ident"),
+            format!(
+                "::core::compile_error!(::core::concat!(\"`\", ::core::stringify!($name), \"` \", {message:?}));"
+            ),
+        );
+    }
+    let configured: Vec<String> = world
+        .packages
+        .iter()
+        .map(|package| format!("`{}` ({})", package.name, package.dir.display()))
+        .collect();
+    let configured = configured.join(", ");
+    for package in &world.packages {
+        let subpaths: Vec<&str> = package.exports.keys().map(String::as_str).collect();
+        let before = format!("`{}` has no export `", package.name);
+        let after = format!(
+            "`; its exports are {}. Fix: add the subpath to `exports` in {}",
+            subpaths.join(", "),
+            package.dir.join("package.json").display()
+        );
+        arm(
+            &mut out,
+            format!("spec {:?} $subpath:literal $name:ident", package.name),
+            format!("::core::compile_error!(::core::concat!({before:?}, $subpath, {after:?}));"),
+        );
+        let after = format!(
+            "` is not reached by any export of `{}`, so rsfx does not generate it. Fix: import it through the package's `exports`",
+            package.name
+        );
+        arm(
+            &mut out,
+            format!("file {:?} $path:literal $name:ident", package.name),
+            format!("::core::compile_error!(::core::concat!(\"`\", $path, {after:?}));"),
+        );
+    }
+    let not_configured = format!(
+        "is not configured for generation; rsfx generates {configured}. Fix: add its directory to RSFX_CONTRACTS in .cargo/config.toml"
+    );
+    let _ = writeln!(
+        out,
+        "    (spec $package:literal $subpath:literal $name:ident $alias:ident found) => {{ ::core::compile_error!(::core::concat!(\"`\", $package, \"` \", {not_configured:?})); }};"
+    );
+    let _ = writeln!(
+        out,
+        "    (spec $package:literal $subpath:literal $name:ident $alias:ident $($found:ident)?) => {{ ::core::compile_error!(::core::concat!(\"cannot resolve `\", $package, \"`: no such package is installed or configured. Fix: check the name, or add its directory to RSFX_CONTRACTS in .cargo/config.toml\")); }};"
+    );
+    let _ = writeln!(
+        out,
+        "    (file $package:literal $path:literal $name:ident $alias:ident $($found:ident)?) => {{ ::core::compile_error!(::core::concat!(\"`\", $path, \"` belongs to `\", $package, \"`, which \", {not_configured:?})); }};"
+    );
+    out.push_str("}\n");
+    Ok(out)
+}
+
+/// `@acme/contracts/src/todos.ts` into the package and the path inside it.
+fn split_key(key: &str) -> (&str, &str) {
+    let skip = usize::from(key.starts_with('@'));
+    let mut slashes = key.match_indices('/').skip(skip);
+    match slashes.next() {
+        Some((at, _)) => (&key[..at], &key[at + 1..]),
+        None => (key, ""),
+    }
+}
+
+enum Leaf {
+    File(PathBuf),
+    Glob(String),
+}
+
+#[derive(Default)]
+struct Tree {
+    leaf: Option<Leaf>,
+    children: BTreeMap<String, Tree>,
+}
+
+impl Tree {
+    fn insert(&mut self, path: &[String], leaf: Leaf) -> Result<(), String> {
+        let clash = || {
+            format!(
+                "two TypeScript paths map to the Rust module `{}`; rename one",
+                path.join("::")
+            )
+        };
+        let mut node = self;
+        for segment in path {
+            if matches!(node.leaf, Some(Leaf::File(_))) {
+                return Err(clash());
+            }
+            node = node.children.entry(segment.clone()).or_default();
+        }
+        if node.leaf.is_some() || (matches!(leaf, Leaf::File(_)) && !node.children.is_empty()) {
+            return Err(clash());
+        }
+        node.leaf = Some(leaf);
+        Ok(())
+    }
+
+    fn print(&self, out: &mut String, depth: usize) {
+        let indent = "    ".repeat(depth);
+        if let Some(Leaf::Glob(path)) = &self.leaf {
+            let _ = writeln!(out, "{indent}pub use {path}::*;");
+        }
+        for (name, child) in &self.children {
+            match &child.leaf {
+                Some(Leaf::File(file)) => {
+                    let path = file.display().to_string();
+                    let _ = writeln!(out, "{indent}#[path = {path:?}]\n{indent}pub mod {name};");
+                }
+                _ => {
+                    let _ = writeln!(out, "{indent}pub mod {name} {{");
+                    child.print(out, depth + 1);
+                    let _ = writeln!(out, "{indent}}}");
+                }
+            }
+        }
+    }
+}
+
+fn unsupported_message(name: &str, kind: Unsupported, detail: &str) -> String {
+    match kind {
+        Unsupported::Schema if detail.starts_with("uses a JavaScript filter") => format!(
+            "`{name}` {detail}; Rust cannot run it. Fix: use Effect's built-in checks (Schema.isMinLength, Schema.isPattern, ...), or give the filter a `representation` annotation"
+        ),
+        Unsupported::Schema => format!("`{name}` {detail}"),
+        Unsupported::Function => format!(
+            "`{name}` is a function; functions never cross to Rust. Fix: write it in Rust, or import a schema or constant instead"
+        ),
+        Unsupported::RpcGroup => format!(
+            "`{name}` is an RPC group; RPC groups are not generated yet. Fix: import its payload, success and error schemas instead"
+        ),
+        Unsupported::HttpApi => format!(
+            "`{name}` is an HTTP API; HTTP APIs are not generated yet. Fix: import its schemas instead"
+        ),
+        Unsupported::Value => format!(
+            "`{name}` is {detail}; only schemas and constants (strings, numbers, booleans, and arrays and objects of them) cross to Rust"
+        ),
+    }
+}
+
+/// The Rust name of an item: types in PascalCase, constants in SCREAMING_SNAKE_CASE.
+fn rust_item_name(name: &str, kind: &ItemKind) -> String {
+    match kind {
+        ItemKind::Schema { .. } => codegen::pascal_case(name),
+        ItemKind::Constant { .. } => words(name).join("_").to_ascii_uppercase(),
+    }
+}
+
+/// Indices of `entries`, each after the entries its representation reaches.
+fn dependency_order(
+    entries: &[(String, Value, Representation)],
+    references: &serde_json::Map<String, Value>,
+) -> Vec<usize> {
+    let defines: HashMap<&str, usize> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (_, json, _))| {
+            json["$ref"].as_str().map(|reference| (reference, index))
+        })
+        .collect();
+    let mut done = vec![false; entries.len()];
+    let mut order = Vec::new();
+    // Depth-first, children first. `done` is set on entry, so a cycle stops instead of looping.
+    fn visit(
+        index: usize,
+        entries: &[(String, Value, Representation)],
+        references: &serde_json::Map<String, Value>,
+        defines: &HashMap<&str, usize>,
+        done: &mut [bool],
+        order: &mut Vec<usize>,
+    ) {
+        if done[index] {
+            return;
+        }
+        done[index] = true;
+        let json = &entries[index].1;
+        let start = json["$ref"]
+            .as_str()
+            .and_then(|reference| references.get(reference))
+            .unwrap_or(json);
+        for reference in reachable(start, references) {
+            if let Some(&dependency) = defines.get(reference.as_str()) {
+                visit(dependency, entries, references, defines, done, order);
+            }
+        }
+        order.push(index);
+    }
+    for index in 0..entries.len() {
+        visit(index, entries, references, &defines, &mut done, &mut order);
+    }
+    order
+}
+
+/// The names of every reference a representation reaches, following references.
+fn reachable(root: &Value, references: &serde_json::Map<String, Value>) -> Vec<String> {
+    let mut seen = Vec::new();
+    let mut stack = vec![root];
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::Object(map) => {
+                if let (Some(Value::String(tag)), Some(Value::String(reference))) =
+                    (map.get("_tag"), map.get("$ref"))
+                    && tag == "Reference"
+                    && !seen.contains(reference)
+                {
+                    seen.push(reference.clone());
+                    if let Some(target) = references.get(reference) {
+                        stack.push(target);
+                    }
+                }
+                stack.extend(map.values());
+            }
+            Value::Array(values) => stack.extend(values),
+            _ => {}
+        }
+    }
+    seen
+}
+
+// ---------------------------------------------------------------- constants
+
+#[derive(Clone, PartialEq)]
+enum ConstType {
+    Str,
+    Bool,
+    Int,
+    Float,
+    Slice(Box<ConstType>),
+    Struct(String, Vec<(String, ConstType)>),
+}
+
+/// A `pub const` for a TypeScript constant, with a struct for each object in it.
+fn constant(name: &str, value: &Value) -> Result<String, String> {
+    let mut structs = Vec::new();
+    let pascal = words(name)
+        .iter()
+        .map(|word| capitalize(&word.to_ascii_lowercase()))
+        .collect::<String>();
+    let ty = const_type(value, &pascal, &mut structs)
+        .map_err(|reason| format!("`{name}` is a constant Rust cannot type: {reason}"))?;
+    let mut out = String::new();
+    for (struct_name, fields) in &structs {
+        let _ = writeln!(
+            out,
+            "#[derive(Clone, Copy, Debug, PartialEq)]\npub struct {struct_name} {{"
+        );
+        for (field, ty) in fields {
+            let _ = writeln!(out, "    pub {field}: {},", type_text(ty));
+        }
+        out.push_str("}\n\n");
+    }
+    let _ = writeln!(
+        out,
+        "pub const {}: {} = {};",
+        words(name).join("_").to_ascii_uppercase(),
+        type_text(&ty),
+        const_expr(value, &ty)
+    );
+    Ok(out)
+}
+
+fn const_type(
+    value: &Value,
+    hint: &str,
+    structs: &mut Vec<(String, Vec<(String, ConstType)>)>,
+) -> Result<ConstType, String> {
+    Ok(match value {
+        Value::String(_) => ConstType::Str,
+        Value::Bool(_) => ConstType::Bool,
+        Value::Number(number)
+            if number
+                .as_i64()
+                .is_some_and(|n| n.unsigned_abs() <= (1 << 53)) =>
+        {
+            ConstType::Int
+        }
+        Value::Number(_) => ConstType::Float,
+        Value::Null => return Err("`null` has no Rust constant".into()),
+        Value::Array(values) => {
+            let mut element: Option<ConstType> = None;
+            for value in values {
+                let next = const_type(value, &format!("{hint}Item"), structs)?;
+                element = Some(match element {
+                    None => next,
+                    Some(previous) if previous == next => previous,
+                    Some(ConstType::Int) if next == ConstType::Float => ConstType::Float,
+                    Some(ConstType::Float) if next == ConstType::Int => ConstType::Float,
+                    Some(_) => return Err("an array mixes values of different types".into()),
+                });
+            }
+            ConstType::Slice(Box::new(
+                element.ok_or("an empty array has no element type")?,
+            ))
+        }
+        Value::Object(map) => {
+            let mut fields = Vec::new();
+            for (key, value) in map {
+                let field = words(key).join("_").to_ascii_lowercase();
+                if !is_ident(&field) || fields.iter().any(|(name, _)| *name == field) {
+                    return Err(format!("the key `{key}` has no Rust field name"));
+                }
+                let pascal: String = words(key)
+                    .iter()
+                    .map(|word| capitalize(&word.to_ascii_lowercase()))
+                    .collect();
+                fields.push((
+                    field,
+                    const_type(value, &format!("{hint}{pascal}"), structs)?,
+                ));
+            }
+            if let Some((name, _)) = structs.iter().find(|(_, existing)| *existing == fields) {
+                return Ok(ConstType::Struct(name.clone(), fields));
+            }
+            let name = hint.to_string();
+            structs.push((name.clone(), fields.clone()));
+            ConstType::Struct(name, fields)
+        }
+    })
+}
+
+fn type_text(ty: &ConstType) -> String {
+    match ty {
+        ConstType::Str => "&'static str".into(),
+        ConstType::Bool => "bool".into(),
+        ConstType::Int => "i64".into(),
+        ConstType::Float => "f64".into(),
+        ConstType::Slice(element) => format!("&'static [{}]", type_text(element)),
+        ConstType::Struct(name, _) => name.clone(),
+    }
+}
+
+fn const_expr(value: &Value, ty: &ConstType) -> String {
+    match (value, ty) {
+        (Value::String(text), _) => format!("{text:?}"),
+        (Value::Bool(flag), _) => flag.to_string(),
+        (Value::Number(number), ConstType::Float) => {
+            format!("{:?}", number.as_f64().unwrap_or_default())
+        }
+        (Value::Number(number), _) => number.to_string(),
+        (Value::Array(values), ConstType::Slice(element)) => {
+            let items: Vec<String> = values
+                .iter()
+                .map(|value| const_expr(value, element))
+                .collect();
+            format!("&[{}]", items.join(", "))
+        }
+        (Value::Object(map), ConstType::Struct(name, fields)) => {
+            let items: Vec<String> = map
+                .values()
+                .zip(fields)
+                .map(|(value, (field, ty))| format!("{field}: {}", const_expr(value, ty)))
+                .collect();
+            format!("{name} {{ {} }}", items.join(", "))
+        }
+        _ => unreachable!("const_type typed this value"),
+    }
+}
+
+// ---------------------------------------------------------------- names
+
+/// `@acme/contracts` and `src/todos.ts` into the module path under `__files`.
+fn file_module(package: &str, file: &str) -> Vec<String> {
+    let mut path = package_module(package);
+    let without_extension = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    path.extend(without_extension.split('/').map(module_name));
+    path
+}
+
+fn package_module(package: &str) -> Vec<String> {
+    package
+        .trim_start_matches('@')
+        .split('/')
+        .map(module_name)
+        .collect()
+}
+
+fn subpath_module(subpath: &str) -> Vec<String> {
+    subpath
+        .trim_start_matches('.')
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| module_name(segment.rsplit_once('.').map_or(segment, |(stem, _)| stem)))
+        .collect()
+}
+
+fn rust_file_name(file: &str) -> String {
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    format!("{stem}.rs")
+}
+
+/// A snake_case module name for a path segment, valid as a Rust identifier.
+fn module_name(segment: &str) -> String {
+    let name = words(segment).join("_").to_ascii_lowercase();
+    let name = match name.chars().next() {
+        None => "_".to_string(),
+        Some(first) if first.is_ascii_digit() => format!("_{name}"),
+        Some(_) => name,
+    };
+    match name.as_str() {
+        "crate" | "self" | "super" => format!("{name}_"),
+        _ if KEYWORDS.contains(&name.as_str()) => format!("r#{name}"),
+        _ => name,
+    }
+}
+
+/// Splits `displayName`, `HTTPServer`, `user-id` and `TODO_MAX` into words.
+fn words(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut words = Vec::new();
+    let mut current = String::new();
+    for (index, &c) in chars.iter().enumerate() {
+        if !c.is_ascii_alphanumeric() {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        let previous = index.checked_sub(1).map(|at| chars[at]);
+        let next = chars.get(index + 1);
+        let boundary = c.is_ascii_uppercase()
+            && previous.is_some_and(|p| {
+                p.is_ascii_lowercase()
+                    || p.is_ascii_digit()
+                    || (p.is_ascii_uppercase() && next.is_some_and(|n| n.is_ascii_lowercase()))
+            });
+        if boundary && !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+        current.push(c);
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|first| first.to_ascii_uppercase().to_string() + chars.as_str())
+        .unwrap_or_default()
+}
+
+/// A name `import!` can spell: a plain Rust identifier.
+pub fn is_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !KEYWORDS.contains(&name)
+        && name != "_"
+}
+
+const KEYWORDS: &[&str] = &[
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
+    "false", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut",
+    "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
+    "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final", "macro",
+    "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_names_are_snake_case_identifiers() {
+        assert_eq!(
+            file_module("@acme/contracts", "src/orchestrationV2.ts"),
+            ["acme", "contracts", "src", "orchestration_v2"]
+        );
+        assert_eq!(package_module("my-pkg"), ["my_pkg"]);
+        assert_eq!(subpath_module("./todos/type"), ["todos", "r#type"]);
+        assert_eq!(subpath_module("."), Vec::<String>::new());
+        assert_eq!(
+            split_key("@acme/contracts/src/todos.ts"),
+            ("@acme/contracts", "src/todos.ts")
+        );
+        assert_eq!(
+            split_key("contracts/src/todos.ts"),
+            ("contracts", "src/todos.ts")
+        );
+    }
+
+    #[test]
+    fn constants_become_typed_rust_constants() {
+        let value =
+            serde_json::json!({ "titleMax": 120, "ratio": 1.5, "priorities": ["low", "high"] });
+        assert_eq!(
+            constant("TodoLimits", &value).unwrap(),
+            "#[derive(Clone, Copy, Debug, PartialEq)]\npub struct TodoLimits {\n    pub title_max: i64,\n    pub ratio: f64,\n    pub priorities: &'static [&'static str],\n}\n\npub const TODO_LIMITS: TodoLimits = TodoLimits { title_max: 120, ratio: 1.5, priorities: &[\"low\", \"high\"] };\n"
+        );
+        assert_eq!(
+            constant("MAX", &serde_json::json!([1, 2.5])).unwrap(),
+            "pub const MAX: &'static [f64] = &[1.0, 2.5];\n"
+        );
+        assert!(
+            constant("Mixed", &serde_json::json!([1, "a"]))
+                .unwrap_err()
+                .contains("mixes")
+        );
+    }
+}

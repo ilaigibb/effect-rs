@@ -13,7 +13,10 @@ use std::task::{Context, Poll, Waker};
 
 use tokio::task::JoinHandle;
 
-use crate::{Cause, Defect, Exit, FiberId};
+use crate::{Cause, Defect, Exit};
+
+/// Effect's fiber id. Effect numbers fibers, so a Rust fiber is a number too.
+pub type FiberId = u64;
 
 type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -116,11 +119,11 @@ pub struct Fiber<A, E> {
 
 /// Interrupts a fiber without owning it. Cheap to clone.
 #[derive(Clone)]
-pub struct FiberHandle {
+pub struct InterruptHandle {
     control: Arc<Control>,
 }
 
-impl FiberHandle {
+impl InterruptHandle {
     pub fn id(&self) -> FiberId {
         self.control.id
     }
@@ -130,7 +133,7 @@ impl FiberHandle {
         self.control.request_interrupt(fiber_id());
     }
 
-    /// Like [`FiberHandle::interrupt`], naming the fiber that asked.
+    /// Like [`InterruptHandle::interrupt`], naming the fiber that asked.
     pub fn interrupt_as(&self, by: Option<FiberId>) {
         self.control.request_interrupt(by);
     }
@@ -155,8 +158,8 @@ where
         self.control.id
     }
 
-    pub fn handle(&self) -> FiberHandle {
-        FiberHandle {
+    pub fn handle(&self) -> InterruptHandle {
+        InterruptHandle {
             control: Arc::clone(&self.control),
         }
     }

@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "The rsfx command: generates each language's copy of a contract."
+description = "The rsfx command: generates each language's copy of a contract, and checks the `import!` cache."
 
 [[bin]]
 name = "rsfx"
@@ -13,4 +13,5 @@ path = "src/main.rs"
 
 [dependencies]
 rsfx = { workspace = true, features = ["codegen"] }
+rsfx-build.workspace = true
 serde_json.workspace = true

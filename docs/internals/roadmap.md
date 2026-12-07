@@ -21,11 +21,14 @@ Roughly in this order.
 - **Tools to look across the bridge.** Make one call by hand and see every message. Compare what the TypeScript server and the Rust server send for the same call.
 - **The wire.** A Rust server that real Effect cannot tell from a TypeScript one.
 - **The schema compiler.** TypeScript schema to Rust type, and Rust type to TypeScript schema, through Effect's own JSON schema document.
+- **Importing contracts.** Rust writes `import!({ Todo } from "@app/contracts/todos")`. Generated code lives only in a readable cache under `target/`, every crate shares one copy, and what cannot cross fails at the import line. TypeScript importing Rust works the same way later.
+- **Cheap generated code.** Generated contracts must cost little to compile, in time and memory.
 - **The Rust client.** Rust calls a real Effect server.
 - **Evals on real apps.** How many of the test repos' real contracts compile and survive a round trip. A score, not a pass or fail.
 - **RPC and contract feel.** The trait, the macro, middleware, and how a handler reads. Someone who writes Effect should be happy writing it, and it should still be good Rust.
 - **Cancel and cleanup.** `Scope`, `uninterruptible`, and leak checks. Stop a call and wait until it has tidied up. Retries come last, and only if we still want them.
 - **Testing for apps built on rsfx.** Helpers so an app can test across both languages as easily as we do.
+- **Observability.** One trace across both languages, exported through OpenTelemetry the way `effect/observability` does, with testing helpers on top.
 - **Docs for humans and agents.** Includes `docs/rosetta.md`: each Effect idea next to how you write it in Rust with rsfx, with code that compiles.
 - **Warm worktrees.** A cold build is 15 seconds today, so we do not seed or share build output. When that passes a minute, bring over Amberite's worktree setup, most likely as its own general tool.
 
@@ -34,7 +37,8 @@ Roughly in this order.
 - **One home per contract.** A contract is written in one language and generated into the other. Never both.
 - **Numbers.** `Schema.Int` is `i64` and `Schema.Number` is `f64`. Smaller sizes are opt-in through ready-made schemas (`U8`, `U16`, `U32`). `u64` and `i64` from Rust cross as strings unless marked safe.
 - **A crashing handler** behaves like Effect's default. Crash text is scrubbed unless the user plugs in their own handler.
-- **Transports.** Memory for tests, WebSocket, and RPC over HTTP. Tauri later.
+- **Wires.** `effect/rpc` and `effect/http-api`.
+- **Transports.** Memory for tests, WebSocket, RPC over HTTP, and any open byte stream. Tauri later.
 - **Layers.** None in Rust. Traits, structs and `Scope`.
 - **Tooling.** Cargo, not Buck or Bazel. pnpm, not bun: the tests must run real Effect on real Node. No sccache and no shared target folder.
 - **Version skew** is the app's job, not ours.
@@ -60,5 +64,5 @@ We never patch or upgrade a test repo. The held-out repo is run by ilai at the e
 
 ## Open
 
-- Is `effect/httpapi` a wire we support? The biggest Effect apps use it more than RPC.
+- Is a thin `rsfx-sql` over sqlx (spans per query, rollback that finishes before a cancel completes) worth having, as `effect/sql`'s counterpart?
 - Do the shared pure functions in an app (path safety and friends) get written twice with one shared test file, or compiled once to WebAssembly?

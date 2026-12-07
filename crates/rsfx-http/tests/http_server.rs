@@ -1,5 +1,5 @@
+use rsfx::tracer::{self, Span};
 use rsfx_http::http::{Request, Response};
-use rsfx_http::http_trace_context::{self, SpanContext};
 use rsfx_http::{Body, HttpClient, HttpServer};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
@@ -46,10 +46,10 @@ async fn the_trace_context_crosses_the_wire() {
     let server = HttpServer::bind("127.0.0.1:0").await.unwrap();
     let addr = server.local_addr().unwrap();
     tokio::spawn(server.serve(|_: Request<Body>| async {
-        Response::new(Body::from(http_trace_context::current().unwrap().trace_id))
+        Response::new(Body::from(tracer::current_span().unwrap().trace_id))
     }));
 
-    let parent = SpanContext {
+    let parent = Span {
         trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".into(),
         span_id: "00f067aa0ba902b7".into(),
         sampled: true,
@@ -58,7 +58,7 @@ async fn the_trace_context_crosses_the_wire() {
     let request = Request::get(format!("http://{addr}/"))
         .body(Body::empty())
         .unwrap();
-    let response = http_trace_context::scope(parent.clone(), HttpClient::new().execute(request))
+    let response = tracer::with_span(parent.clone(), HttpClient::new().execute(request))
         .await
         .unwrap();
     let body = response.into_body().bytes().await.unwrap();

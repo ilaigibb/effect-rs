@@ -1,0 +1,13 @@
+[package]
+name = "rsfx-build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Build-time half of `rsfx::import!`: generates and caches Rust for TypeScript contracts."
+
+[dependencies]
+rsfx = { path = "../rsfx", version = "0.1.0", default-features = false, features = ["codegen"] }
+serde.workspace = true
+serde_json.workspace = true

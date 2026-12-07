@@ -434,6 +434,7 @@ dependencies = [
  "pin-project-lite",
  "regress",
  "rsfx-macros",
+ "ryu",
  "serde",
  "serde_json",
  "tokio",
@@ -441,10 +442,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsfx-build"
+version = "0.1.0"
+dependencies = [
+ "rsfx",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rsfx-cli"
 version = "0.1.0"
 dependencies = [
  "rsfx",
+ "rsfx-build",
  "serde_json",
 ]
 
@@ -459,6 +470,8 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rsfx",
+ "rsfx-socket",
  "tokio",
  "tracing",
 ]
@@ -492,16 +505,12 @@ dependencies = [
 name = "rsfx-rpc"
 version = "0.1.0"
 dependencies = [
- "bytes",
  "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
  "rsfx",
+ "rsfx-http",
  "rsfx-macros",
  "rsfx-rpc",
  "rsfx-socket",
- "ryu",
  "serde",
  "serde_json",
  "thiserror",
@@ -520,6 +529,15 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+]
+
+[[package]]
+name = "rsfx-ts"
+version = "0.1.0"
+dependencies = [
+ "rsfx",
+ "rsfx-build",
+ "serde",
 ]
 
 [[package]]

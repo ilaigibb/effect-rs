@@ -1,0 +1,2 @@
+[env]
+RSFX_CONTRACTS = { value = "contracts", relative = true }

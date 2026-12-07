@@ -14,51 +14,82 @@ use tokio_util::sync::CancellationToken;
 use crate::rpc_client::{Dispatcher, Transport};
 use crate::rpc_middleware::BoxFuture;
 use crate::rpc_server::{ConnectionOptions, Outgoing};
-use crate::{RpcClient, RpcClientError, RpcGroup, RpcServer, Serialization};
-
-/// Frames as text. A byte stream may split a UTF-8 character across chunks, so an unfinished
-/// one waits for the next chunk, as with a streaming `TextDecoder`.
-#[derive(Default)]
-struct TextFrames {
-    pending: Vec<u8>,
-}
-
-impl TextFrames {
-    fn text(&mut self, frame: Frame) -> String {
-        let bytes = match frame {
-            Frame::Text(text) => return text,
-            Frame::Binary(bytes) => bytes,
-        };
-        self.pending.extend_from_slice(&bytes);
-        let complete = match std::str::from_utf8(&self.pending) {
-            Err(error) if error.error_len().is_none() => error.valid_up_to(),
-            _ => self.pending.len(),
-        };
-        let rest = self.pending.split_off(complete);
-        let text = String::from_utf8_lossy(&self.pending).into_owned();
-        self.pending = rest;
-        text
-    }
-}
+use crate::{RpcClient, RpcClientError, RpcGroup, RpcSerialization, RpcServer};
 
 /// Serves one client over `socket` until it disconnects, as Effect's
 /// `RpcServer.layerProtocolSocketServer` does for each socket its `SocketServer` accepts.
 ///
 /// A byte stream has no message boundaries, so use a serialization that frames its messages
 /// (`ndjson` or `ndJsonRpc`); websockets work with any.
-pub async fn serve_socket(server: RpcServer, socket: Socket, serialization: Serialization) {
+pub async fn serve_socket(server: RpcServer, socket: Socket, serialization: RpcSerialization) {
     serve_socket_with_headers(server, socket, serialization, Vec::new()).await
+}
+
+#[cfg(feature = "websocket")]
+mod websocket {
+    use std::future::Future;
+    use std::sync::Arc;
+
+    use rsfx_http::http::request::Parts;
+    use rsfx_http::http::{Request, StatusCode};
+    use rsfx_http::{Body, Handler, WebSocketUpgrade, empty_response};
+
+    use super::serve_socket_with_headers;
+    use crate::protocol::http::{Connect, fixed, header_pairs, per_client};
+    use crate::{RpcSerialization, RpcServer};
+
+    impl RpcServer {
+        /// Upgrades requests to RPC websockets, as Effect's `RpcServer.toHttpEffectWebsocket`.
+        /// Add it to an [`HttpRouter`](rsfx_http::HttpRouter) as a `GET` route.
+        pub fn websocket_handler(&self, serialization: RpcSerialization) -> impl Handler {
+            websocket_handler(fixed(self), serialization)
+        }
+
+        /// [`websocket_handler`](Self::websocket_handler) serving each socket with the server
+        /// `connect` picks, as t3code builds a server per authenticated connection. An `Err`
+        /// status refuses the upgrade.
+        pub fn websocket_handler_per_client<F, Fut>(
+            serialization: RpcSerialization,
+            connect: F,
+        ) -> impl Handler
+        where
+            F: Fn(&Parts) -> Fut + Send + Sync + 'static,
+            Fut: Future<Output = Result<RpcServer, StatusCode>> + Send + 'static,
+        {
+            websocket_handler(per_client(connect), serialization)
+        }
+    }
+
+    fn websocket_handler(connect: Connect, serialization: RpcSerialization) -> impl Handler {
+        move |mut request: Request<Body>| {
+            let connect = Arc::clone(&connect);
+            async move {
+                let Some(upgrade) = WebSocketUpgrade::from_request(&mut request) else {
+                    return empty_response(StatusCode::BAD_REQUEST);
+                };
+                let headers = header_pairs(request.headers());
+                let (parts, _) = request.into_parts();
+                let server = match connect(&parts).await {
+                    Ok(server) => server,
+                    Err(code) => return empty_response(code),
+                };
+                upgrade.accept(move |socket| {
+                    serve_socket_with_headers(server, socket, serialization, headers)
+                })
+            }
+        }
+    }
 }
 
 /// [`serve_socket`] for a websocket whose upgrade request carried `headers`, which Effect puts
 /// before each request's own.
-pub(crate) async fn serve_socket_with_headers(
+async fn serve_socket_with_headers(
     server: RpcServer,
     socket: Socket,
-    serialization: Serialization,
+    serialization: RpcSerialization,
     headers: Vec<(String, String)>,
 ) {
-    let (mut reader, mut writer) = socket.split();
+    let (reader, mut writer) = socket.split();
     let options = ConnectionOptions {
         supports_ack: true,
         supports_span_propagation: true,
@@ -94,9 +125,9 @@ pub(crate) async fn serve_socket_with_headers(
             let _ = writer.close(CloseEvent::new(1001, "")).await;
         }
     });
-    let mut frames = TextFrames::default();
-    while let Some(Ok(frame)) = reader.next().await {
-        let decoded = parser.lock().unwrap().decode(&frames.text(frame));
+    let mut reader = reader.text();
+    while let Some(Ok(text)) = reader.next().await {
+        let decoded = parser.lock().unwrap().decode(&text);
         let received = match decoded {
             Ok(messages) => messages
                 .into_iter()
@@ -137,8 +168,8 @@ impl Transport for SocketTransport {
 impl<G: RpcGroup> RpcClient<G> {
     /// A client over `socket`, as Effect's `RpcClient.layerProtocolSocket`. Over a byte
     /// stream, use a serialization that frames its messages.
-    pub fn socket(socket: Socket, serialization: Serialization) -> Self {
-        let (mut reader, mut writer) = socket.split();
+    pub fn socket(socket: Socket, serialization: RpcSerialization) -> Self {
+        let (reader, mut writer) = socket.split();
         let (frames, mut outgoing) = mpsc::unbounded_channel::<String>();
         tokio::spawn(async move {
             while let Some(frame) = outgoing.recv().await {
@@ -152,9 +183,9 @@ impl<G: RpcGroup> RpcClient<G> {
         let dispatch = dispatcher.clone();
         tokio::spawn(async move {
             let mut parser = serialization.parser();
-            let mut text = TextFrames::default();
-            while let Some(Ok(frame)) = reader.next().await {
-                match parser.decode(&text.text(frame)) {
+            let mut reader = reader.text();
+            while let Some(Ok(text)) = reader.next().await {
+                match parser.decode(&text) {
                     Ok(messages) => messages
                         .into_iter()
                         .for_each(|message| dispatch.dispatch(message)),
@@ -176,7 +207,7 @@ impl<G: RpcGroup> RpcClient<G> {
     #[cfg(feature = "websocket")]
     pub async fn websocket(
         url: &str,
-        serialization: Serialization,
+        serialization: RpcSerialization,
     ) -> Result<Self, RpcClientError> {
         Self::websocket_with_headers(url, serialization, &crate::Headers::default()).await
     }
@@ -186,7 +217,7 @@ impl<G: RpcGroup> RpcClient<G> {
     #[cfg(feature = "websocket")]
     pub async fn websocket_with_headers(
         url: &str,
-        serialization: Serialization,
+        serialization: RpcSerialization,
         headers: &crate::Headers,
     ) -> Result<Self, RpcClientError> {
         let socket = Socket::connect_websocket(url, headers.iter())
@@ -195,19 +226,5 @@ impl<G: RpcGroup> RpcClient<G> {
                 message: error.to_string(),
             })?;
         Ok(Self::socket(socket, serialization))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_character_split_across_chunks_waits_for_its_rest() {
-        let mut frames = TextFrames::default();
-        let bytes = "é\n".as_bytes();
-        let first = frames.text(Frame::Binary(bytes[..1].to_vec().into()));
-        let second = frames.text(Frame::Binary(bytes[1..].to_vec().into()));
-        assert_eq!((first.as_str(), second.as_str()), ("", "é\n"));
     }
 }

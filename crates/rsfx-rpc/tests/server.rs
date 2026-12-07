@@ -78,11 +78,12 @@ async fn disable_tracing_leaves_requests_without_a_span() {
 /// a byte-copying proxy hands over.
 #[tokio::test]
 async fn per_client_servers_behind_a_proxy() {
-    use rsfx_rpc::http::StatusCode;
-    use rsfx_rpc::{Headers, Routes, Serialization};
+    use rsfx_rpc::http::http::{Method, StatusCode};
+    use rsfx_rpc::http::{HttpRouter, HttpServer};
+    use rsfx_rpc::{Headers, RpcSerialization};
     use tokio::net::{TcpListener, TcpStream};
 
-    let routes = Routes::new().websocket_per_client("/rpc", Serialization::Json, |request| {
+    let handler = RpcServer::websocket_handler_per_client(RpcSerialization::Json, |request| {
         let user = request
             .headers
             .get("authorization")
@@ -101,12 +102,13 @@ async fn per_client_servers_behind_a_proxy() {
                 .unwrap())
         }
     });
+    let router = HttpRouter::new().add(Method::GET, "/rpc", handler).unwrap();
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server_address = server.local_addr().unwrap();
     tokio::spawn(async move {
         loop {
             let (stream, _) = server.accept().await.unwrap();
-            tokio::spawn(rsfx_rpc::serve_connection(stream, routes.clone()));
+            tokio::spawn(HttpServer::serve_connection(stream, router.clone()));
         }
     });
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -121,11 +123,11 @@ async fn per_client_servers_behind_a_proxy() {
         }
     });
 
-    let refused = RpcClient::<Notes>::websocket(&url, Serialization::Json).await;
+    let refused = RpcClient::<Notes>::websocket(&url, RpcSerialization::Json).await;
     assert!(refused.is_err());
     let mut headers = Headers::default();
     headers.set("authorization", "Bearer ann");
-    let client = RpcClient::<Notes>::websocket_with_headers(&url, Serialization::Json, &headers)
+    let client = RpcClient::<Notes>::websocket_with_headers(&url, RpcSerialization::Json, &headers)
         .await
         .unwrap();
     let note = client.call(GetNote { id: "a".into() }).await;

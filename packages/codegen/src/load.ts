@@ -1,11 +1,11 @@
 // Loads a TypeScript module the way its own toolchain would, with `effect` resolved to the copy
 // this package runs, so its schemas are live values our Effect can read.
 
-import { build } from "esbuild";
+import { build, type BuildOptions } from "esbuild";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.url);
@@ -29,7 +29,52 @@ export async function loadModule(
 ): Promise<{ readonly exports: Record<string, unknown>; readonly stubbed: ReadonlyArray<string> }> {
   const stubbed = new Set<string>();
   const result = await build({
+    ...buildOptions(options, stubbed),
     entryPoints: [file],
+  });
+  const exports = await importBundle(result.outputFiles[0]!.text, file);
+  return { exports, stubbed: [...stubbed] };
+}
+
+/**
+ * Loads several modules in one bundle, so a value one module re-exports from another is the same
+ * object in both. Returns each module's exports, in order, and the import graph of every file read.
+ */
+export async function loadModules(
+  files: ReadonlyArray<string>,
+  options: LoadOptions = {},
+): Promise<{
+  readonly modules: ReadonlyArray<Record<string, unknown>>;
+  /** Every file the bundle read, with the files it imports. Absolute paths. */
+  readonly graph: ReadonlyMap<string, ReadonlyArray<string>>;
+}> {
+  const resolveDir = process.cwd();
+  const result = await build({
+    ...buildOptions(options, new Set()),
+    metafile: true,
+    stdin: {
+      contents: files
+        .map((file, i) => `export * as m${i} from ${JSON.stringify(file)};`)
+        .join("\n"),
+      resolveDir,
+      sourcefile: "rsfx-modules.ts",
+      loader: "ts",
+    },
+  });
+  const graph = new Map<string, Array<string>>();
+  for (const [input, { imports }] of Object.entries(result.metafile.inputs)) {
+    if (input === "rsfx-modules.ts") continue;
+    graph.set(
+      resolve(resolveDir, input),
+      imports.filter((entry) => !entry.external).map((entry) => resolve(resolveDir, entry.path)),
+    );
+  }
+  const namespace = await importBundle(result.outputFiles[0]!.text, join(resolveDir, "rsfx.ts"));
+  return { modules: files.map((_, i) => namespace[`m${i}`] as Record<string, unknown>), graph };
+}
+
+function buildOptions(options: LoadOptions, stubbed: Set<string>) {
+  return {
     bundle: true,
     write: false,
     format: "esm",
@@ -66,15 +111,18 @@ export async function loadModule(
         },
       },
     ],
-  });
+  } satisfies BuildOptions;
+}
+
+/** Imports bundled code as if it lived at `file`, so its `require` resolves from there. */
+async function importBundle(code: string, file: string): Promise<Record<string, unknown>> {
   const directory = mkdtempSync(join(tmpdir(), "rsfx-load-"));
   const out = join(directory, "module.mjs");
   try {
     const banner = `import { createRequire as __rsfxCreateRequire } from "node:module"; const require = __rsfxCreateRequire(${JSON.stringify(pathToFileURL(file).href)});\n`;
     // A shebang must be the first line, and nothing runs this file as a script.
-    writeFileSync(out, banner + result.outputFiles[0]!.text.replace(/^#!.*/, ""));
-    const exports = (await import(pathToFileURL(out).href)) as Record<string, unknown>;
-    return { exports, stubbed: [...stubbed] };
+    writeFileSync(out, banner + code.replace(/^#!.*/, ""));
+    return (await import(pathToFileURL(out).href)) as Record<string, unknown>;
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

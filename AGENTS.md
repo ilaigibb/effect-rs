@@ -71,6 +71,8 @@ Each crate mirrors one Effect package or subpath (principle 4):
 - `crates/rsfx-http-api` - `effect/http-api`.
 - `crates/rsfx-macros` - ours. Derives and the RPC attribute. Keep it thin: macros are the slowest thing to compile.
 - `crates/rsfx-cli` - ours. The `rsfx` command.
+- `crates/rsfx-build` - ours. Generates the Rust copy of imported TypeScript contracts into `target/rsfx/`.
+- `crates/rsfx-ts` - ours. The one shared crate that holds that copy, so every crate imports the same types.
 - `conformance/` - TypeScript. The tests against real `effect@4.2.0`.
 - `scripts/` - TypeScript run with plain `node`. Repo tooling.
 - `.repos/` - vendored read-only references: `effect`, `tokio`, and Rust's standard library. Never edit or import from them (`vp run sync:repos` updates them; if sparse-checked-out, read via `git show origin/main:.repos/<path>`).
@@ -81,7 +83,7 @@ Each crate mirrors one Effect package or subpath (principle 4):
 - Plain Rust first: `async fn`, `Result`, `?`, traits. `Exit` and `Cause` appear at boundaries only.
 - Code enforces boundaries. The crate graph, types, lints and tests beat a written rule. A rule that keeps getting broken becomes a lint, not another line here.
 - Loud beats silent. Something we do not support fails at compile time or in the generator, with a message that names the fix. Style gets a warning, not a ban.
-- Generated files come from a command, never from inside a proc macro.
+- Generated code comes from a build script or a command, never from inside a proc macro.
 - Amberite is the first user, never a dependency.
 - Nothing is released and nothing is installed. Never plan migrations or backward compatibility.
 - Inferred types over annotations. `any` is the enemy; use `unknown` and narrow it safely.

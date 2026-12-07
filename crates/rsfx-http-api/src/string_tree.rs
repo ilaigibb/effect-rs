@@ -10,6 +10,7 @@
 
 use std::fmt;
 
+use rsfx::json::number_to_string;
 use serde::de::{
     self, DeserializeOwned, DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor,
 };
@@ -65,7 +66,7 @@ pub fn encode<T: Serialize>(value: &T) -> Result<Vec<(String, String)>, Error> {
             let text = match value {
                 Value::Null => continue,
                 Value::Bool(b) => b.to_string(),
-                Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), js_number),
+                Value::Number(n) => n.as_f64().map_or_else(|| n.to_string(), number_to_string),
                 Value::String(s) => s,
                 Value::Array(_) | Value::Object(_) => {
                     return Err(Error(format!(
@@ -98,34 +99,6 @@ impl<'de> serde::Deserialize<'de> for Fields {
             }
         }
         deserializer.deserialize_map(FieldsVisitor)
-    }
-}
-
-/// `String(n)` in JavaScript.
-pub fn js_number(n: f64) -> String {
-    if n.is_nan() {
-        return "NaN".into();
-    }
-    if n.is_infinite() {
-        return if n > 0.0 {
-            "Infinity".into()
-        } else {
-            "-Infinity".into()
-        };
-    }
-    if n == 0.0 {
-        return "0".into();
-    }
-    let magnitude = n.abs();
-    if (1e-6..1e21).contains(&magnitude) {
-        return format!("{n}");
-    }
-    let formatted = format!("{n:e}");
-    match formatted.split_once('e') {
-        Some((mantissa, exponent)) if !exponent.starts_with('-') => {
-            format!("{mantissa}e+{exponent}")
-        }
-        _ => formatted,
     }
 }
 
@@ -450,9 +423,9 @@ mod tests {
                 ("tag", "b")
             ])
         );
-        assert_eq!(js_number(1.5), "1.5");
-        assert_eq!(js_number(3.0), "3");
-        assert_eq!(js_number(1e-7), "1e-7");
+        assert_eq!(number_to_string(1.5), "1.5");
+        assert_eq!(number_to_string(3.0), "3");
+        assert_eq!(number_to_string(1e-7), "1e-7");
         assert_eq!(encode(&()).unwrap(), vec![]);
     }
 }

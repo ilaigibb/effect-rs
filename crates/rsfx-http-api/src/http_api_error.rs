@@ -42,7 +42,7 @@ pub fn empty_response(status: u16) -> Response {
 
 /// The JSON response for an error. Used by the derive; an encoding failure is a defect (500).
 pub fn json_response<T: Serialize>(status: u16, error: &T) -> Response {
-    match serde_json::to_vec(error) {
+    match rsfx::json::to_vec(error) {
         Ok(body) => response(status, Some(APPLICATION_JSON), body),
         Err(_) => response(500, None, Body::empty()),
     }

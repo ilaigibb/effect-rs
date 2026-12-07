@@ -52,6 +52,10 @@ export interface Case {
   readonly transports?: ReadonlyArray<Transport>;
   readonly serializations?: ReadonlyArray<SerializationName>;
   readonly serverArgs?: ReadonlyArray<string>;
+  /** The request path, instead of `/rpc` for websockets and `/http` for HTTP. */
+  readonly path?: string;
+  /** The HTTP method, instead of `POST`. A `GET` sends no body. */
+  readonly method?: string;
   /** Why the two servers are known to differ on this case. It is reported, never hidden. */
   readonly knownDiff?: string;
   readonly steps: ReadonlyArray<Step>;
@@ -164,6 +168,8 @@ export interface RunOptions {
   readonly socketPort?: number;
   readonly transport: Transport;
   readonly serialization: SerializationName;
+  readonly path?: string;
+  readonly method?: string;
   /** Ack every chunk as it arrives, as Effect's client does. */
   readonly autoAck?: boolean;
 }
@@ -197,10 +203,11 @@ interface Link {
 
 const openWebsocket = async (
   port: number,
+  path: string,
   onFrame: (frame: string) => void,
   onClose: (event: string) => void,
 ): Promise<Link> => {
-  const socket = new WebSocket(`ws://127.0.0.1:${port}/rpc`);
+  const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
   socket.addEventListener("message", (event) =>
     onFrame(typeof event.data === "string" ? event.data : Buffer.from(event.data).toString()),
   );
@@ -275,7 +282,7 @@ const runSocket = async (
   };
   const link = await (options.transport === "socket"
     ? openSocket(options.socketPort ?? options.port, onFrame, onClose)
-    : openWebsocket(options.port, onFrame, onClose));
+    : openWebsocket(options.port, options.path ?? "/rpc", onFrame, onClose));
   const send = (frame: string) => {
     windows[windows.length - 1].sent.push(frame);
     windows[windows.length - 1].log.push(`-> ${frame.trimEnd()}`);
@@ -326,10 +333,7 @@ const runSocket = async (
   return windows.filter((window) => window.sent.length > 0 || window.received.length > 0);
 };
 
-const runHttp = async (
-  steps: ReadonlyArray<Step>,
-  options: { readonly port: number; readonly serialization: SerializationName },
-): Promise<Array<Window>> => {
+const runHttp = async (steps: ReadonlyArray<Step>, options: RunOptions): Promise<Array<Window>> => {
   const serialization = serializations[options.serialization];
   const windows: Array<Window> = [];
   let batch: Array<unknown> = [];
@@ -342,9 +346,10 @@ const runHttp = async (
         : (serialization.makeUnsafe().encode(batch.length === 1 ? batch[0] : batch) as string);
     batch = [];
     raw = [];
-    const response = await fetch(`http://127.0.0.1:${options.port}/http`, {
-      method: "POST",
-      body,
+    const method = options.method ?? "POST";
+    const response = await fetch(`http://127.0.0.1:${options.port}${options.path ?? "/http"}`, {
+      method,
+      body: method === "GET" ? undefined : body,
       headers: { "content-type": serialization.contentType },
       signal: AbortSignal.timeout(AWAIT_TIMEOUT_MS),
     });
