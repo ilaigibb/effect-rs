@@ -1,0 +1,23 @@
+{
+  "description": "The HTTP route is matched as Effect's router matches it: case-insensitive, duplicate slashes ignored, and `;` ends the path.",
+  "transports": ["http"],
+  "path": "//HTTP/;v=1",
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Echo",
+        "payload": {
+          "message": "hi"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [1]
+      }
+    }
+  ]
+}

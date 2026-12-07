@@ -93,6 +93,8 @@ try {
                 socketPort,
                 transport: transport as Transport,
                 serialization,
+                path: testCase.path,
+                method: testCase.method,
               }),
             };
           } catch (error) {

@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 use crate::rpc_client::{Dispatcher, Transport};
 use crate::rpc_middleware::BoxFuture;
 use crate::rpc_server::{ConnectionOptions, Outgoing};
-use crate::{RpcClient, RpcClientError, RpcGroup, RpcServer, Serialization};
+use crate::{RpcClient, RpcClientError, RpcGroup, RpcSerialization, RpcServer};
 
 /// Frames as text. A byte stream may split a UTF-8 character across chunks, so an unfinished
 /// one waits for the next chunk, as with a streaming `TextDecoder`.
@@ -46,7 +46,7 @@ impl TextFrames {
 ///
 /// A byte stream has no message boundaries, so use a serialization that frames its messages
 /// (`ndjson` or `ndJsonRpc`); websockets work with any.
-pub async fn serve_socket(server: RpcServer, socket: Socket, serialization: Serialization) {
+pub async fn serve_socket(server: RpcServer, socket: Socket, serialization: RpcSerialization) {
     serve_socket_with_headers(server, socket, serialization, Vec::new()).await
 }
 
@@ -55,7 +55,7 @@ pub async fn serve_socket(server: RpcServer, socket: Socket, serialization: Seri
 pub(crate) async fn serve_socket_with_headers(
     server: RpcServer,
     socket: Socket,
-    serialization: Serialization,
+    serialization: RpcSerialization,
     headers: Vec<(String, String)>,
 ) {
     let (mut reader, mut writer) = socket.split();
@@ -137,7 +137,7 @@ impl Transport for SocketTransport {
 impl<G: RpcGroup> RpcClient<G> {
     /// A client over `socket`, as Effect's `RpcClient.layerProtocolSocket`. Over a byte
     /// stream, use a serialization that frames its messages.
-    pub fn socket(socket: Socket, serialization: Serialization) -> Self {
+    pub fn socket(socket: Socket, serialization: RpcSerialization) -> Self {
         let (mut reader, mut writer) = socket.split();
         let (frames, mut outgoing) = mpsc::unbounded_channel::<String>();
         tokio::spawn(async move {
@@ -176,7 +176,7 @@ impl<G: RpcGroup> RpcClient<G> {
     #[cfg(feature = "websocket")]
     pub async fn websocket(
         url: &str,
-        serialization: Serialization,
+        serialization: RpcSerialization,
     ) -> Result<Self, RpcClientError> {
         Self::websocket_with_headers(url, serialization, &crate::Headers::default()).await
     }
@@ -186,7 +186,7 @@ impl<G: RpcGroup> RpcClient<G> {
     #[cfg(feature = "websocket")]
     pub async fn websocket_with_headers(
         url: &str,
-        serialization: Serialization,
+        serialization: RpcSerialization,
         headers: &crate::Headers,
     ) -> Result<Self, RpcClientError> {
         let socket = Socket::connect_websocket(url, headers.iter())

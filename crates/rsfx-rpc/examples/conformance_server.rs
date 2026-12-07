@@ -11,13 +11,13 @@ mod contract;
 mod handlers;
 
 use rsfx_rpc::socket::SocketServer;
-use rsfx_rpc::{Routes, RpcServerOptions, Serialization};
+use rsfx_rpc::{Routes, RpcSerialization, RpcServerOptions};
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let name = args.first().map_or("ndjson", String::as_str);
-    let Some(serialization) = Serialization::from_name(name) else {
+    let Some(serialization) = RpcSerialization::from_name(name) else {
         eprintln!("unknown serialization {name}; expected json, ndjson, jsonRpc or ndJsonRpc");
         std::process::exit(2);
     };

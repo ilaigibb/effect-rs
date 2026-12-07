@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::task::Poll;
 
 use futures_util::{Stream, StreamExt};
-use rsfx::{Cause, Exit, Fiber, FiberHandle, FiberId, Reason, Scope};
+use rsfx::{Cause, Exit, Fiber, FiberId, InterruptHandle, Reason, Scope};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio_util::task::TaskTracker;
@@ -348,7 +348,7 @@ struct Conn {
 
 #[derive(Default)]
 struct ConnState {
-    fibers: HashMap<RequestId, FiberHandle>,
+    fibers: HashMap<RequestId, InterruptHandle>,
     latches: HashMap<RequestId, Arc<Latch>>,
     /// Requests still owed an `Exit`.
     pending: HashSet<RequestId>,

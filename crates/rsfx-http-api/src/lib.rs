@@ -19,11 +19,12 @@ pub use http_api_endpoint::{Fields, HttpApiEndpoint, RawRequest, Request, Server
 pub use http_api_error::EndpointError;
 pub use http_api_middleware::{HttpApiMiddleware, MiddlewareRequest};
 pub use http_api_schema::{
-    Accepted, Binary, BoxStream, Created, Empty, EncodedPayload, Form, Json, Ndjson, Never,
-    NoContent, Payload, PayloadSource, Sse, StreamFailure, Success, Text,
+    Accepted, Binary, BoxStream, Created, Empty, EncodedPayload, Form, Json, Ndjson, NoContent,
+    Payload, PayloadSource, Sse, StreamFailure, Success, Text,
 };
 pub use http_api_security::{ApiKeyLocation, Credential, HttpApiSecurity};
 pub use rsfx_macros::HttpApiError;
 
 pub use http::{self, Method, StatusCode};
+pub use rsfx::Never;
 pub use rsfx_http::{Body, Bytes, HttpServer};

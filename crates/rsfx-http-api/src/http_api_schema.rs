@@ -16,6 +16,7 @@ use futures_core::Stream;
 use http::header::CONTENT_TYPE;
 use http::{HeaderValue, Response, StatusCode};
 use http_body::Body as _;
+use rsfx::Never;
 use rsfx_http::{Body, BoxError, Bytes, url_params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -339,10 +340,6 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Success for Ndjson<T> {
         ))))
     }
 }
-
-/// An error that cannot happen: `Schema.Never`, the default error of an [`Sse`] stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
-pub enum Never {}
 
 /// Why a server-sent event stream ended early: the stream's typed error, or a defect.
 #[derive(Debug, Clone, PartialEq, Eq)]

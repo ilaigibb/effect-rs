@@ -21,7 +21,7 @@ use crate::rpc_client::{Dispatcher, Transport};
 use crate::rpc_message::RequestId;
 use crate::rpc_middleware::BoxFuture;
 use crate::rpc_server::{ConnectionOptions, Outgoing};
-use crate::{Headers, RpcClient, RpcClientError, RpcGroup, RpcServer, Serialization};
+use crate::{Headers, RpcClient, RpcClientError, RpcGroup, RpcSerialization, RpcServer};
 
 pub(crate) type Body = BoxBody<Bytes, Infallible>;
 
@@ -32,7 +32,7 @@ pub(crate) fn full(body: impl Into<Bytes>) -> Body {
 /// Answers one RPC POST.
 pub(crate) async fn serve_post(
     server: RpcServer,
-    serialization: Serialization,
+    serialization: RpcSerialization,
     headers: Vec<(String, String)>,
     body: String,
 ) -> Response<Body> {
@@ -94,7 +94,7 @@ pub(crate) async fn serve_post(
 
 struct HttpTransport {
     uri: Uri,
-    serialization: Serialization,
+    serialization: RpcSerialization,
     headers: Headers,
     dispatcher: Dispatcher,
 }
@@ -142,7 +142,7 @@ enum Exchange {
 
 async fn exchange(
     uri: &Uri,
-    serialization: Serialization,
+    serialization: RpcSerialization,
     headers: &Headers,
     dispatcher: &Dispatcher,
     request: &Value,
@@ -228,7 +228,7 @@ async fn exchange(
 
 impl<G: RpcGroup> RpcClient<G> {
     /// A client that POSTs each request to `url`, as Effect's `RpcClient.layerProtocolHttp`.
-    pub fn http(url: &str, serialization: Serialization) -> Result<Self, RpcClientError> {
+    pub fn http(url: &str, serialization: RpcSerialization) -> Result<Self, RpcClientError> {
         Self::http_with_headers(url, serialization, Headers::default())
     }
 
@@ -236,7 +236,7 @@ impl<G: RpcGroup> RpcClient<G> {
     /// the server's HTTP layer checks.
     pub fn http_with_headers(
         url: &str,
-        serialization: Serialization,
+        serialization: RpcSerialization,
         headers: Headers,
     ) -> Result<Self, RpcClientError> {
         let uri: Uri =

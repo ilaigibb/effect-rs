@@ -13,15 +13,16 @@ use crate::json::{js_number, js_truthy};
 
 /// A wire serialization, as `RpcSerialization` in Effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Serialization {
+pub enum RpcSerialization {
     Json,
     Ndjson,
     JsonRpc,
     NdJsonRpc,
 }
 
-impl Serialization {
-    pub const ALL: [Serialization; 4] = [Self::Json, Self::Ndjson, Self::JsonRpc, Self::NdJsonRpc];
+impl RpcSerialization {
+    pub const ALL: [RpcSerialization; 4] =
+        [Self::Json, Self::Ndjson, Self::JsonRpc, Self::NdJsonRpc];
 
     pub fn content_type(self) -> &'static str {
         match self {
@@ -75,7 +76,7 @@ struct Batch {
 
 /// Turns frames into messages and messages into frames for one connection.
 pub struct Parser {
-    serialization: Serialization,
+    serialization: RpcSerialization,
     buffer: String,
     batches: Batches,
 }
@@ -85,19 +86,19 @@ impl Parser {
     /// answer malformed ones the way Effect does, which needs the raw shape.
     pub fn decode(&mut self, frame: &str) -> Result<Vec<Value>, DecodeError> {
         match self.serialization {
-            Serialization::Json => {
+            RpcSerialization::Json => {
                 let decoded = parse(frame).map_err(DecodeError)?;
                 Ok(match decoded {
                     Value::Array(items) => items,
                     other => vec![other],
                 })
             }
-            Serialization::Ndjson => self.decode_lines(frame),
-            Serialization::JsonRpc => {
+            RpcSerialization::Ndjson => self.decode_lines(frame),
+            RpcSerialization::JsonRpc => {
                 let decoded = parse(frame).map_err(DecodeError)?;
                 Ok(decode_json_rpc(decoded, &self.batches))
             }
-            Serialization::NdJsonRpc => {
+            RpcSerialization::NdJsonRpc => {
                 let lines = self.decode_lines(frame)?;
                 Ok(lines
                     .into_iter()
@@ -153,11 +154,11 @@ impl Parser {
 
     fn encode_value(&self, message: &Value, many: bool) -> Option<String> {
         match self.serialization {
-            Serialization::Json => Some(stringify(message)),
-            Serialization::Ndjson => ndjson_lines(message),
-            Serialization::JsonRpc => encode_json_rpc_response(message, many, &self.batches)
+            RpcSerialization::Json => Some(stringify(message)),
+            RpcSerialization::Ndjson => ndjson_lines(message),
+            RpcSerialization::JsonRpc => encode_json_rpc_response(message, many, &self.batches)
                 .map(|value| stringify(&value)),
-            Serialization::NdJsonRpc => encode_json_rpc_response(message, many, &self.batches)
+            RpcSerialization::NdJsonRpc => encode_json_rpc_response(message, many, &self.batches)
                 .and_then(|value| ndjson_lines(&value)),
         }
     }
@@ -442,7 +443,7 @@ mod tests {
 
     #[test]
     fn ndjson_buffers_partial_lines() {
-        let mut parser = Serialization::Ndjson.parser();
+        let mut parser = RpcSerialization::Ndjson.parser();
         assert_eq!(parser.decode("{\"a\":").unwrap(), Vec::<Value>::new());
         assert_eq!(
             parser.decode("1}\n\r\n \n{\"b\":2}\r\n").unwrap(),
@@ -452,7 +453,7 @@ mod tests {
 
     #[test]
     fn json_rpc_batches_wait_for_every_response() {
-        let mut parser = Serialization::JsonRpc.parser();
+        let mut parser = RpcSerialization::JsonRpc.parser();
         let decoded = parser
             .decode(r#"[{"jsonrpc":"2.0","id":5,"method":"Echo"},{"jsonrpc":"2.0","id":6,"method":"Echo"}]"#)
             .unwrap();

@@ -79,10 +79,10 @@ async fn disable_tracing_leaves_requests_without_a_span() {
 #[tokio::test]
 async fn per_client_servers_behind_a_proxy() {
     use rsfx_rpc::http::StatusCode;
-    use rsfx_rpc::{Headers, Routes, Serialization};
+    use rsfx_rpc::{Headers, Routes, RpcSerialization};
     use tokio::net::{TcpListener, TcpStream};
 
-    let routes = Routes::new().websocket_per_client("/rpc", Serialization::Json, |request| {
+    let routes = Routes::new().websocket_per_client("/rpc", RpcSerialization::Json, |request| {
         let user = request
             .headers
             .get("authorization")
@@ -121,11 +121,11 @@ async fn per_client_servers_behind_a_proxy() {
         }
     });
 
-    let refused = RpcClient::<Notes>::websocket(&url, Serialization::Json).await;
+    let refused = RpcClient::<Notes>::websocket(&url, RpcSerialization::Json).await;
     assert!(refused.is_err());
     let mut headers = Headers::default();
     headers.set("authorization", "Bearer ann");
-    let client = RpcClient::<Notes>::websocket_with_headers(&url, Serialization::Json, &headers)
+    let client = RpcClient::<Notes>::websocket_with_headers(&url, RpcSerialization::Json, &headers)
         .await
         .unwrap();
     let note = client.call(GetNote { id: "a".into() }).await;

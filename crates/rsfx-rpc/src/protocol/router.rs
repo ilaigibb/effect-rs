@@ -16,7 +16,7 @@ use tokio::net::TcpListener;
 
 use super::http::{Body, full, serve_post};
 use crate::rpc_middleware::BoxFuture;
-use crate::{RpcServer, Serialization};
+use crate::{RpcSerialization, RpcServer};
 
 #[derive(Clone)]
 enum Protocol {
@@ -34,7 +34,7 @@ struct Route {
     path: String,
     protocol: Protocol,
     connect: Connect,
-    serialization: Serialization,
+    serialization: RpcSerialization,
 }
 
 fn fixed(server: RpcServer) -> Connect {
@@ -73,7 +73,7 @@ impl Routes {
         self,
         path: impl Into<String>,
         server: RpcServer,
-        serialization: Serialization,
+        serialization: RpcSerialization,
     ) -> Self {
         self.http_with(path, serialization, fixed(server))
     }
@@ -83,7 +83,7 @@ impl Routes {
     pub fn http_per_client<F, Fut>(
         self,
         path: impl Into<String>,
-        serialization: Serialization,
+        serialization: RpcSerialization,
         connect: F,
     ) -> Self
     where
@@ -96,7 +96,7 @@ impl Routes {
     fn http_with(
         self,
         path: impl Into<String>,
-        serialization: Serialization,
+        serialization: RpcSerialization,
         connect: Connect,
     ) -> Self {
         self.with(Route {
@@ -113,7 +113,7 @@ impl Routes {
         self,
         path: impl Into<String>,
         server: RpcServer,
-        serialization: Serialization,
+        serialization: RpcSerialization,
     ) -> Self {
         self.websocket_with(path, serialization, fixed(server))
     }
@@ -125,7 +125,7 @@ impl Routes {
     pub fn websocket_per_client<F, Fut>(
         self,
         path: impl Into<String>,
-        serialization: Serialization,
+        serialization: RpcSerialization,
         connect: F,
     ) -> Self
     where
@@ -139,7 +139,7 @@ impl Routes {
     fn websocket_with(
         self,
         path: impl Into<String>,
-        serialization: Serialization,
+        serialization: RpcSerialization,
         connect: Connect,
     ) -> Self {
         self.with(Route {
