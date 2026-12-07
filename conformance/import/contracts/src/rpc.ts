@@ -21,6 +21,8 @@ export const TODO_METHODS = {
   parseNumber: "math.parseNumber",
   openThread: "threads.open",
   threadSettings: "threads.settings",
+  unusedFields: "accounts.unused",
+  never: "accounts.never",
 } as const;
 
 // Shared by several RPCs, as t3code shares `PullRequestRef`.
@@ -54,6 +56,13 @@ export const ThreadSettings = Schema.Struct({
   retries: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(2))),
   // The default is the encoded value: milliseconds, not a Duration.
   refreshEvery: Schema.DurationFromMillis.pipe(Schema.withDecodingDefault(Effect.succeed(60_000))),
+});
+
+// Fields the way Amberite mirrors Rust's `Option<Never>` and `Vec<Never>`: only null or empty.
+export const UnusedFields = Schema.Struct({
+  os: Schema.NullOr(Schema.Never),
+  passkeys: Schema.Array(Schema.Never),
+  organizations: Schema.Record(Schema.String, Schema.Never),
 });
 
 // Its default changes every time it runs.
@@ -114,6 +123,9 @@ export const TodoRpcGroup = RpcGroup.make(
   }),
   Rpc.make(TODO_METHODS.openThread, { payload: ThreadStats, success: ThreadStats }),
   Rpc.make(TODO_METHODS.threadSettings, { payload: ThreadSettings, success: ThreadSettings }),
+  Rpc.make(TODO_METHODS.unusedFields, { payload: UnusedFields, success: UnusedFields }),
+  // No payload decodes, so the handler never runs.
+  Rpc.make(TODO_METHODS.never, { payload: Schema.Never }),
 ).middleware(TodoAuth);
 
 // Groups Rust cannot honour, each failing at its own import line.

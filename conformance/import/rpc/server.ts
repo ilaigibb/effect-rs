@@ -74,6 +74,8 @@ const Handlers = TodoRpcGroup.toLayer({
   "math.parseNumber": ({ text }) => Effect.succeed(Number(text)),
   "threads.open": (stats) => Effect.succeed(stats),
   "threads.settings": (settings) => Effect.succeed(settings),
+  "accounts.unused": (fields) => Effect.succeed(fields),
+  "accounts.never": () => Effect.void,
 });
 
 const Auth = Layer.succeed(TodoAuth)(

@@ -1038,7 +1038,7 @@ impl<'a> Generator<'a> {
                     }
                 }
             }
-            Representation::Never(_) => return fail(path, "`Schema.Never` has no values to send"),
+            Representation::Never(_) => "::rsfx::Never".into(),
             Representation::Symbol(_) | Representation::UniqueSymbol { .. } => {
                 return fail(path, "symbols have no JSON form");
             }

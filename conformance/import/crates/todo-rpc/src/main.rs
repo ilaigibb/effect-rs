@@ -133,6 +133,8 @@ fn server() -> RpcServer {
         })
         .handle(|ThreadsOpen(stats), _| async move { Ok(stats) })
         .handle(|ThreadsSettings(settings), _| async move { Ok(settings) })
+        .handle(|AccountsUnused(fields), _| async move { Ok(fields) })
+        .handle(|AccountsNever(never), _| async move { match never {} })
         .handle(|MathParseNumber { text }, _| async move {
             Ok(MathParseNumberSuccess(text.parse().unwrap_or(f64::NAN)))
         })

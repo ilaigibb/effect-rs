@@ -62,6 +62,12 @@ impl Schema for f64 {
     }
 }
 
+impl Schema for crate::Never {
+    fn representation(_: &mut DocumentBuilder) -> Representation {
+        Representation::Never(Keyword::default())
+    }
+}
+
 /// `()` is serde's `null`, Effect's `Schema.Void`.
 impl Schema for () {
     fn representation(_: &mut DocumentBuilder) -> Representation {

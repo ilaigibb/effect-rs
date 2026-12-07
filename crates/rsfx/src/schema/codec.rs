@@ -470,6 +470,17 @@ macro_rules! integer {
 }
 integer!(i8, i16, i32, i64, u8, u16, u32, u64);
 
+/// `Schema.Never`: no JSON decodes to it, so `Option<Never>` is always `null` and `Vec<Never>`
+/// always empty.
+impl JsonCodec for crate::Never {
+    fn from_json(_: Value) -> Result<Self, SchemaError> {
+        Err(invalid("Expected never"))
+    }
+    fn to_json(&self) -> Value {
+        match *self {}
+    }
+}
+
 /// `Schema.Void` and `Schema.Undefined`: JSON `null`.
 impl JsonCodec for () {
     fn from_json(json: Value) -> Result<Self, SchemaError> {
