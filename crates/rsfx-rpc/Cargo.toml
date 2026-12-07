@@ -19,7 +19,6 @@ futures-util = { version = "0.3", default-features = false, features = ["std", "
 rsfx.workspace = true
 rsfx-macros.workspace = true
 rsfx-socket.workspace = true
-ryu = "1"
 serde.workspace = true
 serde_json.workspace = true
 thiserror = "2"

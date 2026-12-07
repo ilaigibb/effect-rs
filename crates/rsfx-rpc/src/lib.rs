@@ -4,7 +4,7 @@
 //! [`RpcMiddleware`] and [`Serialization`] (`RpcSerialization`). Transports are the memory one
 //! (always), websockets (`websocket` feature) and HTTP (`http` feature).
 
-pub mod json;
+mod json;
 mod protocol;
 mod rpc;
 mod rpc_client;

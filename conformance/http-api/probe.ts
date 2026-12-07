@@ -21,6 +21,8 @@ export interface Case extends ProbeRequest {
   readonly name: string;
   /** A difference we know about and have not fixed, with the reason. Still printed. */
   readonly knownDiff?: string;
+  /** Compare the body text byte for byte instead of as parsed JSON. */
+  readonly rawBody?: boolean;
 }
 
 export const casesDir = Path.join(Path.dirname(fileURLToPath(import.meta.url)), "cases");
@@ -58,8 +60,8 @@ const parseArgs = (args: Array<string>) => {
   return { only, request };
 };
 
-const show = (name: string, response: ProbeResponse) => {
-  const c = comparable(response);
+const show = (name: string, response: ProbeResponse, rawBody?: boolean) => {
+  const c = comparable(response, rawBody);
   console.log(`--- ${name}: ${c.status}`);
   for (const [key, value] of Object.entries(c.headers)) console.log(`${key}: ${value}`);
   console.log(c.body);
@@ -80,7 +82,7 @@ const main = async () => {
     let known = 0;
     for (const c of cases) {
       const responses = await Promise.all(servers.map((server) => send(server, c)));
-      const [first, second] = responses.map(comparable);
+      const [first, second] = responses.map((response) => comparable(response, c.rawBody));
       const same = second === undefined || isDeepStrictEqual(first, second);
       // A known difference that no longer differs fails too, so its mark gets removed.
       const verdict =
@@ -99,7 +101,7 @@ const main = async () => {
         console.log(
           `${verdict} ${c.name}: ${c.method} ${c.path}${c.knownDiff ? ` (${c.knownDiff})` : ""}`,
         );
-        responses.forEach((response, i) => show(servers[i].name, response));
+        responses.forEach((response, i) => show(servers[i].name, response, c.rawBody));
       }
     }
     if (!request) {

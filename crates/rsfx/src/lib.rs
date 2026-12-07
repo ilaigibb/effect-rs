@@ -12,6 +12,7 @@ pub mod codegen;
 mod defect;
 mod exit;
 mod fiber;
+pub mod json;
 mod redacted;
 pub mod schema;
 mod scope;

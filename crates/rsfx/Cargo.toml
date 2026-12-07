@@ -18,6 +18,7 @@ codegen = []
 pin-project-lite = "0.2"
 regress = { version = "0.12", default-features = false, features = ["std", "utf16"] }
 rsfx-macros = { workspace = true, optional = true }
+ryu = "1"
 serde.workspace = true
 # Effect writes object keys in insertion order; so must we. `float_roundtrip` reads every f64
 # back exactly as JavaScript wrote it.

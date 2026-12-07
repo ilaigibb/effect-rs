@@ -167,7 +167,7 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Payload for Json<T> {
     }
 
     fn encode(self, _: bool) -> Result<EncodedPayload, String> {
-        let body = serde_json::to_vec(&self.0).map_err(|error| error.to_string())?;
+        let body = rsfx::json::to_vec(&self.0).map_err(|error| error.to_string())?;
         Ok(EncodedPayload::Body {
             content_type: APPLICATION_JSON,
             body: body.into(),
@@ -179,7 +179,7 @@ impl<T: Serialize + DeserializeOwned + Send + 'static, const STATUS: u16> Succes
     for Json<T, STATUS>
 {
     fn into_response(self) -> Result<Response<Body>, String> {
-        let body = serde_json::to_vec(&self.0).map_err(|error| error.to_string())?;
+        let body = rsfx::json::to_vec(&self.0).map_err(|error| error.to_string())?;
         Ok(response(STATUS, Some(APPLICATION_JSON), body))
     }
 
@@ -320,7 +320,7 @@ impl<T: Send + 'static> Ndjson<T> {
 impl<T: Serialize + DeserializeOwned + Send + 'static> Success for Ndjson<T> {
     fn into_response(self) -> Result<Response<Body>, String> {
         let lines = MapStream(self.0, |item: Result<T, BoxError>| {
-            let mut line = serde_json::to_vec(&item?)?;
+            let mut line = rsfx::json::to_vec(&item?)?;
             line.push(b'\n');
             Ok::<_, BoxError>(Bytes::from(line))
         });
@@ -420,7 +420,7 @@ impl<T: Serialize, E: Serialize> Stream for SseEncoder<T, E> {
             Poll::Ready(Some(item)) => item,
         };
         let event = match item {
-            Ok(value) => serde_json::to_string(&value).map(|data| format!("data: {data}\n\n")),
+            Ok(value) => rsfx::json::to_string(&value).map(|data| format!("data: {data}\n\n")),
             Err(failure) => {
                 self.stream = None;
                 let reason = match failure {
@@ -431,7 +431,7 @@ impl<T: Serialize, E: Serialize> Stream for SseEncoder<T, E> {
                         serde_json::json!({ "_tag": "Die", "defect": defect })
                     }
                 };
-                serde_json::to_string(&[reason])
+                rsfx::json::to_string(&[reason])
                     .map(|data| format!("event: {STREAM_FAILURE_EVENT}\ndata: {data}\n\n"))
             }
         };

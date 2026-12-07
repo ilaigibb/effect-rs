@@ -16,7 +16,7 @@ afterAll(() => {
 
 test.each(loadCases().map((c) => [c.name, c] as const))("%s", async (_, c) => {
   const [effect, rust] = await Promise.all(
-    servers.map((server) => send(server, c)).map(async (r) => comparable(await r)),
+    servers.map((server) => send(server, c)).map(async (r) => comparable(await r, c.rawBody)),
   );
   if (c.knownDiff === undefined) expect(rust).toEqual(effect);
   // A known difference that went away must lose its mark.

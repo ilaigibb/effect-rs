@@ -11,6 +11,12 @@
   { "name": "int param too big", "method": "GET", "path": "/users/9007199254740993" },
   { "name": "finite params", "method": "GET", "path": "/misc/numbers/1.5/2" },
   {
+    "name": "whole-number float prints as JavaScript does",
+    "method": "GET",
+    "path": "/misc/numbers/1/2",
+    "rawBody": true
+  },
+  {
     "name": "finite Infinity",
     "method": "GET",
     "path": "/misc/numbers/Infinity/2",

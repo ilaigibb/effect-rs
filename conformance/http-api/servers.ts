@@ -122,10 +122,11 @@ export const relevantHeaders = (headers: Record<string, string>) =>
       .sort(([a], [b]) => a.localeCompare(b)),
   );
 
-// JSON bodies compare as the value `JSON.parse` gives a caller (so `3.0` equals `3`), keeping key order.
-const normalizeBody = (response: ProbeResponse) => {
+// JSON bodies compare as the value `JSON.parse` gives a caller (so `3.0` equals `3`), keeping key
+// order, unless `rawBody` asks for the exact text.
+const normalizeBody = (response: ProbeResponse, rawBody: boolean) => {
   const contentType = response.headers["content-type"] ?? "";
-  if (/json/.test(contentType) && !/ndjson/.test(contentType)) {
+  if (!rawBody && /json/.test(contentType) && !/ndjson/.test(contentType)) {
     try {
       return JSON.stringify(JSON.parse(response.body));
     } catch {
@@ -137,8 +138,8 @@ const normalizeBody = (response: ProbeResponse) => {
     : `base64:${response.bodyBase64}`;
 };
 
-export const comparable = (response: ProbeResponse) => ({
+export const comparable = (response: ProbeResponse, rawBody = false) => ({
   status: response.status,
   headers: relevantHeaders(response.headers),
-  body: normalizeBody(response),
+  body: normalizeBody(response, rawBody),
 });

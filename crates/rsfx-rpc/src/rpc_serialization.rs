@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
-use crate::json::{js_number, js_truthy, to_string};
+use rsfx::json::to_string;
+
+use crate::json::{js_number, js_truthy};
 
 /// A wire serialization, as `RpcSerialization` in Effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
