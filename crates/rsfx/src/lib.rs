@@ -7,6 +7,7 @@
 // The `Schema` derive names `::rsfx`, including inside this crate.
 extern crate self as rsfx;
 
+mod cause;
 #[cfg(feature = "codegen")]
 pub mod codegen;
 mod defect;
@@ -18,10 +19,11 @@ pub mod schema;
 mod scope;
 pub mod tracer;
 
+pub use cause::{Cause, Reason};
 pub use defect::{Defect, die};
-pub use exit::{Cause, Exit, FiberId, Never, Reason};
+pub use exit::{Exit, Never};
 pub use fiber::{
-    Ensuring, Fiber, InterruptHandle, Uninterruptible, ensuring, fiber_id, new_fiber_id,
+    Ensuring, Fiber, FiberId, InterruptHandle, Uninterruptible, ensuring, fiber_id, new_fiber_id,
     uninterruptible,
 };
 pub use redacted::Redacted;

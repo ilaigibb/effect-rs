@@ -13,7 +13,10 @@ use std::task::{Context, Poll, Waker};
 
 use tokio::task::JoinHandle;
 
-use crate::{Cause, Defect, Exit, FiberId};
+use crate::{Cause, Defect, Exit};
+
+/// Effect's fiber id. Effect numbers fibers, so a Rust fiber is a number too.
+pub type FiberId = u64;
 
 type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
