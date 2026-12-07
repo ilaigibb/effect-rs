@@ -114,3 +114,10 @@ export const Hosts = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("eas"), id: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("simlock"), id: Schema.String }),
 ]);
+
+// Also untagged: only the absent `result` key keeps an error response out of the first member,
+// whose `result` would accept `null`.
+export const RpcResponse = Schema.Union([
+  Schema.Struct({ id: Schema.Number, result: Schema.NullOr(Schema.String) }),
+  Schema.Struct({ id: Schema.Number, error: Schema.Struct({ code: Schema.Number }) }),
+]);

@@ -74,14 +74,13 @@ impl Object {
         self.error.get_or_insert(error);
     }
 
-    /// A required key. A missing key reads as `null`, so it decodes only into an `Option`.
+    /// A required key. A missing key fails even when `null` would decode, as in the parser: in an
+    /// untagged union a member whose key is absent must not match.
     pub fn required<T: JsonCodec>(&mut self, key: &str) -> Option<T> {
-        let json = self.entries.remove(key);
-        let present = json.is_some();
-        match T::from_json(json.unwrap_or(Value::Null)) {
-            Ok(value) => Some(value),
-            Err(error) => {
-                self.fail(field_error(error, key, present));
+        match self.entries.remove(key) {
+            Some(json) => self.present(key, json).flatten(),
+            None => {
+                self.fail(at(invalid("Missing key"), &key_segment(key)));
                 None
             }
         }
@@ -107,7 +106,7 @@ impl Object {
         match T::from_json(json) {
             Ok(value) => Some(Some(value)),
             Err(error) => {
-                self.fail(field_error(error, key, true));
+                self.fail(at(error, &key_segment(key)));
                 None
             }
         }
@@ -151,14 +150,6 @@ impl Object {
     }
 }
 
-fn field_error(error: SchemaError, key: &str, present: bool) -> SchemaError {
-    match present {
-        true => at(error, &key_segment(key)),
-        false => at(invalid("Missing key"), &key_segment(key)),
-    }
-}
-
-/// An unknown tag of an internally tagged enum.
 /// The tag of a tagged union's member, leaving the value whole for the member's own decoder.
 pub fn tag(json: &Value, key: &str) -> Result<String, SchemaError> {
     match json.get(key) {
@@ -168,6 +159,7 @@ pub fn tag(json: &Value, key: &str) -> Result<String, SchemaError> {
     }
 }
 
+/// An unknown tag of an internally tagged enum.
 pub fn unknown_tag(key: &str, tag: &str) -> SchemaError {
     at(
         invalid(format!("Unexpected tag {tag:?}")),
