@@ -3,8 +3,6 @@
 //! does.
 
 use std::fmt;
-use std::hash::{BuildHasher, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -117,45 +115,4 @@ impl<K: Into<String>, V: Into<String>> FromIterator<(K, V)> for Headers {
         }
         headers
     }
-}
-
-/// The span a request carries across the wire (`traceId`, `spanId`, `sampled`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TraceContext {
-    pub trace_id: String,
-    pub span_id: String,
-    pub sampled: bool,
-}
-
-impl TraceContext {
-    /// A new root span, with ids shaped like Effect's native tracer makes them.
-    pub fn new_root() -> Self {
-        Self {
-            trace_id: random_hex(32),
-            span_id: random_hex(16),
-            sampled: true,
-        }
-    }
-
-    /// A new span in the same trace.
-    pub fn child(&self) -> Self {
-        Self {
-            trace_id: self.trace_id.clone(),
-            span_id: random_hex(16),
-            sampled: self.sampled,
-        }
-    }
-}
-
-/// Random lowercase hex. Ids only need to be unlikely to collide, so std's hasher seeding is enough.
-pub(crate) fn random_hex(len: usize) -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let mut out = String::with_capacity(len);
-    while out.len() < len {
-        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-        hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-        out.push_str(&format!("{:016x}", hasher.finish()));
-    }
-    out.truncate(len);
-    out
 }

@@ -6,7 +6,9 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 
-use crate::http_trace_context::{self, SpanContext};
+use rsfx::tracer::{self, Span};
+
+use crate::http_trace_context;
 use crate::{Body, BoxError};
 
 #[derive(Clone)]
@@ -28,8 +30,8 @@ impl HttpClient {
     }
 
     pub async fn execute(&self, mut request: Request<Body>) -> Result<Response<Body>, BoxError> {
-        let span = SpanContext::child_of(http_trace_context::current().as_ref());
-        span.to_headers(request.headers_mut());
+        let span = tracer::current_span().map_or_else(Span::root, |parent| parent.child());
+        http_trace_context::to_headers(&span, request.headers_mut());
         let response = self.inner.request(request).await?;
         Ok(response.map(Body::from))
     }

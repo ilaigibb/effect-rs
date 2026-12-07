@@ -470,6 +470,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rsfx",
  "tokio",
  "tracing",
 ]

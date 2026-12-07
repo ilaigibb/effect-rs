@@ -27,10 +27,10 @@ pub use protocol::socket::serve_socket;
 pub use rpc::{Member, Rpc, RpcGroup, RpcInfo, RpcKind, Streaming, Unary};
 pub use rpc_client::{CallOptions, RpcClient, RpcError, RpcStream};
 pub use rpc_client_error::RpcClientError;
-pub use rpc_message::{Headers, RequestId, TraceContext};
+pub use rpc_message::{Headers, RequestId};
 pub use rpc_middleware::RpcMiddleware;
 pub use rpc_serialization::RpcSerialization;
 pub use rpc_server::{
     Connection, ConnectionOptions, MissingHandlers, Outgoing, RpcContext, RpcServer,
-    RpcServerBuilder, RpcServerOptions, RpcSpan,
+    RpcServerBuilder, RpcServerOptions,
 };

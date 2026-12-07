@@ -15,5 +15,6 @@ http-body.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+rsfx = { path = "../rsfx", version = "0.1.0", default-features = false }
 tokio.workspace = true
 tracing.workspace = true

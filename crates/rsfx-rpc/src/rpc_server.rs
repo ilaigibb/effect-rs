@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::task::Poll;
 
 use futures_util::{Stream, StreamExt};
+use rsfx::tracer::Span;
 use rsfx::{Cause, Exit, Fiber, FiberId, InterruptHandle, Reason, Scope};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore, mpsc};
@@ -23,7 +24,7 @@ use tokio_util::task::TaskTracker;
 use tracing::Instrument;
 
 use crate::json::js_display;
-use crate::rpc_message::{Headers, RequestId, TraceContext, random_hex};
+use crate::rpc_message::{Headers, RequestId};
 use crate::rpc_middleware::{BoxFuture, ErasedMiddleware};
 use crate::{Member, Rpc, RpcGroup, RpcMiddleware, Streaming, Unary};
 
@@ -528,20 +529,21 @@ impl Connection {
                 message.get("spanId").and_then(Value::as_str),
             ) {
                 (Some(trace_id), Some(span_id)) if !trace_id.is_empty() && !span_id.is_empty() => {
-                    Some(RpcSpan {
+                    let parent = Span {
                         trace_id: trace_id.to_owned(),
-                        span_id: random_hex(16),
-                        parent_span_id: Some(span_id.to_owned()),
+                        span_id: span_id.to_owned(),
                         sampled: message
                             .get("sampled")
                             .and_then(Value::as_bool)
                             .unwrap_or(true),
-                    })
+                        parent_span_id: None,
+                    };
+                    Some(parent.child())
                 }
-                _ => Some(RpcSpan::root()),
+                _ => Some(Span::root()),
             }
         } else {
-            Some(RpcSpan::root())
+            Some(Span::root())
         };
         // Effect decodes an absent payload as `undefined`, which even a void payload rejects.
         let Some(payload) = message.get("payload").cloned() else {
@@ -830,44 +832,13 @@ impl Latch {
 
 type Extensions = HashMap<TypeId, Arc<dyn Any + Send + Sync>>;
 
-/// The server's span for one request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RpcSpan {
-    pub trace_id: String,
-    pub span_id: String,
-    /// The client's span, when the transport propagated one.
-    pub parent_span_id: Option<String>,
-    pub sampled: bool,
-}
-
-impl RpcSpan {
-    fn root() -> Self {
-        let root = TraceContext::new_root();
-        Self {
-            trace_id: root.trace_id,
-            span_id: root.span_id,
-            parent_span_id: None,
-            sampled: root.sampled,
-        }
-    }
-
-    /// This span as a parent for calls the handler makes.
-    pub fn trace_context(&self) -> TraceContext {
-        TraceContext {
-            trace_id: self.trace_id.clone(),
-            span_id: self.span_id.clone(),
-            sampled: self.sampled,
-        }
-    }
-}
-
 /// What a handler and its middleware know about the request.
 pub struct RpcContext {
     client_id: u64,
     request_id: RequestId,
     tag: &'static str,
     headers: Headers,
-    span: Option<RpcSpan>,
+    span: Option<Span>,
     payload: Value,
     scope: Scope,
     extensions: Extensions,
@@ -890,8 +861,12 @@ impl RpcContext {
         &self.headers
     }
 
-    /// The request's span, unless the server runs with `disable_tracing`.
-    pub fn span(&self) -> Option<&RpcSpan> {
+    /// The request's span, unless the server runs with `disable_tracing`. Its parent is the
+    /// client's span when the transport propagated one. Pass it as [`CallOptions::parent`] to
+    /// continue the trace in calls the handler makes.
+    ///
+    /// [`CallOptions::parent`]: crate::CallOptions::parent
+    pub fn span(&self) -> Option<&Span> {
         self.span.as_ref()
     }
 

@@ -16,7 +16,6 @@ use futures_util::StreamExt;
 use rsfx_rpc::socket::{Socket, SocketServer};
 use rsfx_rpc::{
     CallOptions, Defect, Routes, RpcClient, RpcError, RpcSerialization, RpcServerOptions,
-    TraceContext,
 };
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -202,7 +201,7 @@ async fn check_streams(client: &RpcClient<Conformance>) {
 }
 
 async fn check_span(client: &RpcClient<Conformance>, propagates: bool) {
-    let parent = TraceContext::new_root();
+    let parent = rsfx::tracer::Span::root();
     let options = CallOptions::default().parent(parent.clone());
     let span = client.call_with(Span, options).await.unwrap();
     assert_eq!(span.trace_id == parent.trace_id, propagates, "{span:?}");

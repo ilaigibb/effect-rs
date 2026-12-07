@@ -1,8 +1,8 @@
 //! Rust Effects (`rsfx`): the parts of Effect that Rust lacks, built on tokio.
 //!
 //! Mirrors the root `effect` package: [`Exit`] and [`Cause`] with Effect's wire encoding,
-//! [`Redacted`], [`Scope`], fibers that wait for their cleanup when interrupted, and
-//! [`schema`] with Effect's JSON rules.
+//! [`Redacted`], [`Scope`], fibers that wait for their cleanup when interrupted, [`schema`] with
+//! Effect's JSON rules, [`json`] written as JavaScript writes it, and [`tracer`] spans.
 
 // The `Schema` derive names `::rsfx`, including inside this crate.
 extern crate self as rsfx;
@@ -16,6 +16,7 @@ pub mod json;
 mod redacted;
 pub mod schema;
 mod scope;
+pub mod tracer;
 
 pub use defect::{Defect, die};
 pub use exit::{Cause, Exit, FiberId, Never, Reason};
