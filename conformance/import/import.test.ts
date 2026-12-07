@@ -139,7 +139,10 @@ describe("an imported RPC group serves and calls real Effect", () => {
       request(10, "todos.count", null),
       request(11, "todos.ping", null),
       request(12, "server.getConfig", {}),
-      { await: { exits: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] } },
+      request(13, "math.parseNumber", { text: "NaN" }),
+      request(14, "math.parseNumber", { text: "Infinity" }),
+      request(15, "math.parseNumber", { text: "-Infinity" }),
+      { await: { exits: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] } },
     ],
     streams: [
       request(1, "todos.watch", { id: SEEDED }),

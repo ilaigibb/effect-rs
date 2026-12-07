@@ -71,6 +71,7 @@ const Handlers = TodoRpcGroup.toLayer({
       Stream.concat(Stream.never),
     ),
   "server.getConfig": () => Effect.succeed({ version: "1.0.0" }),
+  "math.parseNumber": ({ text }) => Effect.succeed(Number(text)),
 });
 
 const Auth = Layer.succeed(TodoAuth)(

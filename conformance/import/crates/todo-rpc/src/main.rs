@@ -131,6 +131,9 @@ fn server() -> RpcServer {
                 version: "1.0.0".into(),
             })
         })
+        .handle(|MathParseNumber { text }, _| async move {
+            Ok(MathParseNumberSuccess(text.parse().unwrap_or(f64::NAN)))
+        })
         .build()
         .expect("every RPC has a handler")
 }
@@ -201,6 +204,12 @@ async fn call(port: u16, transport: &str, serialization: RpcSerialization) {
         notes: notes.map(str::to_string),
     };
     let tagged = |tag: &str| TodosList(TodoFilter::Tagged { tag: tag.into() });
+    let parse = |text: &str| {
+        let call = format!("parse-{text}");
+        let request = MathParseNumber { text: text.into() };
+        let result = client.call_with(request, user());
+        async move { unary(&call, result.await) }
+    };
     let lines = [
         unary(
             "get",
@@ -244,6 +253,9 @@ async fn call(port: u16, transport: &str, serialization: RpcSerialization) {
         unary("count", client.call_with(TodosCount, user()).await),
         unary("ping", client.call_with(TodosPing, user()).await),
         unary("config", client.call_with(ServerGetConfig {}, user()).await),
+        parse("NaN").await,
+        parse("Infinity").await,
+        parse("-Infinity").await,
         streamed(
             "watch",
             client.stream_with(TodosWatch(todo(SEEDED)), user()),

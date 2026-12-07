@@ -91,6 +91,9 @@ export const calls = (client: Client, streaming: boolean) => [
     asUser(client["server.getConfig"]({})),
     Schema.Struct({ version: Schema.String }),
   ),
+  ...["NaN", "Infinity", "-Infinity"].map((text) =>
+    unary(`parse-${text}`, asUser(client["math.parseNumber"]({ text })), Schema.Number),
+  ),
   stream("watch", client["todos.watch"]({ id: id(SEEDED) }), TodoEvent),
   stream("watch-locked", client["todos.watch"]({ id: id(LOCKED) }), TodoEvent),
   stream("watch-unknown", client["todos.watch"]({ id: id(UNKNOWN) }), TodoEvent),

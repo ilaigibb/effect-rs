@@ -17,6 +17,7 @@ export const TODO_METHODS = {
   watch: "todos.watch",
   feed: "todos.feed",
   getConfig: "server.getConfig",
+  parseNumber: "math.parseNumber",
 } as const;
 
 // Shared by several RPCs, as t3code shares `PullRequestRef`.
@@ -67,6 +68,11 @@ export const TodoRpcGroup = RpcGroup.make(
   Rpc.make(TODO_METHODS.getConfig, {
     payload: Schema.Struct({}),
     success: Schema.Struct({ version: Schema.String }),
+  }),
+  // Answers NaN and the infinities, which JSON has no number for.
+  Rpc.make(TODO_METHODS.parseNumber, {
+    payload: { text: Schema.String },
+    success: Schema.Number,
   }),
 ).middleware(TodoAuth);
 
