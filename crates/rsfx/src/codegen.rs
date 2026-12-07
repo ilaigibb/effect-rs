@@ -1042,12 +1042,9 @@ impl<'a> Generator<'a> {
             Representation::Symbol(_) | Representation::UniqueSymbol { .. } => {
                 return fail(path, "symbols have no JSON form");
             }
-            Representation::ObjectKeyword(_) => {
-                return fail(
-                    path,
-                    "`Schema.Object` has no Rust form; describe its fields",
-                );
-            }
+            // Effect's JSON codec takes any array or object here and passes it through
+            // (`objectKeywordToJson`); the schema check keeps out everything else.
+            Representation::ObjectKeyword(_) => "::rsfx::schema::Json".into(),
             Representation::Literal {
                 literal: LiteralValue::String(_),
                 ..

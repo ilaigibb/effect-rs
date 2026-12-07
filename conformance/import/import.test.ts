@@ -185,6 +185,16 @@ describe("an imported RPC group serves and calls real Effect", () => {
       request(1, "accounts.unused", { os: null, passkeys: [], organizations: {} }),
       { await: { exits: [1] } },
     ],
+    // `Schema.ObjectKeyword` takes any JSON array or object and passes it through unchanged.
+    objectKeyword: [
+      request(1, "servers.status", { description: "A server", extra: {} }),
+      request(2, "servers.status", {
+        description: { text: "A", extra: [{ bold: true }] },
+        extra: [],
+      }),
+      request(3, "servers.status", { extra: { nested: { deep: [1, "two", null] } } }),
+      { await: { exits: [1, 2, 3] } },
+    ],
     interrupt: [
       request(1, "todos.feed", {}),
       { await: { messages: 1 } },
@@ -254,7 +264,11 @@ describe("an imported RPC group serves and calls real Effect", () => {
             request(8, "accounts.unused", { os: null, passkeys: [1], organizations: {} }),
             request(9, "accounts.unused", { os: null, passkeys: [], organizations: { a: 1 } }),
             request(10, "accounts.never", {}),
-            { await: { exits: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] } },
+            // `Schema.ObjectKeyword` takes no string, number, boolean or null.
+            request(11, "servers.status", { extra: "text" }),
+            request(12, "servers.status", { extra: null }),
+            request(13, "servers.status", { description: 5, extra: {} }),
+            { await: { exits: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] } },
           ];
           const options = { transport, serialization, autoAck: true } as const;
           const [fromEffect, fromRust] = await Promise.all([
@@ -269,7 +283,7 @@ describe("an imported RPC group serves and calls real Effect", () => {
                 frame.replace(/("defect":)("(?:[^"\\]|\\.)*"|\{[^}]*\})/g, '$1"<issue>"'),
               )
               .sort();
-          expect(exits(fromEffect)).toHaveLength(10);
+          expect(exits(fromEffect)).toHaveLength(13);
           expect(exits(fromEffect).every((exit) => exit.includes('"Die"'))).toBe(true);
           expect(exits(fromRust)).toEqual(exits(fromEffect));
           // Refused as a payload, before the handler runs: a handler that echoes the bad id would

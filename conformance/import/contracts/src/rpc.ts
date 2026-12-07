@@ -23,6 +23,7 @@ export const TODO_METHODS = {
   threadSettings: "threads.settings",
   unusedFields: "accounts.unused",
   never: "accounts.never",
+  serverStatus: "servers.status",
 } as const;
 
 // Shared by several RPCs, as t3code shares `PullRequestRef`.
@@ -63,6 +64,12 @@ export const UnusedFields = Schema.Struct({
   os: Schema.NullOr(Schema.Never),
   passkeys: Schema.Array(Schema.Never),
   organizations: Schema.Record(Schema.String, Schema.Never),
+});
+
+// As Amberite reads a Minecraft server's description: text, or any JSON object it passes on.
+export const ServerStatus = Schema.Struct({
+  description: Schema.optionalKey(Schema.Union([Schema.String, Schema.ObjectKeyword])),
+  extra: Schema.ObjectKeyword,
 });
 
 // Its default changes every time it runs.
@@ -126,6 +133,7 @@ export const TodoRpcGroup = RpcGroup.make(
   Rpc.make(TODO_METHODS.unusedFields, { payload: UnusedFields, success: UnusedFields }),
   // No payload decodes, so the handler never runs.
   Rpc.make(TODO_METHODS.never, { payload: Schema.Never }),
+  Rpc.make(TODO_METHODS.serverStatus, { payload: ServerStatus, success: ServerStatus }),
 ).middleware(TodoAuth);
 
 // Groups Rust cannot honour, each failing at its own import line.
