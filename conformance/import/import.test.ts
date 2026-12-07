@@ -225,6 +225,10 @@ describe("an imported RPC group serves and calls real Effect", () => {
           expect(exits(fromEffect)).toHaveLength(3);
           expect(exits(fromEffect).every((exit) => exit.includes('"Die"'))).toBe(true);
           expect(exits(fromRust)).toEqual(exits(fromEffect));
+          // Refused as a payload, before the handler runs: a handler that echoes the bad id would
+          // also die, but only when its answer fails to encode.
+          const rustFrames = fromRust.flatMap((window) => window.received).join("\n");
+          expect(rustFrames).not.toContain("Failed to encode");
         });
       }
     });
