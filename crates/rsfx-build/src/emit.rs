@@ -581,12 +581,12 @@ fn reachable(root: &Value, references: &serde_json::Map<String, Value>) -> Vec<S
             Value::Object(map) => {
                 if let (Some(Value::String(tag)), Some(Value::String(reference))) =
                     (map.get("_tag"), map.get("$ref"))
+                    && tag == "Reference"
+                    && !seen.contains(reference)
                 {
-                    if tag == "Reference" && !seen.contains(reference) {
-                        seen.push(reference.clone());
-                        if let Some(target) = references.get(reference) {
-                            stack.push(target);
-                        }
+                    seen.push(reference.clone());
+                    if let Some(target) = references.get(reference) {
+                        stack.push(target);
                     }
                 }
                 stack.extend(map.values());
