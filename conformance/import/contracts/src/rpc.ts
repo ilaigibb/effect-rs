@@ -1,5 +1,6 @@
 // An RPC group written the way t3code writes its `WsRpcGroup`: dotted tags from a constant,
 // payloads shared between RPCs, inline structs, unions, streams and a group middleware.
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -18,10 +19,32 @@ export const TODO_METHODS = {
   feed: "todos.feed",
   getConfig: "server.getConfig",
   parseNumber: "math.parseNumber",
+  openThread: "threads.open",
 } as const;
 
 // Shared by several RPCs, as t3code shares `PullRequestRef`.
 export const TodoRef = Schema.Struct({ id: TodoId });
+
+// Lenient the way t3code reads stored threads: a value this build cannot read becomes a fixed
+// fallback instead of failing the whole thread.
+export const StoredTags = Schema.Array(Schema.String).pipe(
+  Schema.catchDecoding(() => Effect.succeedSome([])),
+);
+
+const LenientOpens = Schema.NullOr(
+  Schema.Struct({ openedAt: Schema.Finite, score: Schema.Finite }),
+).pipe(Schema.catchDecoding(() => Effect.succeedSome(null)));
+
+export const ThreadStats = Schema.Struct({
+  tags: StoredTags,
+  opens: Schema.optional(LenientOpens),
+  pinned: Schema.optionalKey(Schema.Boolean.pipe(Schema.catchDecoding(() => Effect.succeedNone))),
+});
+
+// Its fallback depends on what failed, which Rust cannot know.
+export const IssueTags = Schema.Array(Schema.String).pipe(
+  Schema.catchDecoding((issue) => Effect.succeedSome([String(issue)])),
+);
 
 export const TodoFilter = Schema.Union([
   Schema.Struct({ type: Schema.Literal("all") }),
@@ -74,6 +97,7 @@ export const TodoRpcGroup = RpcGroup.make(
     payload: { text: Schema.String },
     success: Schema.Number,
   }),
+  Rpc.make(TODO_METHODS.openThread, { payload: ThreadStats, success: ThreadStats }),
 ).middleware(TodoAuth);
 
 // Groups Rust cannot honour, each failing at its own import line.

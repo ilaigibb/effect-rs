@@ -72,6 +72,7 @@ const Handlers = TodoRpcGroup.toLayer({
     ),
   "server.getConfig": () => Effect.succeed({ version: "1.0.0" }),
   "math.parseNumber": ({ text }) => Effect.succeed(Number(text)),
+  "threads.open": (stats) => Effect.succeed(stats),
 });
 
 const Auth = Layer.succeed(TodoAuth)(

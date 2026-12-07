@@ -90,7 +90,10 @@ export const Users = RpcGroup.make(
 // locals, `null` kept apart from a missing key, and numbers mixed into a tuple.
 export const Edge = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("box"), object: Schema.String, json: Schema.Number }),
-  Schema.Struct({ kind: Schema.Literal("count"), value: Schema.Union([Schema.Int, Schema.String]) }),
+  Schema.Struct({
+    kind: Schema.Literal("count"),
+    value: Schema.Union([Schema.Int, Schema.String]),
+  }),
 ]);
 export const Optionals = Schema.Struct({
   note: Schema.optionalKey(Schema.NullOr(Schema.String)),

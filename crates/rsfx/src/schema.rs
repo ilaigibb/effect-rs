@@ -37,8 +37,8 @@ pub use codec::{Embedded, JsonCodec, generated};
 pub use date_time::DateTimeUtc;
 pub use parser::{Parser, SchemaError};
 pub use representation::{
-    Annotations, Check, Document, IndexSignature, LiteralValue, MultiDocument, PropertySignature,
-    References, Representation,
+    Annotations, Check, Decoding, Document, IndexSignature, LiteralValue, MultiDocument,
+    PropertySignature, References, Representation,
 };
 #[cfg(feature = "derive")]
 pub use rsfx_macros::Schema;

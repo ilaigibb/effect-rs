@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 
 use super::date_time;
 use super::js_regex;
-use super::representation::{Check, Document, LiteralValue, References, Representation};
+use super::representation::{Check, Decoding, Document, LiteralValue, References, Representation};
 
 /// Effect check ids the parser enforces. Any other id fails when a parser is built.
 pub const SUPPORTED_CHECKS: &[&str] = &[
@@ -390,11 +390,26 @@ impl Parser {
         }
     }
 
+    /// Whether an optional key's value is under `catchDecoding(() => Effect.succeedNone)`, which
+    /// leaves a key that fails to decode out, alone or as the member beside `undefined`.
+    fn leaves_out(&self, node: &Representation) -> bool {
+        let absent = |node: &Representation| {
+            self.resolve(node)
+                .is_ok_and(|node| node.decoding() == Some(Decoding::Absent))
+        };
+        absent(node)
+            || matches!(self.resolve(node), Ok(Representation::Union { types, .. }) if types.iter().any(absent))
+    }
+
     fn check(&self, node: &Representation, value: &Value) -> Outcome {
         let node = match self.resolve(node) {
             Ok(node) => node,
             Err(message) => return invalid(message),
         };
+        // `catchDecoding` with a fixed fallback: whatever fails here decodes to the fallback.
+        if let Some(Decoding::Fallback(_)) = node.decoding() {
+            return Ok(());
+        }
         self.structure(node, value)?;
         self.checks(node, value)
     }
@@ -496,7 +511,16 @@ impl Parser {
                 for property in property_signatures {
                     let key = property.name.as_json_key();
                     match object.get(&key) {
-                        Some(item) => at(quote(&key), self.check(&property.ty, item))?,
+                        Some(item) => {
+                            let checked = self.check(&property.ty, item);
+                            if checked.is_err()
+                                && property.is_optional
+                                && self.leaves_out(&property.ty)
+                            {
+                                continue;
+                            }
+                            at(quote(&key), checked)?
+                        }
                         None if property.is_optional => {}
                         None => return at(quote(&key), invalid("Missing key")),
                     }

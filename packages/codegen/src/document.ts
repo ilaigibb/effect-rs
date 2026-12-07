@@ -1,7 +1,7 @@
 // The file format both languages exchange: an Effect `MultiDocument` (as written by
 // `SchemaRepresentation.toJsonMultiDocument`) plus a name for each representation.
 
-import { Codegen, Schema, SchemaRepresentation } from "effect";
+import { Codegen, Exit, Option, Schema, SchemaAST, SchemaRepresentation } from "effect";
 
 export interface ExportJson {
   readonly names: ReadonlyArray<string>;
@@ -13,7 +13,8 @@ export interface ExportJson {
 export function toExport(
   entries: ReadonlyArray<{ readonly name: string; readonly schema: Schema.Top }>,
 ): ExportJson {
-  const [first, ...rest] = entries.map((entry) => entry.schema.ast);
+  const recorded = recordDecoding();
+  const [first, ...rest] = entries.map((entry) => recorded(entry.schema.ast));
   if (first === undefined) throw new Error("Nothing to export: no schemas given");
   const document = SchemaRepresentation.toRepresentations([first, ...rest]);
   const json = SchemaRepresentation.toJsonMultiDocument(document) as {
@@ -67,3 +68,133 @@ export const revivers: ReadonlyArray<SchemaRepresentation.AnyReviver> = Object.v
   (value): value is SchemaRepresentation.AnyReviver =>
     typeof value === "object" && value !== null && "id" in value && "revive" in value,
 );
+
+/** A string, number, boolean or null, or an array or plain object of them. */
+export function isConstant(value: unknown): boolean {
+  switch (typeof value) {
+    case "string":
+    case "boolean":
+      return true;
+    case "number":
+      return Number.isFinite(value);
+    case "object": {
+      if (value === null) return true;
+      if (Array.isArray(value)) return value.every(isConstant);
+      const proto = Object.getPrototypeOf(value);
+      return (
+        (proto === Object.prototype || proto === null) && Object.values(value).every(isConstant)
+      );
+    }
+    default:
+      return false;
+  }
+}
+
+/**
+ * The annotation that carries a `catchDecoding` fallback to Rust: `{ value }` in encoded form, or
+ * `{}` when the fallback leaves an optional key out. Rust's `Representation::decoding` reads it.
+ */
+const CATCH_DECODING = "rsfx/catchDecoding";
+
+const CATCH_FIX =
+  "Fix: write the fallback as `() => Effect.succeedSome(<value>)`, or remove catchDecoding";
+
+// Effect 4.2.0 keeps these out of its published types; @rsfx/codegen pins that version.
+const Internal = SchemaAST as typeof SchemaAST & {
+  replaceEncoding<A extends SchemaAST.AST>(ast: A, encoding: ReadonlyArray<SchemaAST.Link>): A;
+};
+type Recur = (f: (ast: SchemaAST.AST) => SchemaAST.AST) => SchemaAST.AST;
+
+/**
+ * Effect runs `catchDecoding` in JavaScript, so its document leaves it out and Rust would reject
+ * what Effect recovers. The returned function rewrites a schema so its encoded node carries the
+ * fallback, when the fallback is provably fixed (see `fallbackOf`), and throws otherwise. One
+ * function shares its rewrites, so a schema used twice stays one node.
+ */
+export function recordDecoding(): (ast: SchemaAST.AST) => SchemaAST.AST {
+  const memo = new Map<SchemaAST.AST, SchemaAST.AST>();
+  const recur = (ast: SchemaAST.AST): SchemaAST.AST => {
+    const done = memo.get(ast);
+    if (done !== undefined) return done;
+    memo.set(ast, ast);
+    let out = ast;
+    const links = ast.encoding;
+    if (links !== undefined) {
+      // The document follows only the last link of each encoding.
+      const last = links[links.length - 1]!;
+      if (links.slice(0, -1).some((link) => fallbackOf(ast, link) !== undefined))
+        throw new Error(`uses \`catchDecoding\` inside a transformation chain. ${CATCH_FIX}`);
+      const fallback = fallbackOf(ast, last);
+      let to = recur(last.to);
+      if (fallback !== undefined) to = annotateEnd(to, { [CATCH_DECODING]: fallback });
+      if (to !== last.to)
+        out = Internal.replaceEncoding(ast, [
+          ...links.slice(0, -1),
+          new SchemaAST.Link(to, last.transformation),
+        ]);
+    } else {
+      const children = (ast as { readonly recur?: Recur }).recur;
+      if (children !== undefined) out = children.call(ast, recur);
+    }
+    memo.set(ast, out);
+    return out;
+  };
+  return recur;
+}
+
+function annotateEnd(ast: SchemaAST.AST, annotations: Record<string, unknown>): SchemaAST.AST {
+  const links = ast.encoding;
+  if (links === undefined) return SchemaAST.annotate(ast, annotations);
+  const last = links[links.length - 1]!;
+  return Internal.replaceEncoding(ast, [
+    ...links.slice(0, -1),
+    new SchemaAST.Link(annotateEnd(last.to, annotations), last.transformation),
+  ]);
+}
+
+/**
+ * The fallback of a decoding middleware on `ast`'s link, or `undefined` for any other link.
+ * The middleware runs once on a failure whose issue records every read: a handler that never
+ * reads it and answers with an already-finished `Exit` gives the same value for every input,
+ * and needs no services. That value, encoded through `ast`, is what Rust decodes instead.
+ */
+function fallbackOf(ast: SchemaAST.AST, link: SchemaAST.Link): { value?: unknown } | undefined {
+  const middleware = link.transformation;
+  if (middleware._tag !== "Middleware") return undefined;
+  let read = false;
+  const issue = new Proxy(
+    {},
+    {
+      get: () => ((read = true), undefined),
+      has: () => ((read = true), false),
+      ownKeys: () => ((read = true), []),
+      getPrototypeOf: () => ((read = true), null),
+    },
+  );
+  const fail = (why: string): never => {
+    throw new Error(`uses \`catchDecoding\` with a fallback ${why}. ${CATCH_FIX}`);
+  };
+  const failed = Exit.fail(issue);
+  let result: unknown;
+  try {
+    result = middleware.decode(failed as never, {});
+  } catch {
+    return fail(read ? "that reads its argument" : "that throws");
+  }
+  // Decoding passes through untouched: this middleware runs on encode only.
+  if (result === failed) return undefined;
+  if (read) return fail("that reads its argument");
+  if (!Exit.isExit(result)) return fail("that runs an effect, so it may change or need services");
+  if (Exit.isFailure(result)) return fail("that fails");
+  const option: unknown = result.value;
+  if (!Option.isOption(option)) return fail("that does not give an Option");
+  const kept = Option.some(Symbol("rsfx"));
+  const passed = middleware.decode(Exit.succeed(kept) as never, {});
+  if (!Exit.isExit(passed) || !Exit.isSuccess(passed) || passed.value !== kept)
+    return fail("in a middleware that also changes values that decode");
+  if (Option.isNone(option)) return {};
+  const encoded = Schema.encodeUnknownExit(Schema.toCodecJson(Schema.make(ast)))(option.value);
+  if (Exit.isFailure(encoded) || !isConstant(encoded.value))
+    return fail("whose value has no JSON form");
+  return { value: encoded.value };
+}

@@ -12,6 +12,19 @@ use serde_json::{Map, Value};
 /// Free-form annotations (`identifier`, `description`, `expected`, ...).
 pub type Annotations = Map<String, Value>;
 
+/// The annotation @rsfx/codegen writes for an Effect `catchDecoding` whose fallback is fixed:
+/// `{ "value": <encoded fallback> }`, or `{}` when the fallback leaves an optional key out.
+pub const CATCH_DECODING: &str = "rsfx/catchDecoding";
+
+/// A decoding step Effect runs in JavaScript, as rsfx recorded it on a node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Decoding<'a> {
+    /// `catchDecoding`: a present value that fails to decode becomes this one.
+    Fallback(&'a Value),
+    /// `catchDecoding(() => Effect.succeedNone)`: a present value that fails leaves its key out.
+    Absent,
+}
+
 /// Named representations, keyed by their `$ref`.
 pub type References = BTreeMap<String, Representation>;
 
@@ -542,6 +555,47 @@ impl Representation {
                     .into(),
             ),
         }
+    }
+
+    /// What rsfx recorded of a decoding step Effect runs in JavaScript (see [`Decoding`]).
+    pub fn decoding(&self) -> Option<Decoding<'_>> {
+        fn found(annotations: Option<&Annotations>) -> Option<Decoding<'_>> {
+            let caught = annotations?.get(CATCH_DECODING)?;
+            Some(match caught.get("value") {
+                Some(value) => Decoding::Fallback(value),
+                None => Decoding::Absent,
+            })
+        }
+        // Effect's `annotate` puts a checked node's annotations on its last check.
+        found(self.annotations()).or_else(|| {
+            found(match self.checks().last()? {
+                Check::Filter { annotations, .. } | Check::FilterGroup { annotations, .. } => {
+                    annotations.as_ref()
+                }
+            })
+        })
+    }
+
+    /// This node without what [`Representation::decoding`] reads.
+    pub fn without_decoding(&self) -> Representation {
+        let mut node = self.clone();
+        let strip = |annotations: &mut Option<Annotations>| {
+            if let Some(map) = annotations {
+                map.remove(CATCH_DECODING);
+                if map.is_empty() {
+                    *annotations = None;
+                }
+            }
+        };
+        if let Some(annotations) = node.annotations_mut() {
+            strip(annotations);
+        }
+        if let Some(Check::Filter { annotations, .. } | Check::FilterGroup { annotations, .. }) =
+            node.checks_mut().and_then(|checks| checks.last_mut())
+        {
+            strip(annotations);
+        }
+        node
     }
 
     /// Sets one annotation on this node (no-op on a `Reference`).

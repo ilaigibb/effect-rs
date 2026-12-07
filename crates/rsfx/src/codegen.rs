@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::schema::parser::SUPPORTED_CHECKS;
 use crate::schema::representation::{
-    Check, LiteralValue, MultiDocument, PropertySignature, Representation,
+    Check, Decoding, LiteralValue, MultiDocument, PropertySignature, Representation,
 };
 
 /// A schema the generator could not translate, with where it was found.
@@ -132,7 +132,7 @@ pub fn generate_types(
 
 /// Whether a node, not counting the named types it references, holds a check or a number.
 fn needs_own_schema(representation: &Representation) -> bool {
-    if !representation.checks().is_empty() {
+    if !representation.checks().is_empty() || representation.decoding().is_some() {
         return true;
     }
     match representation {
@@ -175,6 +175,8 @@ struct Generator<'a> {
     items: Vec<String>,
     /// Each generated type with the representation it embeds, in `SCHEMAS` order.
     schemas: Vec<(String, Representation)>,
+    /// The `catchDecoding` fallback of the type being defined, as JSON text.
+    fallback: Option<String>,
 }
 
 type Result<T> = std::result::Result<T, CodegenError>;
@@ -205,12 +207,23 @@ struct Field {
     ty: String,
     key: String,
     kind: FieldKind,
+    /// Under Effect's `catchDecoding`: the fallback as JSON text, or `None` to leave the key out.
+    caught: Option<Option<String>>,
 }
 
 impl Field {
     /// The read of this field: `Some` value, or `None` with the error kept in `object`.
     fn read(&self) -> String {
         let key = &self.key;
+        match (&self.caught, &self.kind) {
+            (Some(Some(fallback)), FieldKind::Required) => {
+                return format!("object.required_caught({key:?}, {fallback:?})");
+            }
+            (Some(fallback), FieldKind::Optional | FieldKind::OptionalKey) => {
+                return format!("object.optional_caught({key:?}, {:?})", fallback.as_deref());
+            }
+            _ => {}
+        }
         match self.kind {
             FieldKind::Required => format!("object.required({key:?})"),
             FieldKind::Optional => format!("object.optional({key:?})"),
@@ -315,6 +328,7 @@ impl<'a> Generator<'a> {
             keys: HashSet::new(),
             items: Vec::new(),
             schemas: Vec::new(),
+            fallback: None,
         }
     }
 
@@ -442,6 +456,24 @@ impl<'a> Generator<'a> {
             None => representation.clone(),
         };
         self.schemas.push((name.to_string(), node));
+        // A whole schema under `catchDecoding`; leaving out a value that is no key fails in
+        // Effect too, so only a fallback value counts.
+        let fallback = match representation.decoding() {
+            Some(Decoding::Fallback(value)) => Some(value.to_string()),
+            _ => None,
+        };
+        let outer = std::mem::replace(&mut self.fallback, fallback);
+        let defined = self.define_type(name, &representation.without_decoding(), path);
+        self.fallback = outer;
+        defined
+    }
+
+    fn define_type(
+        &mut self,
+        name: &str,
+        representation: &Representation,
+        path: &str,
+    ) -> Result<()> {
         match representation {
             Representation::Objects {
                 property_signatures,
@@ -472,6 +504,7 @@ impl<'a> Generator<'a> {
                         ty: self.record(name, index, path)?,
                         key: String::new(),
                         kind: FieldKind::Rest,
+                        caught: None,
                     });
                 }
                 let body: String = fields
@@ -484,7 +517,7 @@ impl<'a> Generator<'a> {
                 }));
                 self.items.push(format!(
                     "{DERIVES}\npub struct {name} {{\n{body}}}\n\n{}",
-                    codec_impl(name, &decode, &encode)
+                    self.codec_impl(name, &decode, &encode)
                 ));
             }
             Representation::Union { types, .. }
@@ -529,11 +562,27 @@ impl<'a> Generator<'a> {
                 let encode = "        ::rsfx::schema::JsonCodec::to_json(&self.0)\n";
                 self.items.push(format!(
                     "{DERIVES}\npub struct {name}(pub {inner});\n\n{}",
-                    codec_impl(name, decode, encode)
+                    self.codec_impl(name, decode, encode)
                 ));
             }
         }
         Ok(())
+    }
+
+    /// [`codec_impl`], decoding the fallback when the type is under `catchDecoding`.
+    fn codec_impl(&self, name: &str, decode: &str, encode: &str) -> String {
+        match &self.fallback {
+            None => codec_impl(name, decode, encode),
+            Some(fallback) => {
+                let decode = format!(
+                    "        let strict = |json: {CODEC}::Value| -> ::std::result::Result<Self, ::rsfx::schema::SchemaError> {{
+{decode}        }};
+        strict(json).or_else(|_| strict({CODEC}::fallback({fallback:?})))
+"
+                );
+                codec_impl(name, &decode, encode)
+            }
+        }
     }
 
     fn string_enum(&mut self, name: &str, values: &[String]) {
@@ -555,7 +604,7 @@ impl<'a> Generator<'a> {
         let encode = format!("        {CODEC}::Value::from(match self {{\n{encode}        }})\n");
         self.items.push(format!(
             "{DERIVES}\npub enum {name} {{\n{variants}}}\n\n{}",
-            codec_impl(name, &decode, &encode)
+            self.codec_impl(name, &decode, &encode)
         ));
     }
 
@@ -588,7 +637,7 @@ impl<'a> Generator<'a> {
         let encode = format!("        match self {{\n{encode}        }}\n");
         self.items.push(format!(
             "{DERIVES}\npub enum {name} {{\n{variants}}}\n\n{}",
-            codec_impl(name, &decode, &encode)
+            self.codec_impl(name, &decode, &encode)
         ));
         Ok(())
     }
@@ -733,7 +782,7 @@ impl<'a> Generator<'a> {
         }
         self.items.push(format!(
             "{DERIVES}\npub enum {name} {{\n{variants}}}\n\n{}{froms}",
-            codec_impl(name, &decode, &encode)
+            self.codec_impl(name, &decode, &encode)
         ));
         Ok(true)
     }
@@ -755,10 +804,14 @@ impl<'a> Generator<'a> {
         let ident = names.allocate(&key);
         let path = format!("{path}.{key}");
         let hint = format!("{owner}{}", pascal_case(&key));
-        let (ty, kind) = match (
-            property.is_optional,
-            without_undefined(&property.ty, self.references),
-        ) {
+        // `catchDecoding` on the field's value, alone or beside `undefined`.
+        let mut caught = catch_fallback(&property.ty);
+        let ty = property.ty.without_decoding();
+        let undefined = without_undefined(&ty, self.references).map(|inner| {
+            caught = caught.clone().or_else(|| catch_fallback(&inner));
+            inner.without_decoding()
+        });
+        let (ty, kind) = match (property.is_optional, undefined) {
             (true, Some(inner)) => {
                 // `Schema.optional(T)`: key may be missing; `undefined` (JSON `null`) is accepted.
                 let (nullable, inner) = split_null(&inner, self.references);
@@ -770,7 +823,7 @@ impl<'a> Generator<'a> {
                 }
             }
             (true, None) => {
-                let mapped = self.map(&property.ty, &hint, true, &path)?;
+                let mapped = self.map(&ty, &hint, true, &path)?;
                 (format!("Option<{mapped}>"), FieldKind::OptionalKey)
             }
             (false, Some(inner)) => {
@@ -778,16 +831,18 @@ impl<'a> Generator<'a> {
                 let mapped = self.map(&inner, &hint, true, &path)?;
                 (format!("Option<{mapped}>"), FieldKind::Required)
             }
-            (false, None) => (
-                self.map(&property.ty, &hint, true, &path)?,
-                FieldKind::Required,
-            ),
+            (false, None) => (self.map(&ty, &hint, true, &path)?, FieldKind::Required),
         };
+        // Leaving a required key out fails in Effect too, so that fallback changes nothing.
+        if !property.is_optional && caught == Some(None) {
+            caught = None;
+        }
         Ok(Field {
             ident,
             ty,
             key,
             kind,
+            caught,
         })
     }
 
@@ -818,6 +873,12 @@ impl<'a> Generator<'a> {
         boxed: bool,
         path: &str,
     ) -> Result<String> {
+        if representation.decoding().is_some() {
+            return fail(
+                path,
+                "`catchDecoding` here has no Rust form: rsfx follows it on a struct field or on a whole exported schema. Fix: move it to the field, or export the schema it wraps",
+            );
+        }
         let checks = representation.checks();
         supported_checks(checks, path)?;
         Ok(match representation {
@@ -1139,6 +1200,14 @@ fn resolve<'a>(
     }
 }
 
+/// A node's `catchDecoding` fallback as JSON text, or `Some(None)` when it leaves its key out.
+fn catch_fallback(representation: &Representation) -> Option<Option<String>> {
+    match representation.decoding()? {
+        Decoding::Fallback(value) => Some(Some(value.to_string())),
+        Decoding::Absent => Some(None),
+    }
+}
+
 /// `T` for `T | undefined` (a union with an `Undefined` member), or `None` if undefined is not allowed.
 fn without_undefined(
     representation: &Representation,
@@ -1427,6 +1496,26 @@ mod tests {
         let errors = generate(&document, &["Meeting".into()]).unwrap_err();
         assert_eq!(errors[0].path, "Meeting.when");
         assert!(errors[0].message.contains("effect/schema/Duration"));
+    }
+
+    #[test]
+    fn catch_decoding_off_a_field_or_schema_fails_loudly() {
+        let document = document(serde_json::json!({
+            "representations": [{ "_tag": "Objects", "checks": [], "indexSignatures": [], "propertySignatures": [
+                { "name": { "type": "string", "value": "tags" }, "isOptional": false, "isMutable": false,
+                  "type": { "_tag": "Arrays", "checks": [], "elements": [], "rest": [
+                      { "_tag": "String", "checks": [], "annotations": { "rsfx/catchDecoding": { "value": "" } } }
+                  ] } }
+            ]}],
+            "references": {}
+        }));
+        let errors = generate(&document, &["Thread".into()]).unwrap_err();
+        assert_eq!(errors[0].path, "Thread.tags");
+        assert!(
+            errors[0]
+                .message
+                .contains("`catchDecoding` here has no Rust form")
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { build } from "esbuild";
 import { Schema, SchemaAST, SchemaRepresentation } from "effect";
 import { RpcSchema, type Rpc, type RpcGroup } from "effect/rpc";
+import { isConstant, recordDecoding } from "./document.ts";
 import { loadModules } from "./load.ts";
 
 export interface ImportJson {
@@ -303,27 +304,6 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return (typeof value === "object" && value !== null) || typeof value === "function";
 }
 
-/** A string, number, boolean or null, or an array or plain object of them. */
-function isConstant(value: unknown): boolean {
-  switch (typeof value) {
-    case "string":
-    case "boolean":
-      return true;
-    case "number":
-      return Number.isFinite(value);
-    case "object": {
-      if (value === null) return true;
-      if (Array.isArray(value)) return value.every(isConstant);
-      const proto = Object.getPrototypeOf(value);
-      return (
-        (proto === Object.prototype || proto === null) && Object.values(value).every(isConstant)
-      );
-    }
-    default:
-      return false;
-  }
-}
-
 function describe(value: unknown): string {
   if (typeof value === "number") return `the number ${value}`;
   if (typeof value !== "object" || value === null) return `a ${typeof value}`;
@@ -344,11 +324,14 @@ function toDocument(
   readonly representations: ReadonlyArray<unknown>;
   readonly references: Record<string, unknown>;
 } {
-  const [first, ...rest] = [...schemas.map((entry) => entry.schema.ast), ...unnamed];
+  const recorded = recordDecoding();
+  const [first, ...rest] = [...schemas.map((entry) => entry.schema.ast), ...unnamed].map(recorded);
   if (first === undefined) return { representations: [], references: {} };
   const exported = new Map<SchemaAST.AST, string>();
-  for (const { name, schema } of schemas)
-    if (ownsNode(schema.ast) && !exported.has(schema.ast)) exported.set(schema.ast, name);
+  for (const { name, schema } of schemas) {
+    const ast = recorded(schema.ast);
+    if (ownsNode(ast) && !exported.has(ast)) exported.set(ast, name);
+  }
   const document = SchemaRepresentation.toRepresentations([first, ...rest], {
     referencePolicy: ({ ast, identifier }) => identifier ?? exported.get(ast),
   });
@@ -363,8 +346,14 @@ function toDocument(
  * function has no representation, so neither has any schema that uses it.
  */
 function jsonProblem(schema: Schema.Top): string | undefined {
+  let ast: SchemaAST.AST;
   try {
-    SchemaRepresentation.toJsonMultiDocument(SchemaRepresentation.toRepresentations([schema.ast]));
+    ast = recordDecoding()(schema.ast);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  try {
+    SchemaRepresentation.toJsonMultiDocument(SchemaRepresentation.toRepresentations([ast]));
     return undefined;
   } catch (error) {
     const text = error instanceof Error ? error.message : String(error);

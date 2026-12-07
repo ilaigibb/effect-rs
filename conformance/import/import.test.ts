@@ -158,6 +158,16 @@ describe("an imported RPC group serves and calls real Effect", () => {
       request(3, "server.getConfig", [1]),
       { await: { exits: [1, 2, 3] } },
     ],
+    // `catchDecoding` with fixed fallbacks, on the values t3code's eval found Rust rejecting.
+    catchDecoding: [
+      request(1, "threads.open", { tags: "NaN" }),
+      request(2, "threads.open", { tags: ["a", -1] }),
+      request(3, "threads.open", { tags: ["a"], opens: 0 }),
+      request(4, "threads.open", { tags: ["a"], opens: { openedAt: "x", score: 1 } }),
+      request(5, "threads.open", { tags: ["a"], opens: { openedAt: 1, score: 2 }, pinned: 5 }),
+      request(6, "threads.open", { tags: ["a"], pinned: true }),
+      { await: { exits: [1, 2, 3, 4, 5, 6] } },
+    ],
     interrupt: [
       request(1, "todos.feed", {}),
       { await: { messages: 1 } },
@@ -218,7 +228,9 @@ describe("an imported RPC group serves and calls real Effect", () => {
             request(2, "todos.create", { title: "Write docs", tags: [5] }),
             request(3, "todos.list", { type: "someday" }),
             request(4, "server.getConfig", null),
-            { await: { exits: [1, 2, 3, 4] } },
+            // A fallback stands in for a value that fails, never for a missing required key.
+            request(5, "threads.open", { opens: null }),
+            { await: { exits: [1, 2, 3, 4, 5] } },
           ];
           const options = { transport, serialization, autoAck: true } as const;
           const [fromEffect, fromRust] = await Promise.all([
@@ -233,7 +245,7 @@ describe("an imported RPC group serves and calls real Effect", () => {
                 frame.replace(/("defect":)("(?:[^"\\]|\\.)*"|\{[^}]*\})/g, '$1"<issue>"'),
               )
               .sort();
-          expect(exits(fromEffect)).toHaveLength(4);
+          expect(exits(fromEffect)).toHaveLength(5);
           expect(exits(fromEffect).every((exit) => exit.includes('"Die"'))).toBe(true);
           expect(exits(fromRust)).toEqual(exits(fromEffect));
           // Refused as a payload, before the handler runs: a handler that echoes the bad id would
@@ -271,6 +283,10 @@ describe("imports that cannot cross fail at the import line", () => {
       "`DefectRpcs` cannot cross to Rust: RPC `todos.ping` has a defect schema whose encoded side is not any JSON value",
     ],
     ["constant", "`TODO_DEFAULTS` is a constant Rust cannot type: `null` has no Rust constant"],
+    [
+      "catch_decoding",
+      "`IssueTags` uses `catchDecoding` with a fallback that reads its argument. Fix: write the fallback as `() => Effect.succeedSome(<value>)`, or remove catchDecoding",
+    ],
     [
       "unknown_subpath",
       "`@acme/contracts` has no export `./users`; its exports are ., ./ids, ./todos. Fix:",
@@ -369,7 +385,7 @@ describe("the rsfx command", () => {
   it("check lists every import that cannot cross, without rustc", () => {
     const check = spawnSync(rsfx, ["check"], { cwd: workspace, env, encoding: "utf8" });
     expect(check.status).toBe(1);
-    expect(check.stdout).toMatch(/33 imported names, 13 problems/);
+    expect(check.stdout).toMatch(/34 imported names, 14 problems/);
     expect(check.stdout).toContain("`slugify` is a function");
   }, 120_000);
 

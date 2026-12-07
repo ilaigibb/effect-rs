@@ -102,6 +102,38 @@ impl Object {
         }
     }
 
+    /// A required key under Effect's `catchDecoding`: a present value that fails to decode is
+    /// `fallback`'s instead. A missing key still fails, as in Effect.
+    pub fn required_caught<T: JsonCodec>(&mut self, key: &str, fallback: &str) -> Option<T> {
+        match self.entries.remove(key) {
+            Some(json) => match T::from_json(json) {
+                Ok(value) => Some(value),
+                Err(_) => self.present(key, self::fallback(fallback)).flatten(),
+            },
+            None => {
+                self.fail(at(invalid("Missing key"), &key_segment(key)));
+                None
+            }
+        }
+    }
+
+    /// An optional key under Effect's `catchDecoding`: a present value that fails to decode,
+    /// `null` included, is `fallback`'s instead, or leaves the key out when there is none.
+    pub fn optional_caught<T: JsonCodec>(
+        &mut self,
+        key: &str,
+        fallback: Option<&str>,
+    ) -> Option<Option<T>> {
+        let Some(json) = self.entries.remove(key) else {
+            return Some(None);
+        };
+        match (T::from_json(json), fallback) {
+            (Ok(value), _) => Some(Some(value)),
+            (Err(_), Some(fallback)) => self.present(key, self::fallback(fallback)),
+            (Err(_), None) => Some(None),
+        }
+    }
+
     fn present<T: JsonCodec>(&mut self, key: &str, json: Value) -> Option<Option<T>> {
         match T::from_json(json) {
             Ok(value) => Some(Some(value)),
@@ -148,6 +180,11 @@ impl Object {
         self.error
             .unwrap_or_else(|| invalid("Expected an object of this shape"))
     }
+}
+
+/// A `catchDecoding` fallback, which generated code holds as JSON text.
+pub fn fallback(text: &str) -> Value {
+    serde_json::from_str(text).expect("rsfx writes a fallback as valid JSON")
 }
 
 /// An empty struct: like Effect's `Struct({})`, it takes any value but `null`.
