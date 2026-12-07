@@ -10,8 +10,17 @@ rsfx::import!({ NonBlank } from "@acme/contracts/todos");
 #[cfg(feature = "function")]
 rsfx::import!({ slugify } from "@acme/contracts/todos");
 
-#[cfg(feature = "rpc_group")]
-rsfx::import!({ TodoRpcs } from "@acme/contracts/todos");
+#[cfg(feature = "rpc_filter")]
+rsfx::import!({ FilteredRpcs } from "@acme/contracts");
+
+#[cfg(feature = "rpc_client_middleware")]
+rsfx::import!({ ClientMiddlewareRpcs } from "@acme/contracts");
+
+#[cfg(feature = "rpc_tag_clash")]
+rsfx::import!({ ClashingRpcs } from "@acme/contracts");
+
+#[cfg(feature = "rpc_defect")]
+rsfx::import!({ DefectRpcs } from "@acme/contracts");
 
 #[cfg(feature = "unknown_subpath")]
 rsfx::import!({ User } from "@acme/contracts/users");
