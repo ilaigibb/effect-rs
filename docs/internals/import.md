@@ -24,6 +24,12 @@ Exported schemas become named references through `toRepresentations`'s `referenc
 
 The generator names a reference the first time it meets it. A root met first inside another root would get a suffixed name and an alias, so each file's roots are ordered dependencies first.
 
+## RPC groups
+
+An imported `RpcGroup` is the same `rpc_group!` a Rust home writes, so one server and one client serve both. Group `TodoRpcs` also brings a module `todo_rpcs` with one payload type per RPC, because in rsfx an RPC _is_ its payload type and its `impl Rpc` names one tag. That is why a payload schema shared by several RPCs (t3code shares `PullRequestRef` thirteen times) becomes a newtype per RPC rather than the shared type itself.
+
+An RPC's `Error` is every failure its `Exit` can carry, as Effect's `Rpc.exitSchema` builds it: the RPC's error, its stream's error and each middleware's error. A Rust server erases middleware errors to JSON, so only the client needs them in the type. The Node half builds that union and hands every payload, success and error to the one schema document unnamed. A named schema is its home's type, an inline struct or union is an item, and anything else is its plain Rust type (`Vec<Todo>`), so handlers return what Effect handlers return. The exception is a value holding a `Schema.Number`: plain serde sends `NaN` as `null` where Effect sends `"NaN"`, so it keeps a newtype with the number codec. A union of named errors is an enum over those types with a `From` for each, so a handler's `?` works on the shared `TodoNotFound`. Whatever Rust could not honour (a JavaScript filter, a client-side middleware, a defect schema that is not any JSON value, two tags with one Rust name) fails the group at its import line.
+
 ## What rustc decides
 
 A bare `import!` without `#[macro_use] extern crate rsfx;` is rustc's own "cannot find macro" error, which no crate can reword. `rsfx check` reports it with the fix, and `rsfx init` adds the line.

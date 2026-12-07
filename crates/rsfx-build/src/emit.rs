@@ -1,18 +1,18 @@
 //! Turns a [`World`] into the cache: one Rust file per TypeScript file, and the cache crate's
 //! module tree with the `__import!` macro that `rsfx::import!` expands to.
 //!
-//! Every schema and constant has one home file, so it is one Rust item: other files re-export it,
-//! and a schema used inside another one names the home's type instead of copying it.
+//! Every schema, constant and RPC group has one home file, so it is one Rust item: other files
+//! re-export it, and a schema used inside another one names the home's type instead of copying it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use rsfx::codegen;
-use rsfx::schema::{MultiDocument, Representation};
+use rsfx::schema::{LiteralValue, MultiDocument, Representation};
 use serde_json::Value;
 
-use crate::world::{Export, ItemKind, Unsupported, World};
+use crate::world::{Export, ItemKind, RpcItem, Unsupported, World};
 
 /// The generated Rust for one TypeScript file.
 #[derive(Debug)]
@@ -29,6 +29,8 @@ pub struct RustFile {
     pub exports: Vec<(String, Result<String, String>)>,
     /// The exports this file defines rather than re-exports.
     pub defines: Vec<String>,
+    /// The exports that are RPC groups: each comes with the module of its RPCs.
+    pub groups: Vec<String>,
 }
 
 /// A package export (`@acme/contracts/todos`) and the file it resolves to.
@@ -76,25 +78,27 @@ pub fn generate(world: &World, cache: &Path) -> Result<Generated, String> {
         ItemKind::Schema { representation } => world.representations[*representation]["$ref"]
             .as_str()
             .map(str::to_string),
-        ItemKind::Constant { .. } => None,
+        ItemKind::Constant { .. } | ItemKind::RpcGroup { .. } => None,
     };
 
-    // Which schemas cross: each one generated alone, with everything it reaches.
+    // Which schemas and groups cross: each one generated alone, with everything it reaches.
     let mut failed: HashMap<usize, String> = HashMap::new();
     for (index, item) in world.items.iter().enumerate() {
-        let ItemKind::Schema { representation } = &item.kind else {
-            continue;
+        let result = match &item.kind {
+            ItemKind::Schema { representation } => {
+                document.representations = vec![representations[*representation].clone()];
+                codegen::generate(&document, std::slice::from_ref(&item.name)).map_err(|errors| {
+                    let reasons: Vec<String> = errors.iter().map(ToString::to_string).collect();
+                    reasons.join("; ")
+                })
+            }
+            ItemKind::RpcGroup { rpcs } => check_group(rpcs, &representations, &mut document),
+            ItemKind::Constant { .. } => Ok(String::new()),
         };
-        document.representations = vec![representations[*representation].clone()];
-        if let Err(errors) = codegen::generate(&document, std::slice::from_ref(&item.name)) {
-            let reasons: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        if let Err(reason) = result {
             failed.insert(
                 index,
-                format!(
-                    "`{}` cannot cross to Rust: {}",
-                    item.name,
-                    reasons.join("; ")
-                ),
+                format!("`{}` cannot cross to Rust: {reason}", item.name),
             );
         }
     }
@@ -114,13 +118,13 @@ pub fn generate(world: &World, cache: &Path) -> Result<Generated, String> {
     }
     let mut extra: Vec<Vec<String>> = vec![Vec::new(); world.files.len()];
     for (index, item) in world.items.iter().enumerate() {
-        let ItemKind::Schema { representation } = &item.kind else {
-            continue;
-        };
         if failed.contains_key(&index) {
             continue;
         }
-        for reference in reachable(&world.representations[*representation], &world.references) {
+        let reached = item_representations(&item.kind).flat_map(|representation| {
+            reachable(&world.representations[representation], &world.references)
+        });
+        for reference in reached.collect::<Vec<_>>() {
             if homes.contains_key(&reference) {
                 continue;
             }
@@ -135,6 +139,13 @@ pub fn generate(world: &World, cache: &Path) -> Result<Generated, String> {
             homes.insert(reference, (item.home, codegen::pascal_case(&name)));
         }
     }
+    // Every reference's Rust type, by its full path: an RPC group's module names them all.
+    let paths: HashMap<String, String> = homes
+        .iter()
+        .map(|(reference, (home, name))| {
+            (reference.clone(), format!("{}::{name}", module_path(*home)))
+        })
+        .collect();
 
     let mut files = Vec::new();
     for (index, file) in world.files.iter().enumerate() {
@@ -200,6 +211,7 @@ pub fn generate(world: &World, cache: &Path) -> Result<Generated, String> {
         }));
         let mut exports = Vec::new();
         let mut defines = Vec::new();
+        let mut groups = Vec::new();
         for export in &file.exports {
             let result = match export {
                 Export::Unsupported {
@@ -214,27 +226,50 @@ pub fn generate(world: &World, cache: &Path) -> Result<Generated, String> {
                     } else {
                         let own = rust_item_name(&entry.name, &entry.kind);
                         let local = rust_item_name(name, &entry.kind);
+                        if let ItemKind::RpcGroup { .. } = entry.kind {
+                            groups.push(name.clone());
+                        }
                         if entry.home == index && entry.name == *name {
                             defines.push(name.clone());
-                            if let ItemKind::Constant { value } = &entry.kind {
-                                match constant(name, value) {
-                                    Ok(code) => content.push_str(&format!("\n{code}")),
-                                    Err(reason) => {
-                                        exports.push((name.clone(), Err(reason)));
-                                        continue;
-                                    }
+                            let code = match &entry.kind {
+                                ItemKind::Constant { value } => constant(name, value),
+                                ItemKind::RpcGroup { rpcs } => group_source(
+                                    &local,
+                                    &module_name(name),
+                                    rpcs,
+                                    &representations,
+                                    &mut document,
+                                    &paths,
+                                ),
+                                ItemKind::Schema { .. } => Ok(String::new()),
+                            };
+                            match code {
+                                Ok(code) if code.is_empty() => {}
+                                Ok(code) => content.push_str(&format!("\n{code}")),
+                                Err(reason) => {
+                                    exports.push((name.clone(), Err(reason)));
+                                    continue;
                                 }
                             }
                         } else {
-                            let alias = match own == local {
+                            let home = module_path(entry.home);
+                            let alias = |own: &str, local: &str| match own == local {
                                 true => String::new(),
                                 false => format!(" as {local}"),
                             };
                             let _ = writeln!(
                                 content,
-                                "\npub use {}::{own}{alias};",
-                                module_path(entry.home)
+                                "\npub use {home}::{own}{};",
+                                alias(&own, &local)
                             );
+                            if let ItemKind::RpcGroup { .. } = entry.kind {
+                                let (own, local) = (module_name(&entry.name), module_name(name));
+                                let _ = writeln!(
+                                    content,
+                                    "pub use {home}::{own}{};",
+                                    alias(&own, &local)
+                                );
+                            }
                         }
                         Ok(local)
                     }
@@ -253,6 +288,7 @@ pub fn generate(world: &World, cache: &Path) -> Result<Generated, String> {
             content,
             exports,
             defines,
+            groups,
         });
     }
 
@@ -321,6 +357,14 @@ fn lib_source(
         );
     };
     let error = |message: &str| format!("::core::compile_error!({message:?});");
+    // An RPC group brings the module of its RPCs along.
+    let uses = |file: &RustFile, path: &str, name: &str, item: &str| {
+        let mut uses = format!("use {path}::{item} as $alias;");
+        if file.groups.iter().any(|group| group == name) {
+            let _ = write!(uses, " use {path}::{};", module_name(name));
+        }
+        uses
+    };
     let listed = |file: &RustFile| {
         let names: Vec<&str> = file.exports.iter().map(|(name, _)| name.as_str()).collect();
         match names.is_empty() {
@@ -334,6 +378,7 @@ fn lib_source(
         path.extend(package_module(&specifier.package));
         path.extend(subpath_module(&specifier.subpath));
         let head = format!("spec {:?} {:?}", specifier.package, specifier.subpath);
+        let path = path.join("::");
         for (name, result) in &file.exports {
             if !is_ident(name) {
                 continue;
@@ -342,7 +387,7 @@ fn lib_source(
                 Ok(item) => arm(
                     &mut out,
                     format!("{head} {name}"),
-                    format!("use {}::{item} as $alias;", path.join("::")),
+                    uses(file, &path, name, item),
                 ),
                 Err(message) => arm(&mut out, format!("{head} {name}"), error(message)),
             }
@@ -372,7 +417,7 @@ fn lib_source(
                 Ok(item) => arm(
                     &mut out,
                     format!("{head} {name}"),
-                    format!("use {path}::{item} as $alias;"),
+                    uses(file, &path, name, item),
                 ),
                 Err(message) => arm(&mut out, format!("{head} {name}"), error(message)),
             }
@@ -500,16 +545,17 @@ impl Tree {
 
 fn unsupported_message(name: &str, kind: Unsupported, detail: &str) -> String {
     match kind {
-        Unsupported::Schema if detail.starts_with("uses a JavaScript filter") => format!(
-            "`{name}` {detail}; Rust cannot run it. Fix: use Effect's built-in checks (Schema.isMinLength, Schema.isPattern, ...), or give the filter a `representation` annotation"
-        ),
+        Unsupported::Schema if detail.starts_with("uses a JavaScript filter") => {
+            format!("`{name}` {detail}{FILTER_FIX}")
+        }
         Unsupported::Schema => format!("`{name}` {detail}"),
         Unsupported::Function => format!(
             "`{name}` is a function; functions never cross to Rust. Fix: write it in Rust, or import a schema or constant instead"
         ),
-        Unsupported::RpcGroup => format!(
-            "`{name}` is an RPC group; RPC groups are not generated yet. Fix: import its payload, success and error schemas instead"
-        ),
+        Unsupported::RpcGroup if detail.contains("uses a JavaScript filter") => {
+            format!("`{name}` {detail}{FILTER_FIX}")
+        }
+        Unsupported::RpcGroup => format!("`{name}` {detail}"),
         Unsupported::HttpApi => format!(
             "`{name}` is an HTTP API; HTTP APIs are not generated yet. Fix: import its schemas instead"
         ),
@@ -519,11 +565,278 @@ fn unsupported_message(name: &str, kind: Unsupported, detail: &str) -> String {
     }
 }
 
+const FILTER_FIX: &str = "; Rust cannot run it. Fix: use Effect's built-in checks (Schema.isMinLength, Schema.isPattern, ...), or give the filter a `representation` annotation";
+
 /// The Rust name of an item: types in PascalCase, constants in SCREAMING_SNAKE_CASE.
 fn rust_item_name(name: &str, kind: &ItemKind) -> String {
     match kind {
-        ItemKind::Schema { .. } => codegen::pascal_case(name),
+        ItemKind::Schema { .. } | ItemKind::RpcGroup { .. } => codegen::pascal_case(name),
         ItemKind::Constant { .. } => words(name).join("_").to_ascii_uppercase(),
+    }
+}
+
+/// The representations an item generates from.
+fn item_representations(kind: &ItemKind) -> impl Iterator<Item = usize> + '_ {
+    let (schema, rpcs) = match kind {
+        ItemKind::Schema { representation } => (Some(*representation), &[][..]),
+        ItemKind::RpcGroup { rpcs } => (None, rpcs.as_slice()),
+        ItemKind::Constant { .. } => (None, &[][..]),
+    };
+    schema.into_iter().chain(
+        rpcs.iter()
+            .flat_map(|rpc| [rpc.payload, rpc.success, rpc.error].into_iter().flatten()),
+    )
+}
+
+// ---------------------------------------------------------------- RPC groups
+
+/// Names a generated RPC type must not take: the generated code spells these unqualified.
+const PRELUDE_TYPES: &[&str] = &[
+    "Option", "Some", "None", "Result", "Ok", "Err", "Vec", "Box", "String", "Self",
+];
+
+/// Why a group cannot cross, if it cannot: two RPCs that need one Rust name, or a part the
+/// generator cannot write. Each part is generated alone, with everything it reaches.
+fn check_group(
+    rpcs: &[RpcItem],
+    representations: &[Representation],
+    document: &mut MultiDocument,
+) -> Result<String, String> {
+    let mut taken: HashMap<String, &str> = HashMap::new();
+    for rpc in rpcs {
+        let name = codegen::pascal_case(&rpc.tag);
+        if !is_ident(&name) || PRELUDE_TYPES.contains(&name.as_str()) {
+            return Err(format!(
+                "the RPC `{}` would be the Rust type `{name}`, which Rust cannot use. Fix: rename the tag",
+                rpc.tag
+            ));
+        }
+        for name in [
+            name.clone(),
+            format!("{name}Success"),
+            format!("{name}Error"),
+        ] {
+            if let Some(other) = taken.insert(name.clone(), &rpc.tag) {
+                return Err(format!(
+                    "the RPCs `{other}` and `{}` both need the Rust type `{name}`. Fix: rename one of the tags",
+                    rpc.tag
+                ));
+            }
+        }
+    }
+    let mut names = Vec::new();
+    let mut labels = Vec::new();
+    let mut roots = Vec::new();
+    for (index, rpc) in rpcs.iter().enumerate() {
+        for (part, representation) in [
+            ("payload", rpc.payload),
+            ("success", rpc.success),
+            ("error", rpc.error),
+        ] {
+            if let Some(representation) = representation {
+                names.push(format!("rpc{index}_{part}"));
+                labels.push(format!("the {part} of `{}`", rpc.tag));
+                roots.push(representations[representation].clone());
+            }
+        }
+    }
+    document.representations = roots;
+    codegen::generate(document, &names).map_err(|errors| {
+        let reasons: Vec<String> = errors
+            .iter()
+            .map(|error| {
+                let root = names.iter().position(|name| {
+                    error.path == *name || error.path.starts_with(&format!("{name}."))
+                });
+                match root {
+                    Some(root) => match &error.path[names[root].len()..] {
+                        "" => format!("{}: {}", labels[root], error.message),
+                        at => format!("{} at `{}`: {}", labels[root], &at[1..], error.message),
+                    },
+                    None => error.to_string(),
+                }
+            })
+            .collect();
+        reasons.join("; ")
+    })
+}
+
+/// An RPC group as Rust: a module holding each RPC's payload type, its inline success and error
+/// types and its `Rpc` impl, then the group struct listing them. Schemas the group names are
+/// already Rust types at `paths`.
+fn group_source(
+    name: &str,
+    module: &str,
+    rpcs: &[RpcItem],
+    representations: &[Representation],
+    document: &mut MultiDocument,
+    paths: &HashMap<String, String>,
+) -> Result<String, String> {
+    // A part is `None` when void or never, else the index of its root among `roots`, which the
+    // generator turns into a type: a named schema's own type, an item for an inline struct or
+    // union, a plain Rust type for anything else. An error `error_enum` wrote is `Err`.
+    let mut names = Vec::new();
+    let mut roots = Vec::new();
+    let mut parts = Vec::new();
+    let mut enums = String::new();
+    for rpc in rpcs {
+        let rpc_type = codegen::pascal_case(&rpc.tag);
+        let mut part = |representation: Option<usize>, inline: String| {
+            representation.map(|representation| {
+                names.push(inline);
+                roots.push(representations[representation].clone());
+                roots.len() - 1
+            })
+        };
+        // An inline struct or union payload is the RPC's own type; anything else is wrapped in it.
+        let payload = part(rpc.payload, rpc_type.clone());
+        let success = part(rpc.success, format!("{rpc_type}Success"));
+        let error_type = format!("{rpc_type}Error");
+        let error = match rpc.error.and_then(|error| {
+            error_enum(
+                &error_type,
+                &representations[error],
+                &document.references,
+                paths,
+            )
+        }) {
+            Some(code) => {
+                enums.push_str(&code);
+                Err(error_type)
+            }
+            None => Ok(part(rpc.error, error_type)),
+        };
+        parts.push((rpc_type, payload, success, error));
+    }
+    document.representations = roots;
+    let (types, rust) = codegen::generate_types(document, &names, paths).map_err(|errors| {
+        let reasons: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        format!("`{name}` cannot cross to Rust: {}", reasons.join("; "))
+    })?;
+    let mut items = enums;
+    let mut members = Vec::new();
+    for (rpc, (rpc_type, payload, success, error)) in rpcs.iter().zip(parts) {
+        let ty = |part: Option<usize>, empty: &str| {
+            part.map_or(empty.to_string(), |at| rust[at].clone())
+        };
+        match payload {
+            None => items.push_str(&format!(
+                "\n#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]\npub struct {rpc_type};\n"
+            )),
+            Some(at) if rust[at] != rpc_type => items.push_str(&format!(
+                "\n#[derive(Clone, Debug, PartialEq, ::serde::Serialize, ::serde::Deserialize)]\n#[serde(transparent)]\npub struct {rpc_type}(pub {});\n",
+                rust[at]
+            )),
+            Some(_) => {}
+        }
+        let error = match error {
+            Ok(error) => ty(error, "::rsfx::Never"),
+            Err(named) => named,
+        };
+        let kind = match rpc.stream {
+            true => "Streaming",
+            false => "Unary",
+        };
+        let _ = write!(
+            items,
+            "\nimpl ::rsfx_rpc::Rpc for {rpc_type} {{\n    const TAG: &'static str = {:?};\n    type Kind = ::rsfx_rpc::{kind};\n    type Success = {};\n    type Error = {};\n}}\n",
+            rpc.tag,
+            ty(success, "()"),
+            error,
+        );
+        members.push(format!("{module}::{rpc_type}"));
+    }
+    // The generator's header comment is ours to replace; its `#![allow]` opens the module.
+    let types = types.split_once('\n').map_or("", |(_, rest)| rest);
+    let body: String = format!("{types}{items}")
+        .lines()
+        .map(|line| match line.is_empty() {
+            true => "\n".to_string(),
+            false => format!("    {line}\n"),
+        })
+        .collect();
+    Ok(format!(
+        "pub mod {module} {{\n{body}}}\n\n::rsfx_rpc::rpc_group!(pub struct {name} {{ {} }});\n",
+        members.join(", ")
+    ))
+}
+
+/// An error union of tagged, named schemas as an enum over their own types, with a `From` for each
+/// so a handler's `?` converts them. It decodes by `_tag`: serde does not check a struct's own tag,
+/// so an untagged enum would take the first member whose fields fit.
+fn error_enum(
+    name: &str,
+    representation: &Representation,
+    references: &BTreeMap<String, Representation>,
+    paths: &HashMap<String, String>,
+) -> Option<String> {
+    let Representation::Union { types, .. } = representation else {
+        return None;
+    };
+    let members: Vec<(&str, &String, String)> = types
+        .iter()
+        .map(|member| match member {
+            Representation::Reference { reference } => {
+                let path = paths.get(reference)?;
+                let variant = path.rsplit("::").next().unwrap_or(path);
+                Some((variant, path, tag_of(member, references)?))
+            }
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let variants: HashSet<&str> = members.iter().map(|(variant, ..)| *variant).collect();
+    let tags: HashSet<&str> = members.iter().map(|(.., tag)| tag.as_str()).collect();
+    if variants.len() != members.len() || tags.len() != members.len() {
+        return None;
+    }
+    let mut variants = String::new();
+    let mut tagged = String::new();
+    let mut arms = String::new();
+    let mut froms = String::new();
+    for (variant, path, tag) in &members {
+        let _ = writeln!(variants, "    {variant}({path}),");
+        let _ = writeln!(
+            tagged,
+            "            #[serde(rename = {tag:?})]\n            {variant}({path}),"
+        );
+        let _ = writeln!(
+            arms,
+            "            Tagged::{variant}(error) => Self::{variant}(error),"
+        );
+        let _ = write!(
+            froms,
+            "\nimpl From<{path}> for {name} {{\n    fn from(error: {path}) -> Self {{\n        Self::{variant}(error)\n    }}\n}}\n"
+        );
+    }
+    Some(format!(
+        "\n#[derive(Clone, Debug, PartialEq, ::serde::Serialize)]\n#[serde(untagged)]\npub enum {name} {{\n{variants}}}\n\
+         \nimpl<'de> ::serde::Deserialize<'de> for {name} {{\n    fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {{\n        \
+         #[derive(::serde::Deserialize)]\n        #[serde(tag = \"_tag\")]\n        enum Tagged {{\n{tagged}        }}\n        \
+         Ok(match <Tagged as ::serde::Deserialize>::deserialize(deserializer)? {{\n{arms}        }})\n    }}\n}}\n{froms}"
+    ))
+}
+
+/// The `_tag` literal of a struct schema, through references.
+fn tag_of(
+    representation: &Representation,
+    references: &BTreeMap<String, Representation>,
+) -> Option<String> {
+    match representation {
+        Representation::Reference { reference } => tag_of(references.get(reference)?, references),
+        Representation::Objects {
+            property_signatures,
+            ..
+        } => {
+            let tag = property_signatures
+                .iter()
+                .find(|property| property.name.as_json_key() == "_tag" && !property.is_optional)?;
+            tag_of(&tag.ty, references)
+        }
+        Representation::Literal {
+            literal: LiteralValue::String(tag),
+            ..
+        } => Some(tag.clone()),
+        _ => None,
     }
 }
 
