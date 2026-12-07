@@ -153,9 +153,9 @@ fn needs_own_schema(representation: &Representation) -> bool {
             property_signatures
                 .iter()
                 .any(|property| needs_own_schema(&property.ty))
-                || index_signatures.iter().any(|index| {
-                    needs_own_schema(&index.parameter) || needs_own_schema(&index.ty)
-                })
+                || index_signatures
+                    .iter()
+                    .any(|index| needs_own_schema(&index.parameter) || needs_own_schema(&index.ty))
         }
         Representation::Union { types, .. } => types.iter().any(needs_own_schema),
         _ => false,

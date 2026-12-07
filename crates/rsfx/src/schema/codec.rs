@@ -18,8 +18,8 @@ use serde_json::Map;
 use super::representation::{References, Representation};
 use super::types::{base64_decode, base64_encode};
 use super::{
-    BigInt, BoolLiteral, DateTimeUtc, DocumentBuilder, IntLiteral, Json, NonEmptyArray, Null, Schema,
-    SchemaError, StringInt, TaggedOption, Uint8Array,
+    BigInt, BoolLiteral, DateTimeUtc, DocumentBuilder, IntLiteral, Json, NonEmptyArray, Null,
+    Schema, SchemaError, StringInt, TaggedOption, Uint8Array,
 };
 use crate::Redacted;
 
@@ -248,7 +248,11 @@ pub fn unknown_member(text: &str) -> SchemaError {
 
 /// [`super::decode`] for a generated type: its schema accepts the value, then its codec builds it.
 pub fn decode<T: JsonCodec + Schema + 'static>(value: Value) -> Result<T, SchemaError> {
-    T::from_json(super::accepted(TypeId::of::<T>(), super::document::<T>, value)?)
+    T::from_json(super::accepted(
+        TypeId::of::<T>(),
+        super::document::<T>,
+        value,
+    )?)
 }
 
 /// [`super::encode`] for a generated type.
