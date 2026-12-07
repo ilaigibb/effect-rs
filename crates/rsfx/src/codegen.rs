@@ -244,7 +244,7 @@ fn codec_impl(name: &str, decode: &str, encode: &str) -> String {
 /// `from_json` of an object: `tag` checks the struct's tag, then `build` names the fields.
 fn object_decode(tag: Option<(&str, &str)>, build: &str, fields: &[Field]) -> String {
     let binding = match fields.is_empty() && tag.is_none() {
-        true => format!("        {CODEC}::Object::new(json)?;\n"),
+        true => format!("        {CODEC}::empty(&json)?;\n"),
         false => format!("        let mut object = {CODEC}::Object::new(json)?;\n"),
     };
     let tag = tag

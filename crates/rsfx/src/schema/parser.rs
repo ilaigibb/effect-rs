@@ -477,6 +477,14 @@ impl Parser {
                 }
                 Ok(())
             }
+            // Effect's `Struct({})` checks only that the value is not nullish.
+            Representation::Objects {
+                property_signatures,
+                index_signatures,
+                ..
+            } if property_signatures.is_empty() && index_signatures.is_empty() => {
+                expect(!value.is_null(), "Expected object | array")
+            }
             Representation::Objects {
                 property_signatures,
                 index_signatures,

@@ -150,6 +150,14 @@ impl Object {
     }
 }
 
+/// An empty struct: like Effect's `Struct({})`, it takes any value but `null`.
+pub fn empty(json: &Value) -> Result<(), SchemaError> {
+    match json {
+        Value::Null => Err(invalid("Expected object | array")),
+        _ => Ok(()),
+    }
+}
+
 /// The tag of a tagged union's member, leaving the value whole for the member's own decoder.
 pub fn tag(json: &Value, key: &str) -> Result<String, SchemaError> {
     match json.get(key) {

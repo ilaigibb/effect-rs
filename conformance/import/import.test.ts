@@ -151,6 +151,13 @@ describe("an imported RPC group serves and calls real Effect", () => {
       request(4, "todos.watch", { id: SEEDED }, []),
       { await: { exits: [1, 2, 3, 4] } },
     ],
+    // `Struct({})` takes any value but null, as TypeScript's `{}` does.
+    emptyStruct: [
+      request(1, "server.getConfig", 5),
+      request(2, "server.getConfig", "text"),
+      request(3, "server.getConfig", [1]),
+      { await: { exits: [1, 2, 3] } },
+    ],
     interrupt: [
       request(1, "todos.feed", {}),
       { await: { messages: 1 } },
@@ -210,7 +217,8 @@ describe("an imported RPC group serves and calls real Effect", () => {
             request(1, "todos.get", { id: "not-a-uuid" }),
             request(2, "todos.create", { title: "Write docs", tags: [5] }),
             request(3, "todos.list", { type: "someday" }),
-            { await: { exits: [1, 2, 3] } },
+            request(4, "server.getConfig", null),
+            { await: { exits: [1, 2, 3, 4] } },
           ];
           const options = { transport, serialization, autoAck: true } as const;
           const [fromEffect, fromRust] = await Promise.all([
@@ -225,7 +233,7 @@ describe("an imported RPC group serves and calls real Effect", () => {
                 frame.replace(/("defect":)("(?:[^"\\]|\\.)*"|\{[^}]*\})/g, '$1"<issue>"'),
               )
               .sort();
-          expect(exits(fromEffect)).toHaveLength(3);
+          expect(exits(fromEffect)).toHaveLength(4);
           expect(exits(fromEffect).every((exit) => exit.includes('"Die"'))).toBe(true);
           expect(exits(fromRust)).toEqual(exits(fromEffect));
           // Refused as a payload, before the handler runs: a handler that echoes the bad id would
