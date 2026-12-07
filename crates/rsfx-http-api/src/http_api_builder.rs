@@ -18,7 +18,7 @@ use http::header::CONTENT_TYPE;
 use http::request::Parts;
 use http::{Method, Request, Response, StatusCode};
 use rsfx_http::find_my_way::{self, Router};
-use rsfx_http::{Body, Handler};
+use rsfx_http::{Body, Handler, empty_response};
 
 use crate::http_api::{HttpApi, MiddlewareDecl};
 use crate::http_api_endpoint::{HttpApiEndpoint, RawRequest, ServerRequest};
@@ -86,7 +86,7 @@ impl HttpApiBuilder {
                 match handler(ServerRequest { params, query, headers, payload, parts }).await {
                     Ok(success) => success.into_response().unwrap_or_else(|error| {
                         tracing::error!(endpoint = E::NAME, %error, "failed to encode the success response");
-                        empty(StatusCode::INTERNAL_SERVER_ERROR)
+                        empty_response(StatusCode::INTERNAL_SERVER_ERROR)
                     }),
                     Err(error) => error.into_response(),
                 }
@@ -227,7 +227,7 @@ impl Handler for HttpApp {
                 .map_or("/", |target| target.as_str())
                 .to_owned();
             let Some(found) = router.find(&parts.method, &target) else {
-                return empty(StatusCode::NOT_FOUND);
+                return empty_response(StatusCode::NOT_FOUND);
             };
             let route = found.value.clone();
             let (params, query) = (found.params, find_my_way::parse_query(&found.query));
@@ -263,7 +263,7 @@ async fn run_middleware(
             Err(response) => last = Some(response),
         }
     }
-    Err(last.unwrap_or_else(|| empty(StatusCode::INTERNAL_SERVER_ERROR)))
+    Err(last.unwrap_or_else(|| empty_response(StatusCode::INTERNAL_SERVER_ERROR)))
 }
 
 type Decoded<E> = (
@@ -277,7 +277,7 @@ fn decode_parts<E: HttpApiEndpoint>(
     params: &Pairs,
     query: &Pairs,
 ) -> Result<Decoded<E>, Response<Body>> {
-    let bad_request = |_| empty(StatusCode::BAD_REQUEST);
+    let bad_request = |_| empty_response(StatusCode::BAD_REQUEST);
     let params = string_tree::decode(params).map_err(bad_request)?;
     let headers = string_tree::decode(&header_pairs(parts)).map_err(bad_request)?;
     let query = string_tree::decode(query).map_err(bad_request)?;
@@ -326,7 +326,7 @@ async fn decode_payload<P: Payload>(
     let accepted = P::content_types();
     if accepted.is_empty() {
         return P::decode("", PayloadSource::Query(&[]))
-            .map_err(|_| empty(StatusCode::BAD_REQUEST));
+            .map_err(|_| empty_response(StatusCode::BAD_REQUEST));
     }
     let with_body = has_body(&parts.method);
     let content_type = if with_body {
@@ -353,16 +353,10 @@ async fn decode_payload<P: Payload>(
         let bytes = body
             .bytes()
             .await
-            .map_err(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))?;
+            .map_err(|_| empty_response(StatusCode::INTERNAL_SERVER_ERROR))?;
         PayloadSource::Body(bytes)
     } else {
         PayloadSource::Query(query)
     };
-    P::decode(&content_type, source).map_err(|_| empty(StatusCode::BAD_REQUEST))
-}
-
-fn empty(status: StatusCode) -> Response<Body> {
-    let mut response = Response::new(Body::empty());
-    *response.status_mut() = status;
-    response
+    P::decode(&content_type, source).map_err(|_| empty_response(StatusCode::BAD_REQUEST))
 }

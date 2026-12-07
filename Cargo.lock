@@ -471,6 +471,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rsfx",
+ "rsfx-socket",
  "tokio",
  "tracing",
 ]
@@ -504,12 +505,9 @@ dependencies = [
 name = "rsfx-rpc"
 version = "0.1.0"
 dependencies = [
- "bytes",
  "futures-util",
- "http-body-util",
- "hyper",
- "hyper-util",
  "rsfx",
+ "rsfx-http",
  "rsfx-macros",
  "rsfx-rpc",
  "rsfx-socket",

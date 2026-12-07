@@ -10,8 +10,10 @@ mod contract;
 #[path = "conformance/handlers.rs"]
 mod handlers;
 
+use rsfx_rpc::http::http::Method;
+use rsfx_rpc::http::{HttpRouter, HttpServer};
 use rsfx_rpc::socket::SocketServer;
-use rsfx_rpc::{Routes, RpcSerialization, RpcServerOptions};
+use rsfx_rpc::{RpcSerialization, RpcServerOptions};
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
@@ -36,8 +38,9 @@ async fn main() -> std::io::Result<()> {
             rsfx_rpc::serve_socket(socket_server.clone(), socket, serialization)
         }),
     );
-    let routes = Routes::new()
-        .websocket("/rpc", server.clone(), serialization)
-        .http("/http", server, serialization);
-    rsfx_rpc::serve(listener, routes).await
+    let router = HttpRouter::new()
+        .add(Method::GET, "/rpc", server.websocket_handler(serialization))
+        .and_then(|router| router.add(Method::POST, "/http", server.http_handler(serialization)))
+        .expect("valid routes");
+    HttpServer::from_listener(listener).serve(router).await
 }

@@ -23,8 +23,9 @@ use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio_util::task::TaskTracker;
 use tracing::Instrument;
 
+use crate::Headers;
 use crate::json::js_display;
-use crate::rpc_message::{Headers, RequestId};
+use crate::rpc_message::{RequestId, headers_from_value};
 use crate::rpc_middleware::{BoxFuture, ErasedMiddleware};
 use crate::{Member, Rpc, RpcGroup, RpcMiddleware, Streaming, Unary};
 
@@ -519,7 +520,7 @@ impl Connection {
             }
             wire_headers = Value::Array(merged);
         }
-        let headers = Headers::from_value(&wire_headers);
+        let headers = headers_from_value(&wire_headers);
 
         let span = if inner.options.disable_tracing {
             None

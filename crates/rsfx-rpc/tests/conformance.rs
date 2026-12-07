@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use contract::*;
 use futures_util::StreamExt;
+use rsfx_rpc::http::http::Method;
+use rsfx_rpc::http::{HttpRouter, HttpServer};
 use rsfx_rpc::socket::{Socket, SocketServer};
-use rsfx_rpc::{
-    CallOptions, Defect, Routes, RpcClient, RpcError, RpcSerialization, RpcServerOptions,
-};
+use rsfx_rpc::{CallOptions, Defect, RpcClient, RpcError, RpcSerialization, RpcServerOptions};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -71,10 +71,11 @@ async fn rust_server(serialization: RpcSerialization) -> Server {
             rsfx_rpc::serve_socket(socket_server.clone(), socket, serialization)
         }),
     );
-    let routes = Routes::new()
-        .websocket("/rpc", server.clone(), serialization)
-        .http("/http", server, serialization);
-    tokio::spawn(rsfx_rpc::serve(listener, routes));
+    let router = HttpRouter::new()
+        .add(Method::GET, "/rpc", server.websocket_handler(serialization))
+        .and_then(|router| router.add(Method::POST, "/http", server.http_handler(serialization)))
+        .unwrap();
+    tokio::spawn(HttpServer::from_listener(listener).serve(router));
     Server {
         port,
         socket_port,

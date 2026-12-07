@@ -9,14 +9,16 @@ description = "rsfx counterpart of effect/rpc: an RpcServer and RpcClient that s
 
 [features]
 default = []
-# RPC over HTTP POST, plus the small router that serves RPC routes.
-http = ["dep:bytes", "dep:http-body-util", "dep:hyper", "dep:hyper-util"]
-# RPC over websockets. Serving them needs the router, so this turns on `http` too.
-websocket = ["http", "rsfx-socket/websocket"]
+# RPC over HTTP POST, on rsfx-http's server, router and client.
+http = ["rsfx-http/hyper"]
+# RPC over websockets. Serving them takes an HTTP upgrade, so this turns on `http` too.
+websocket = ["http", "rsfx-http/websocket", "rsfx-socket/websocket"]
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 rsfx.workspace = true
+# Headers come from rsfx-http even without the `http` feature, which brings its hyper half.
+rsfx-http = { path = "../rsfx-http", version = "0.1.0", default-features = false }
 rsfx-macros.workspace = true
 rsfx-socket.workspace = true
 serde.workspace = true
@@ -25,11 +27,6 @@ thiserror = "2"
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
-
-bytes = { version = "1", optional = true }
-http-body-util = { version = "0.1", optional = true }
-hyper = { version = "1", features = ["server", "client", "http1"], optional = true }
-hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 
 [dev-dependencies]
 # The conformance tests talk to real servers over websockets and HTTP.

@@ -50,9 +50,65 @@ pub async fn serve_socket(server: RpcServer, socket: Socket, serialization: RpcS
     serve_socket_with_headers(server, socket, serialization, Vec::new()).await
 }
 
+#[cfg(feature = "websocket")]
+mod websocket {
+    use std::future::Future;
+    use std::sync::Arc;
+
+    use rsfx_http::http::request::Parts;
+    use rsfx_http::http::{Request, StatusCode};
+    use rsfx_http::{Body, Handler, WebSocketUpgrade, empty_response};
+
+    use super::serve_socket_with_headers;
+    use crate::protocol::http::{Connect, fixed, header_pairs, per_client};
+    use crate::{RpcSerialization, RpcServer};
+
+    impl RpcServer {
+        /// Upgrades requests to RPC websockets, as Effect's `RpcServer.toHttpEffectWebsocket`.
+        /// Add it to an [`HttpRouter`](rsfx_http::HttpRouter) as a `GET` route.
+        pub fn websocket_handler(&self, serialization: RpcSerialization) -> impl Handler {
+            websocket_handler(fixed(self), serialization)
+        }
+
+        /// [`websocket_handler`](Self::websocket_handler) serving each socket with the server
+        /// `connect` picks, as t3code builds a server per authenticated connection. An `Err`
+        /// status refuses the upgrade.
+        pub fn websocket_handler_per_client<F, Fut>(
+            serialization: RpcSerialization,
+            connect: F,
+        ) -> impl Handler
+        where
+            F: Fn(&Parts) -> Fut + Send + Sync + 'static,
+            Fut: Future<Output = Result<RpcServer, StatusCode>> + Send + 'static,
+        {
+            websocket_handler(per_client(connect), serialization)
+        }
+    }
+
+    fn websocket_handler(connect: Connect, serialization: RpcSerialization) -> impl Handler {
+        move |mut request: Request<Body>| {
+            let connect = Arc::clone(&connect);
+            async move {
+                let Some(upgrade) = WebSocketUpgrade::from_request(&mut request) else {
+                    return empty_response(StatusCode::BAD_REQUEST);
+                };
+                let headers = header_pairs(request.headers());
+                let (parts, _) = request.into_parts();
+                let server = match connect(&parts).await {
+                    Ok(server) => server,
+                    Err(code) => return empty_response(code),
+                };
+                upgrade.accept(move |socket| {
+                    serve_socket_with_headers(server, socket, serialization, headers)
+                })
+            }
+        }
+    }
+}
+
 /// [`serve_socket`] for a websocket whose upgrade request carried `headers`, which Effect puts
 /// before each request's own.
-pub(crate) async fn serve_socket_with_headers(
+async fn serve_socket_with_headers(
     server: RpcServer,
     socket: Socket,
     serialization: RpcSerialization,

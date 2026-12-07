@@ -13,6 +13,7 @@ use http::{Request, Response, StatusCode};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use rsfx::tracer::{self, Span};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, ToSocketAddrs};
 use tokio::task::JoinSet;
 
@@ -66,19 +67,25 @@ impl HttpServer {
                 accepted = self.listener.accept() => accepted?,
                 Some(_) = connections.join_next(), if !connections.is_empty() => continue,
             };
+            connections.spawn(Self::serve_connection(stream, handler.clone()));
+        }
+    }
+
+    /// Serves one connection that is already open, such as a socket a proxy handed over, until
+    /// it closes.
+    pub async fn serve_connection<S>(io: S, handler: impl Handler)
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let service = service_fn(move |request: Request<hyper::body::Incoming>| {
             let handler = handler.clone();
-            connections.spawn(async move {
-                let service = service_fn(move |request: Request<hyper::body::Incoming>| {
-                    let handler = handler.clone();
-                    async move { Ok::<_, Infallible>(respond(handler, request.map(Body::from)).await) }
-                });
-                let connection = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(TokioIo::new(stream), service)
-                    .with_upgrades();
-                if let Err(error) = connection.await {
-                    tracing::debug!(%error, "http connection closed with an error");
-                }
-            });
+            async move { Ok::<_, Infallible>(respond(handler, request.map(Body::from)).await) }
+        });
+        let connection = hyper::server::conn::http1::Builder::new()
+            .serve_connection(TokioIo::new(io), service)
+            .with_upgrades();
+        if let Err(error) = connection.await {
+            tracing::debug!(%error, "http connection closed with an error");
         }
     }
 }
@@ -89,11 +96,12 @@ async fn respond(handler: impl Handler, request: Request<Body>) -> Response<Body
     let response = CatchUnwind(Box::pin(handler.call(request)));
     match tracer::with_span(span, response).await {
         Ok(response) => response,
-        Err(()) => empty(StatusCode::INTERNAL_SERVER_ERROR),
+        Err(()) => empty_response(StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
 
-pub(crate) fn empty(status: StatusCode) -> Response<Body> {
+/// A response with `status` and no body, as `HttpServerResponse.empty`.
+pub fn empty_response(status: StatusCode) -> Response<Body> {
     let mut response = Response::new(Body::empty());
     *response.status_mut() = status;
     response

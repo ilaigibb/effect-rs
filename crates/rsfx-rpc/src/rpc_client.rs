@@ -16,7 +16,8 @@ use rsfx::{Cause, Defect, Exit, Reason};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
 
-use crate::rpc_message::{Headers, RequestId};
+use crate::Headers;
+use crate::rpc_message::{RequestId, headers_to_value};
 use crate::rpc_middleware::BoxFuture;
 use crate::{Member, Rpc, RpcClientError, RpcGroup, Streaming, Unary};
 
@@ -423,7 +424,7 @@ impl<G: RpcGroup> RpcClient<G> {
         request.insert("traceId".into(), span.trace_id.into());
         request.insert("spanId".into(), span.span_id.into());
         request.insert("sampled".into(), span.sampled.into());
-        request.insert("headers".into(), options.headers.to_value());
+        request.insert("headers".into(), headers_to_value(&options.headers));
         if discard {
             request.insert("discard".into(), true.into());
         }

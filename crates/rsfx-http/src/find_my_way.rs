@@ -15,17 +15,19 @@ use http::Method;
 const MAX_PARAM_LENGTH: usize = 100;
 
 /// A router from `(method, path)` to `T`.
+#[derive(Clone)]
 pub struct Router<T> {
     trees: HashMap<Method, Node>,
     routes: Vec<Route<T>>,
 }
 
+#[derive(Clone)]
 struct Route<T> {
     value: T,
     names: Vec<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Node {
     statics: HashMap<String, Node>,
     param: Option<Box<Node>>,
