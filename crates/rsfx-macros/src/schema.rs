@@ -10,7 +10,7 @@ use syn::spanned::Spanned;
 use syn::{Attribute, Data, DeriveInput, Fields, LitStr, Token, Type};
 
 pub fn derive(input: DeriveInput) -> TokenStream {
-    match expand(&input) {
+    match expand(input) {
         Ok(tokens) => tokens,
         Err(error) => error.to_compile_error(),
     }
@@ -306,7 +306,7 @@ fn value_representation(
     Ok(quote!(<#described as ::rsfx::schema::Schema>::representation(builder)))
 }
 
-fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
+fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     let name = &input.ident;
     let serde = serde_attrs(&input.attrs)?;
     let schema = schema_attrs(&input.attrs)?;
@@ -329,7 +329,7 @@ fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     };
     let body = apply_checks(body, &schema.checks, &wire_name);
 
-    let mut generics = input.generics.clone();
+    let mut generics = input.generics;
     let type_params: Vec<_> = generics
         .type_params()
         .map(|param| param.ident.clone())
@@ -609,7 +609,7 @@ mod tests {
                 Text(String),
             }
         };
-        let error = super::expand(&input).unwrap_err().to_string();
+        let error = super::expand(input).unwrap_err().to_string();
         assert!(error.contains("put it on the variant's field"), "{error}");
     }
 }
