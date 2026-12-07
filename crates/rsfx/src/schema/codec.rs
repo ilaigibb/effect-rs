@@ -115,7 +115,10 @@ impl Object {
     pub fn tag(&mut self, key: &str, expected: &str) {
         match self.entries.remove(key) {
             Some(Value::String(tag)) if tag == expected => {}
-            _ => self.fail(at(invalid(format!("Expected {expected:?}")), &key_segment(key))),
+            _ => self.fail(at(
+                invalid(format!("Expected {expected:?}")),
+                &key_segment(key),
+            )),
         }
     }
 
@@ -159,7 +162,10 @@ fn field_error(error: SchemaError, key: &str, present: bool) -> SchemaError {
 
 /// An unknown tag of an internally tagged enum.
 pub fn unknown_tag(key: &str, tag: &str) -> SchemaError {
-    at(invalid(format!("Unexpected tag {tag:?}")), &key_segment(key))
+    at(
+        invalid(format!("Unexpected tag {tag:?}")),
+        &key_segment(key),
+    )
 }
 
 /// Builds the JSON object of a struct or a struct variant, keys in field order.
@@ -202,11 +208,10 @@ impl Writer {
     }
 }
 
+type Member<T> = fn(Value) -> Result<T, SchemaError>;
+
 /// An untagged union: the first member that decodes, in order, as serde's untagged enums do.
-pub fn first<T>(
-    json: Value,
-    members: &[fn(Value) -> Result<T, SchemaError>],
-) -> Result<T, SchemaError> {
+pub fn first<T>(json: Value, members: &[Member<T>]) -> Result<T, SchemaError> {
     if let Some((last, members)) = members.split_last() {
         for member in members {
             if let Ok(value) = member(json.clone()) {
@@ -634,7 +639,8 @@ impl JsonCodec for DateTimeUtc {
 
 impl JsonCodec for BigInt {
     fn from_json(json: Value) -> Result<Self, SchemaError> {
-        BigInt::parse(string(&json)?).ok_or_else(|| invalid("Expected a string representing a bigint"))
+        BigInt::parse(string(&json)?)
+            .ok_or_else(|| invalid("Expected a string representing a bigint"))
     }
     fn to_json(&self) -> Value {
         Value::String(self.as_str().to_string())
@@ -677,7 +683,10 @@ mod tests {
 
     #[test]
     fn numbers_cross_like_javascript() {
-        assert_eq!(f64::from_json(json!("NaN")).unwrap().to_bits(), f64::NAN.to_bits());
+        assert_eq!(
+            f64::from_json(json!("NaN")).unwrap().to_bits(),
+            f64::NAN.to_bits()
+        );
         assert_eq!(f64::INFINITY.to_json(), json!("Infinity"));
         assert_eq!(2.0f64.to_json().to_string(), "2");
         assert_eq!((-0.0f64).to_json().to_string(), "-0.0");

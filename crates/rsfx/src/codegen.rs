@@ -360,7 +360,9 @@ impl<'a> Generator<'a> {
                 ..
             } if !property_signatures.is_empty() || index_signatures.is_empty() => {
                 let tag = struct_tag(property_signatures);
-                let tag = tag.as_ref().map(|(key, value)| (key.as_str(), value.as_str()));
+                let tag = tag
+                    .as_ref()
+                    .map(|(key, value)| (key.as_str(), value.as_str()));
                 let mut fields = Vec::new();
                 let mut names = FieldNames::default();
                 for property in property_signatures {
@@ -732,7 +734,10 @@ impl<'a> Generator<'a> {
             Representation::Arrays { elements, rest, .. } => {
                 match (elements.as_slice(), rest.as_slice()) {
                     ([], [item]) => {
-                        format!("Vec<{}>", self.map(item, &format!("{hint}Item"), false, path)?)
+                        format!(
+                            "Vec<{}>",
+                            self.map(item, &format!("{hint}Item"), false, path)?
+                        )
                     }
                     ([first], [item]) if !first.is_optional && first.ty == *item => format!(
                         "::rsfx::schema::NonEmptyArray<{}>",

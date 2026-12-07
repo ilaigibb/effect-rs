@@ -506,7 +506,11 @@ fn struct_body(wire_name: &str, fields: &Fields, serde: &SerdeAttrs) -> syn::Res
 fn enum_body(data: &syn::DataEnum, serde: &SerdeAttrs) -> syn::Result<TokenStream> {
     let mut members = Vec::new();
     for variant in &data.variants {
-        if let Some(attr) = variant.attrs.iter().find(|attr| attr.path().is_ident("schema")) {
+        if let Some(attr) = variant
+            .attrs
+            .iter()
+            .find(|attr| attr.path().is_ident("schema"))
+        {
             return Err(syn::Error::new(
                 attr.span(),
                 "`#[schema(...)]` does not apply to a variant; put it on the variant's field, e.g. `Number(#[schema(safe_int)] i64)`",

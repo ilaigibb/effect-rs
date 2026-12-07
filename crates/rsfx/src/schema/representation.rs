@@ -444,13 +444,16 @@ impl Representation {
             }
             | Self::Union {
                 types: children, ..
-            } => children.iter_mut().for_each(|child| child.for_each_reference(visit)),
+            } => children
+                .iter_mut()
+                .for_each(|child| child.for_each_reference(visit)),
             Self::Suspend { thunk, .. } => thunk.for_each_reference(visit),
             Self::Arrays { elements, rest, .. } => {
                 for element in elements {
                     element.ty.for_each_reference(visit);
                 }
-                rest.iter_mut().for_each(|item| item.for_each_reference(visit));
+                rest.iter_mut()
+                    .for_each(|item| item.for_each_reference(visit));
             }
             Self::Objects {
                 property_signatures,
