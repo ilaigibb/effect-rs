@@ -248,11 +248,11 @@ fn object_decode(tag: Option<(&str, &str)>, build: &str, fields: &[Field]) -> St
         false => format!("        let mut object = {CODEC}::Object::new(json)?;\n"),
     };
     let tag = tag
-        .map(|(key, value)| format!("        object.tag({key:?}, {value:?});\n"))
+        .map(|(key, value)| format!("        object.tag({key:?}, {value:?})?;\n"))
         .unwrap_or_default();
     let build = match (fields.is_empty(), tag.is_empty()) {
         (true, true) => format!("Ok({build} {{}})"),
-        (true, false) => format!("object.finish()?;\n        Ok({build} {{}})"),
+        (true, false) => format!("Ok({build} {{}})"),
         (false, _) => build_fields(build, fields),
     };
     format!("{binding}{tag}        {build}\n")

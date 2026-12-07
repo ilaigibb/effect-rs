@@ -113,11 +113,12 @@ impl Object {
         }
     }
 
-    /// Checks a struct's tag key holds `expected`.
-    pub fn tag(&mut self, key: &str, expected: &str) {
+    /// Checks a struct's tag key holds `expected`. A wrong tag fails at once: in an untagged union
+    /// the fields alone may fit, and only the tag tells members apart.
+    pub fn tag(&mut self, key: &str, expected: &str) -> Result<(), SchemaError> {
         match self.entries.remove(key) {
-            Some(Value::String(tag)) if tag == expected => {}
-            _ => self.fail(at(
+            Some(Value::String(tag)) if tag == expected => Ok(()),
+            _ => Err(at(
                 invalid(format!("Expected {expected:?}")),
                 &key_segment(key),
             )),
@@ -147,11 +148,6 @@ impl Object {
     pub fn error(self) -> SchemaError {
         self.error
             .unwrap_or_else(|| invalid("Expected an object of this shape"))
-    }
-
-    /// `Ok` unless a read failed, for objects with no fields to build.
-    pub fn finish(self) -> Result<(), SchemaError> {
-        self.error.map_or(Ok(()), Err)
     }
 }
 

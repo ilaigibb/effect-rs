@@ -106,3 +106,11 @@ export class Held extends Schema.TaggedError<Held>()("Held", {
   until: Schema.String,
 }) {}
 export const Failures = Schema.Union([Missing, Held]);
+
+// Not a tagged union (one member's `kind` is itself a union), so members are tried in order and
+// only `kind` keeps a `simlock` value out of the `eas` member.
+export const Hosts = Schema.Union([
+  Schema.Struct({ kind: Schema.Literals(["local", "ssh"]), id: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("eas"), id: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("simlock"), id: Schema.String }),
+]);
