@@ -1152,7 +1152,7 @@ fn variant_label(
     references: &BTreeMap<String, Representation>,
 ) -> String {
     match member {
-        Representation::Reference { .. } => ty.to_string(),
+        Representation::Reference { .. } => ty.rsplit("::").next().unwrap_or(ty).to_string(),
         _ => match resolve(member, references) {
             Representation::String { .. } => "String".into(),
             Representation::Number(_) => "Number".into(),
