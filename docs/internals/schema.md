@@ -8,13 +8,19 @@ A type crosses as Effect's own `SchemaRepresentation` document (the persistent J
 
 serde alone cannot say what Effect says: excess keys are ignored and dropped, `null` is a valid value for an optional key, and checks (`isMinLength`, `isPattern`, ...) reject values that type fine. So [`schema::decode`](../../crates/rsfx/src/schema.rs) first runs the type's document over the JSON ([`parser.rs`](../../crates/rsfx/src/schema/parser.rs)), strips excess keys, then hands the result to serde. `schema::encode` runs the same check on what serde wrote, so Rust never sends a value Effect would reject. The derive reads serde's attributes so the document always describes what serde actually writes, and fails at compile time on attributes it cannot describe (`deny_unknown_fields`, `with` without `#[schema(as = ...)]`).
 
+## Generated types are data plus small glue
+
+Code generated from a TypeScript document does not use the derives. serde's derives and `#[derive(Schema)]` cost rustc most of the time and memory a contract crate takes to build, and a real app has thousands of these types. Instead each generated module embeds its schemas as one JSON string ([`Embedded`](../../crates/rsfx/src/schema/codec.rs)), and each type gets a non-generic [`JsonCodec`](../../crates/rsfx/src/schema/codec.rs) impl: read these keys, build this struct. serde and `Schema` reach that codec through one `generated!` invocation per module. The embedded schema is the source document's own node, so checks need no Rust types of their own and the Rust type's document is the original by construction.
+
+Generic code here is instantiated once per type that uses it, in the user's crate. Keep generic functions on this path one call into non-generic work (no closures, iterator chains or `?` per field), and measure with `-Z dump-mono-stats` before adding to them.
+
 `isPattern` and template literals run on `regress`, an ECMAScript regex engine, over UTF-16 ([`js_regex.rs`](../../crates/rsfx/src/schema/js_regex.rs)). A Rust regex dialect would match differently on `\s`, `.`, lookaround and `\p{...}`.
 
 ## Accepted gaps
 
 Each is a place where Rust cannot or should not match Effect. The eval counts them separately instead of as failures.
 
-- `Schema.Number` is `f64`, and serde writes a non-finite `f64` as `null`. Generated code reads and writes Effect's `"NaN"`/`"Infinity"` through `rsfx::schema::number`, which covers `f64` inside `Option`, `Vec`, `Box`, maps and all-number tuples, but not tuples mixing numbers with other types or `optional(NullOr(Number))`.
+- `Schema.Number` is `f64`, and serde writes a non-finite `f64` as `null`. Generated types read and write Effect's `"NaN"`/`"Infinity"` everywhere. Hand-written serde types need `rsfx::schema::number`, which covers `f64` inside `Option`, `Vec`, `Box`, maps and all-number tuples, but not tuples mixing numbers with other types or `optional(NullOr(Number))`.
 - Rust `String` cannot hold a lone UTF-16 surrogate.
 - `Schema.optional(T)` becomes `Option<T>` with the key skipped, so `{ a: undefined }` comes back as `{}`. Effect calls these different values.
 - Dates are read as ISO 8601 only. Effect also accepts whatever `new Date(text)` guesses, in the sender's local time zone.
