@@ -214,6 +214,7 @@ describe("the rsfx command", () => {
 
   it("init sets a crate up, and only once", () => {
     const crate = join(workspace, "crates", "init-demo");
+    const lock = readFileSync(join(workspace, "Cargo.lock"), "utf8");
     mkdirSync(join(crate, "src"), { recursive: true });
     writeFileSync(
       join(crate, "Cargo.toml"),
@@ -239,6 +240,7 @@ describe("the rsfx command", () => {
       expect(again.stdout).not.toContain("added");
     } finally {
       rmSync(crate, { recursive: true, force: true });
+      writeFileSync(join(workspace, "Cargo.lock"), lock);
     }
   }, 600_000);
 });
