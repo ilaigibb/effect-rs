@@ -1,4 +1,5 @@
-//! Proc macros for `rsfx` (`#[derive(EffectSchema, EffectError)]`, `#[effect_rpc]`).
+//! Proc macros for rsfx: `#[derive(Schema)]`, `#[derive(HttpApiError)]`, `#[rpc]` and `import!`.
+//! Each crate re-exports the ones it uses.
 
 use proc_macro::TokenStream;
 
