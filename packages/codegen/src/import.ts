@@ -9,14 +9,15 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { build } from "esbuild";
 import { Schema, SchemaAST, SchemaRepresentation } from "effect";
+import { RpcSchema, type Rpc, type RpcGroup } from "effect/rpc";
 import { loadModules } from "./load.ts";
 
 export interface ImportJson {
   readonly packages: ReadonlyArray<PackageInfo>;
   readonly files: ReadonlyArray<FileInfo>;
-  /** What Rust can generate: schemas and constants, each defined once in its home file. */
+  /** What Rust can generate: schemas, constants and RPC groups, each defined once in its home file. */
   readonly items: ReadonlyArray<Item>;
-  /** One representation per schema item, sharing `references`. */
+  /** The representations schema items and RPC parts point at, sharing `references`. */
   readonly representations: ReadonlyArray<unknown>;
   readonly references: Record<string, unknown>;
   /** Every file the load read, outside `effect`: the cache is stale when one changes. */
@@ -48,7 +49,21 @@ export type ExportInfo =
 export type Item = { readonly name: string; readonly home: number } & (
   | { readonly kind: "schema"; readonly representation: number }
   | { readonly kind: "constant"; readonly value: unknown }
+  | { readonly kind: "rpc-group"; readonly rpcs: ReadonlyArray<RpcItem> }
 );
+
+/**
+ * One RPC of a group, as Effect's client and server encode it. Each part is a representation, or
+ * null for a void payload or success and for an RPC that cannot fail. `error` is every failure the
+ * RPC's `Exit` can carry: its error, its stream's error and its middleware's errors.
+ */
+export interface RpcItem {
+  readonly tag: string;
+  readonly stream: boolean;
+  readonly payload: number | null;
+  readonly success: number | null;
+  readonly error: number | null;
+}
 
 const SOURCE = /\.(?:ts|tsx|mts|cts)$/;
 const NOT_SOURCE = /\.d\.[cm]?ts$|\.(?:test|spec)\.[cm]?tsx?$/;
@@ -102,9 +117,18 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
 
   const items: Array<Item> = [];
   const itemOf = new Map<Group, number>();
-  const unsupported = new Map<Group, string>();
+  const unsupported = new Map<Group, Omit<Extract<ExportInfo, { unsupported: string }>, "name">>();
   const schemas: Array<{ readonly name: string; readonly schema: Schema.Top }> = [];
-  for (const group of groups.values()) {
+  // RPC parts follow the schemas in the document, unnamed so inline ones stay inline, so RPC
+  // groups come last.
+  const parts: Array<SchemaAST.AST> = [];
+  const exported = new Set<SchemaAST.AST>();
+  for (const group of groups.values())
+    if (Schema.isSchema(group.value)) exported.add(group.value.ast);
+  const ordered = [...groups.values()].sort(
+    (a, b) => Number(isRpcGroup(a.value)) - Number(isRpcGroup(b.value)),
+  );
+  for (const group of ordered) {
     const homes = group.holders.filter(
       (holder) =>
         !group.holders.some(
@@ -116,7 +140,7 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
     if (Schema.isSchema(group.value)) {
       const problem = jsonProblem(group.value);
       if (problem !== undefined) {
-        unsupported.set(group, problem);
+        unsupported.set(group, { unsupported: "schema", detail: problem });
         continue;
       }
       itemOf.set(group, items.length);
@@ -127,6 +151,30 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
         representation: schemas.length,
       });
       schemas.push({ name: home.name, schema: group.value });
+    } else if (isRpcGroup(group.value)) {
+      const rpcs = describeGroup(group.value, exported);
+      if (typeof rpcs === "string") {
+        unsupported.set(group, { unsupported: "rpc-group", detail: rpcs });
+        continue;
+      }
+      const part = (ast: SchemaAST.AST | null) => {
+        if (ast === null) return null;
+        parts.push(ast);
+        return schemas.length + parts.length - 1;
+      };
+      itemOf.set(group, items.length);
+      items.push({
+        name: home.name,
+        home: home.file,
+        kind: "rpc-group",
+        rpcs: rpcs.map((rpc) => ({
+          tag: rpc.tag,
+          stream: rpc.stream,
+          payload: part(rpc.payload),
+          success: part(rpc.success),
+          error: part(rpc.error),
+        })),
+      });
     } else {
       itemOf.set(group, items.length);
       items.push({ name: home.name, home: home.file, kind: "constant", value: group.value });
@@ -135,13 +183,11 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
   for (const { file, name, group } of pending) {
     const item = itemOf.get(group);
     files[file]!.exports.push(
-      item === undefined
-        ? { name, unsupported: "schema", detail: unsupported.get(group)! }
-        : { name, item },
+      item === undefined ? { name, ...unsupported.get(group)! } : { name, item },
     );
   }
 
-  const document = toDocument(schemas);
+  const document = toDocument(schemas, parts);
   const inputs = new Set<string>(packages.map((pkg) => join(pkg.dir, "package.json")));
   for (const path of graph.keys()) {
     const modulesAt = path.lastIndexOf(`${sep}node_modules${sep}`);
@@ -161,15 +207,97 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
 function classify(
   value: unknown,
 ): Omit<Extract<ExportInfo, { unsupported: string }>, "name"> | undefined {
-  if (Schema.isSchema(value)) return undefined;
-  if (isObject(value) && value.requests instanceof Map)
-    return { unsupported: "rpc-group", detail: "an RpcGroup" };
+  if (Schema.isSchema(value) || isRpcGroup(value)) return undefined;
   if (isObject(value) && (isObject(value.groups) || isObject(value.endpoints)))
     return { unsupported: "http-api", detail: "an HttpApi" };
   if (typeof value === "function") return { unsupported: "function", detail: "a function" };
   if (isConstant(value)) return undefined;
   return { unsupported: "value", detail: describe(value) };
 }
+
+function isRpcGroup(value: unknown): value is RpcGroup.Any {
+  return isObject(value) && value.requests instanceof Map;
+}
+
+interface RpcParts {
+  readonly tag: string;
+  readonly stream: boolean;
+  readonly payload: SchemaAST.AST | null;
+  readonly success: SchemaAST.AST | null;
+  readonly error: SchemaAST.AST | null;
+}
+
+/**
+ * Each RPC of a group as the schemas that cross for it, or every reason the group cannot cross.
+ * The error is the union Effect's `Rpc.exitSchema` decodes, with inline unions flattened and
+ * repeats dropped.
+ */
+function describeGroup(
+  group: RpcGroup.Any,
+  exported: ReadonlySet<SchemaAST.AST>,
+): Array<RpcParts> | string {
+  const rpcs: Array<RpcParts> = [];
+  const problems: Array<string> = [];
+  for (const rpc of group.requests.values() as Iterable<Rpc.AnyWithProps>) {
+    const described = describeRpc(rpc, exported);
+    if (typeof described === "string") problems.push(described);
+    else rpcs.push(described);
+  }
+  return problems.length > 0 ? `cannot cross to Rust: ${problems.join("; ")}` : rpcs;
+}
+
+function describeRpc(
+  rpc: Rpc.AnyWithProps,
+  exported: ReadonlySet<SchemaAST.AST>,
+): RpcParts | string {
+  const tag = `\`${rpc._tag}\``;
+  if (encodedSide(rpc.defectSchema.ast) !== ANY_JSON)
+    return `RPC ${tag} has a defect schema whose encoded side is not any JSON value, and a Rust defect can be any JSON value. Fix: remove its \`defect\` option, or use \`Schema.Defect()\``;
+  const middlewares = [...rpc.middlewares];
+  const clientSide = middlewares.find((middleware) => middleware.requiredForClient);
+  if (clientSide)
+    return `RPC ${tag} uses the middleware \`${clientSide.key}\`, which every client must run, and a Rust client cannot run TypeScript middleware. Fix: drop \`requiredForClient\` and send what it adds as headers`;
+  const stream = RpcSchema.isStreamSchema(rpc.successSchema) ? rpc.successSchema : undefined;
+  const failures: Array<SchemaAST.AST> = [];
+  const fail = (ast: SchemaAST.AST) => {
+    if (SchemaAST.isNever(ast)) return;
+    const inline =
+      ast.annotations === undefined &&
+      ast.checks === undefined &&
+      ast.encoding === undefined &&
+      !exported.has(ast);
+    if (SchemaAST.isUnion(ast) && inline && ast.options?.mode !== "oneOf") ast.types.forEach(fail);
+    else if (!failures.includes(ast)) failures.push(ast);
+  };
+  fail(rpc.errorSchema.ast);
+  if (stream) fail(stream.error.ast);
+  for (const middleware of middlewares) fail(middleware.error.ast);
+  const success = (stream?.success ?? rpc.successSchema).ast;
+  const parts = {
+    payload: isVoid(rpc.payloadSchema.ast) ? null : rpc.payloadSchema.ast,
+    success: isVoid(success) ? null : success,
+    error:
+      failures.length === 0
+        ? null
+        : failures.length === 1
+          ? failures[0]!
+          : Schema.Union(failures.map((ast) => Schema.make(ast))).ast,
+  };
+  for (const [part, ast] of Object.entries(parts)) {
+    const problem = ast && jsonProblem(Schema.make(ast));
+    if (problem) return `the ${part} of RPC ${tag} ${problem}`;
+  }
+  return { tag: rpc._tag, stream: stream !== undefined, ...parts };
+}
+
+const encodedSide = (ast: SchemaAST.AST) =>
+  JSON.stringify(
+    SchemaRepresentation.toJsonMultiDocument(SchemaRepresentation.toRepresentations([ast])),
+  );
+// `Schema.Defect()`, with any options, encodes to any JSON value.
+const ANY_JSON = encodedSide(Schema.Defect().ast);
+
+const isVoid = (ast: SchemaAST.AST) => SchemaAST.isVoid(ast) || SchemaAST.isUndefined(ast);
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return (typeof value === "object" && value !== null) || typeof value === "function";
@@ -211,19 +339,19 @@ function describe(value: unknown): string {
  */
 function toDocument(
   schemas: ReadonlyArray<{ readonly name: string; readonly schema: Schema.Top }>,
+  unnamed: ReadonlyArray<SchemaAST.AST>,
 ): {
   readonly representations: ReadonlyArray<unknown>;
   readonly references: Record<string, unknown>;
 } {
-  const [first, ...rest] = schemas;
+  const [first, ...rest] = [...schemas.map((entry) => entry.schema.ast), ...unnamed];
   if (first === undefined) return { representations: [], references: {} };
   const exported = new Map<SchemaAST.AST, string>();
   for (const { name, schema } of schemas)
     if (ownsNode(schema.ast) && !exported.has(schema.ast)) exported.set(schema.ast, name);
-  const document = SchemaRepresentation.toRepresentations(
-    [first.schema.ast, ...rest.map((entry) => entry.schema.ast)],
-    { referencePolicy: ({ ast, identifier }) => identifier ?? exported.get(ast) },
-  );
+  const document = SchemaRepresentation.toRepresentations([first, ...rest], {
+    referencePolicy: ({ ast, identifier }) => identifier ?? exported.get(ast),
+  });
   return SchemaRepresentation.toJsonMultiDocument(document) as {
     representations: Array<unknown>;
     references: Record<string, unknown>;
@@ -259,6 +387,8 @@ function jsonProblem(schema: Schema.Top): string | undefined {
         );
       return `uses a JavaScript filter function${where.length > 0 ? ` (in ${where.join(".")})` : ""}`;
     }
+    if (at.endsWith('["representation"]'))
+      return "encodes through a custom declaration (`Schema.declare`) with no schema document, so Rust cannot know its wire form. Fix: encode it with Schema's built-in transformations";
     return `has no Effect schema document: ${text.split("\n")[0]}`;
   }
 }

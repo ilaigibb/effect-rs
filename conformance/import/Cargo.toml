@@ -1,5 +1,6 @@
 # A user's workspace, as small as it gets: TypeScript contracts in `contracts/`, two crates that
-# import the same types and pass them to each other, and a crate of imports that must fail.
+# import the same types and pass them to each other, a crate that serves and calls an imported
+# RPC group, and a crate of imports that must fail.
 [workspace]
 resolver = "3"
 members = ["crates/*"]
@@ -10,6 +11,8 @@ publish = false
 
 [workspace.dependencies]
 rsfx = { path = "../../crates/rsfx" }
+rsfx-rpc = { path = "../../crates/rsfx-rpc", features = ["websocket"] }
 rsfx-ts = { path = "../../crates/rsfx-ts" }
 serde = "1"
 serde_json = "1"
+tokio = { version = "1", features = ["full"] }

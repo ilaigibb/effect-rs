@@ -61,6 +61,31 @@ pub type Unknown = Value;
 )]
 pub trait Schema {
     fn representation(builder: &mut DocumentBuilder) -> Representation;
+
+    /// [`decode`] for this type: the schema, then serde. Generated types decode with their own
+    /// codec, which their serde impls also run.
+    #[doc(hidden)]
+    fn decode_value(value: Value) -> Result<Self, SchemaError>
+    where
+        Self: Sized + DeserializeOwned + 'static,
+    {
+        match serde_json::from_value(accepted(TypeId::of::<Self>(), document::<Self>, value)?) {
+            Ok(decoded) => Ok(decoded),
+            Err(error) => Err(serde_error(error)),
+        }
+    }
+
+    /// [`encode`] for this type: serde, then the schema.
+    #[doc(hidden)]
+    fn encode_value(&self) -> Result<Value, SchemaError>
+    where
+        Self: Sized + Serialize + 'static,
+    {
+        match serde_json::to_value(self) {
+            Ok(json) => validated(TypeId::of::<Self>(), document::<Self>, json),
+            Err(error) => Err(serde_error(error)),
+        }
+    }
 }
 
 /// Collects named representations while types describe themselves.
@@ -292,10 +317,7 @@ fn serde_error(error: serde_json::Error) -> SchemaError {
 /// Decodes a JSON value the way Effect's `Schema.decodeUnknown(Schema.toCodecJson(schema))` would:
 /// the value must satisfy every rule of `T`'s schema, then serde builds it.
 pub fn decode<T: Schema + DeserializeOwned + 'static>(value: Value) -> Result<T, SchemaError> {
-    match serde_json::from_value(accepted(TypeId::of::<T>(), document::<T>, value)?) {
-        Ok(decoded) => Ok(decoded),
-        Err(error) => Err(serde_error(error)),
-    }
+    T::decode_value(value)
 }
 
 /// What Effect keeps of `value`, if `T`'s schema accepts it.
@@ -315,10 +337,7 @@ fn parse(text: &str) -> Result<Value, SchemaError> {
 /// Encodes to JSON and checks the result against `T`'s schema, so Rust never sends a value Effect
 /// would reject (an out-of-range integer, a non-finite number, a failed check).
 pub fn encode<T: Schema + Serialize + 'static>(value: &T) -> Result<Value, SchemaError> {
-    match serde_json::to_value(value) {
-        Ok(json) => validated(TypeId::of::<T>(), document::<T>, json),
-        Err(error) => Err(serde_error(error)),
-    }
+    value.encode_value()
 }
 
 fn validated(id: TypeId, document: fn() -> Document, json: Value) -> Result<Value, SchemaError> {

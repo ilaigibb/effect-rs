@@ -2,13 +2,15 @@
 // encode and decode exactly as real Effect does, every import that cannot cross must fail at its
 // import line with a fix, and cargo must leave the cache crate alone unless TypeScript changed.
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DateTime, Schema } from "effect";
-import { beforeAll, describe, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { compare, runCase } from "../rpc/probe.ts";
 import { TodoId } from "./contracts/src/ids.ts";
 import { Todo, TodoEvent, TodoNotFound, TodoPriority } from "./contracts/src/todos.ts";
+import { LOCKED, runCalls, SEEDED, UNKNOWN, type Line } from "./rpc/calls.ts";
 
 const workspace = import.meta.dirname;
 const exe = process.platform === "win32" ? ".exe" : "";
@@ -101,6 +103,108 @@ describe("imported types round-trip with real Effect", () => {
   });
 });
 
+describe("an imported RPC group serves and calls real Effect", () => {
+  const rustBinary = join(workspace, "target", "debug", `todo-rpc${exe}`);
+  const start = async (command: string, args: ReadonlyArray<string>) => {
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "ignore"] });
+    const port = await new Promise<number>((resolve, reject) => {
+      child.stdout.once("data", (data) => resolve(JSON.parse(String(data).split("\n")[0]!).port));
+      child.once("exit", (code) => reject(new Error(`${command} exited with ${code}`)));
+    });
+    return { port, stop: () => child.kill() };
+  };
+  const rustCalls = (port: number, transport: string, serialization: string): Array<Line> =>
+    execFileSync(rustBinary, ["call", String(port), transport, serialization], {
+      encoding: "utf8",
+    })
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Line);
+
+  const user = [["x-user", "ann"]];
+  const request = (id: number, tag: string, payload: unknown, headers = user) => ({
+    send: { _tag: "Request", id, tag, payload, headers },
+  });
+  const frameCases = {
+    unary: [
+      request(1, "todos.get", { id: SEEDED }),
+      request(2, "todos.get", { id: UNKNOWN }),
+      request(3, "todos.get", { id: SEEDED }, []),
+      request(4, "todos.create", { title: "Write docs", tags: ["docs"], notes: "soon" }),
+      request(5, "todos.create", { title: "Write docs", tags: [] }),
+      request(6, "todos.complete", { id: SEEDED }),
+      request(7, "todos.complete", { id: LOCKED }),
+      request(8, "todos.list", { type: "tagged", tag: "rust" }),
+      request(9, "todos.list", { type: "all" }),
+      request(10, "todos.count", null),
+      request(11, "todos.ping", null),
+      request(12, "server.getConfig", {}),
+      { await: { exits: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] } },
+    ],
+    streams: [
+      request(1, "todos.watch", { id: SEEDED }),
+      request(2, "todos.watch", { id: LOCKED }),
+      request(3, "todos.watch", { id: UNKNOWN }),
+      request(4, "todos.watch", { id: SEEDED }, []),
+      { await: { exits: [1, 2, 3, 4] } },
+    ],
+    interrupt: [
+      request(1, "todos.feed", {}),
+      { await: { messages: 1 } },
+      { send: { _tag: "Interrupt", requestId: 1 } },
+      { await: { exits: [1] } },
+    ],
+  } as const;
+
+  for (const serialization of ["json", "ndjson"] as const) {
+    describe(serialization, () => {
+      let effect: Awaited<ReturnType<typeof start>>;
+      let rust: Awaited<ReturnType<typeof start>>;
+      beforeAll(async () => {
+        [effect, rust] = await Promise.all([
+          start(process.execPath, [join(workspace, "rpc", "server.ts"), serialization]),
+          start(rustBinary, ["serve", serialization]),
+        ]);
+      }, 60_000);
+      afterAll(() => {
+        effect?.stop();
+        rust?.stop();
+      });
+
+      for (const transport of ["websocket", "http"] as const) {
+        it(`Effect's client gets the same from the Rust server over ${transport}`, async () => {
+          const expected = await runCalls(effect.port, transport, serialization);
+          expect(expected.map((line) => Object.keys(line).sort().join())).toContain(
+            "call,failure,items",
+          );
+          expect(await runCalls(rust.port, transport, serialization)).toEqual(expected);
+        });
+
+        it(`the Rust client gets what Effect's client gets over ${transport}`, async () => {
+          const expected = await runCalls(effect.port, transport, serialization);
+          expect(rustCalls(effect.port, transport, serialization)).toEqual(expected);
+        });
+
+        for (const [name, steps] of Object.entries(frameCases)) {
+          it.skipIf(name === "interrupt" && transport === "http")(
+            `both servers send the same ${name} messages over ${transport}`,
+            async () => {
+              const options = { transport, serialization, autoAck: true } as const;
+              const [fromEffect, fromRust] = await Promise.all([
+                runCase(steps, { ...options, port: effect.port }),
+                runCase(steps, { ...options, port: rust.port }),
+              ]);
+              const comparison = compare(fromEffect, fromRust, serialization, "");
+              expect(comparison.diff).toEqual([]);
+              expect(JSON.stringify(fromEffect)).not.toContain("timed out");
+            },
+          );
+        }
+      }
+    });
+  }
+});
+
 describe("imports that cannot cross fail at the import line", () => {
   const source = readFileSync(join(workspace, "crates/import-errors/src/lib.rs"), "utf8");
   const lineOf = (feature: string) =>
@@ -109,7 +213,22 @@ describe("imports that cannot cross fail at the import line", () => {
     ["unknown_name", "`Todos` is not exported by `@acme/contracts/todos`; its exports are"],
     ["filter", "`NonBlank` uses a JavaScript filter function; Rust cannot run it. Fix:"],
     ["function", "`slugify` is a function; functions never cross to Rust. Fix:"],
-    ["rpc_group", "`TodoRpcs` is an RPC group; RPC groups are not generated yet. Fix:"],
+    [
+      "rpc_filter",
+      "`FilteredRpcs` cannot cross to Rust: the payload of RPC `todos.rename` uses a JavaScript filter function; Rust cannot run it. Fix:",
+    ],
+    [
+      "rpc_client_middleware",
+      "`ClientMiddlewareRpcs` cannot cross to Rust: RPC `todos.ping` uses the middleware `acme/ClientToken`, which every client must run, and a Rust client cannot run TypeScript middleware. Fix:",
+    ],
+    [
+      "rpc_tag_clash",
+      "`ClashingRpcs` cannot cross to Rust: the RPCs `todos.get` and `todos_get` both need the Rust type `TodosGet`. Fix: rename one of the tags",
+    ],
+    [
+      "rpc_defect",
+      "`DefectRpcs` cannot cross to Rust: RPC `todos.ping` has a defect schema whose encoded side is not any JSON value",
+    ],
     [
       "unknown_subpath",
       "`@acme/contracts` has no export `./users`; its exports are ., ./ids, ./todos. Fix:",
@@ -208,7 +327,7 @@ describe("the rsfx command", () => {
   it("check lists every import that cannot cross, without rustc", () => {
     const check = spawnSync(rsfx, ["check"], { cwd: workspace, env, encoding: "utf8" });
     expect(check.status).toBe(1);
-    expect(check.stdout).toMatch(/19 imported names, 9 problems/);
+    expect(check.stdout).toMatch(/32 imported names, 12 problems/);
     expect(check.stdout).toContain("`slugify` is a function");
   }, 120_000);
 

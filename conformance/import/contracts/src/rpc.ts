@@ -1,0 +1,87 @@
+// An RPC group written the way t3code writes its `WsRpcGroup`: dotted tags from a constant,
+// payloads shared between RPCs, inline structs, unions, streams and a group middleware.
+import * as Schema from "effect/Schema";
+import * as Rpc from "effect/rpc/Rpc";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
+import { TodoId } from "./ids.ts";
+import { NonBlank, Todo, TodoEvent, TodoNotFound } from "./todos.ts";
+
+export const TODO_METHODS = {
+  get: "todos.get",
+  create: "todos.create",
+  complete: "todos.complete",
+  list: "todos.list",
+  count: "todos.count",
+  ping: "todos.ping",
+  watch: "todos.watch",
+  feed: "todos.feed",
+  getConfig: "server.getConfig",
+} as const;
+
+// Shared by several RPCs, as t3code shares `PullRequestRef`.
+export const TodoRef = Schema.Struct({ id: TodoId });
+
+export const TodoFilter = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("all") }),
+  Schema.Struct({ type: Schema.Literal("tagged"), tag: Schema.String }),
+]);
+
+export class TodoLocked extends Schema.TaggedError<TodoLocked>()("TodoLocked", {
+  id: TodoId,
+  until: Schema.String,
+}) {}
+
+export class Unauthorized extends Schema.TaggedError<Unauthorized>()("Unauthorized", {
+  reason: Schema.String,
+}) {}
+
+export class TodoAuth extends RpcMiddleware.Service<TodoAuth>()("acme/TodoAuth", {
+  error: Unauthorized,
+}) {}
+
+export const TodoRpcGroup = RpcGroup.make(
+  Rpc.make(TODO_METHODS.get, { payload: TodoRef, success: Todo, error: TodoNotFound }),
+  Rpc.make(TODO_METHODS.create, {
+    payload: {
+      title: Schema.String,
+      tags: Schema.Array(Schema.String),
+      notes: Schema.optionalKey(Schema.String),
+    },
+    success: Todo,
+  }),
+  Rpc.make(TODO_METHODS.complete, {
+    payload: TodoRef,
+    error: Schema.Union([TodoNotFound, TodoLocked]),
+  }),
+  Rpc.make(TODO_METHODS.list, { payload: TodoFilter, success: Schema.Array(Todo) }),
+  Rpc.make(TODO_METHODS.count, { success: Schema.Number }),
+  Rpc.make(TODO_METHODS.ping),
+  Rpc.make(TODO_METHODS.watch, {
+    payload: TodoRef,
+    success: TodoEvent,
+    error: TodoNotFound,
+    stream: true,
+  }),
+  Rpc.make(TODO_METHODS.feed, { payload: Schema.Struct({}), success: TodoEvent, stream: true }),
+  Rpc.make(TODO_METHODS.getConfig, {
+    payload: Schema.Struct({}),
+    success: Schema.Struct({ version: Schema.String }),
+  }),
+).middleware(TodoAuth);
+
+// Groups Rust cannot honour, each failing at its own import line.
+
+export const FilteredRpcs = RpcGroup.make(
+  Rpc.make("todos.rename", { payload: { id: TodoId, title: NonBlank } }),
+);
+
+export class ClientToken extends RpcMiddleware.Service<ClientToken>()("acme/ClientToken", {
+  requiredForClient: true,
+}) {}
+
+export const ClientMiddlewareRpcs = RpcGroup.make(Rpc.make("todos.ping")).middleware(ClientToken);
+
+export const ClashingRpcs = RpcGroup.make(Rpc.make("todos.get"), Rpc.make("todos_get"));
+
+export const DefectRpcs = RpcGroup.make(Rpc.make("todos.ping", { defect: Schema.String }));

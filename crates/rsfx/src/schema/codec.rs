@@ -4,9 +4,11 @@
 //! A generated type implements [`JsonCodec`] with plain, non-generic code (read these keys, build
 //! this struct), and embeds its schema as JSON in an [`Embedded`] document instead of building it
 //! in code. Serde reaches the codec through [`generated!`](crate::schema::generated), so generated
-//! types still work anywhere serde does. Acceptance stays with [`super::Parser`]: these decoders
-//! only shape values the parser already accepted, and reject what does not fit the Rust type.
+//! types still work anywhere serde does. Acceptance stays with [`super::Parser`]: every way in
+//! (`schema::decode`, serde) runs it over the embedded schema first, so these decoders only shape
+//! values it accepted. Every way out checks the written JSON the same way.
 
+use std::any::TypeId;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
@@ -16,7 +18,7 @@ use serde_json::Map;
 use super::representation::{References, Representation};
 use super::types::{base64_decode, base64_encode};
 use super::{
-    BigInt, BoolLiteral, DateTimeUtc, DocumentBuilder, IntLiteral, Json, NonEmptyArray, Null,
+    BigInt, BoolLiteral, DateTimeUtc, DocumentBuilder, IntLiteral, Json, NonEmptyArray, Null, Schema,
     SchemaError, StringInt, TaggedOption, Uint8Array,
 };
 use crate::Redacted;
@@ -161,6 +163,15 @@ fn field_error(error: SchemaError, key: &str, present: bool) -> SchemaError {
 }
 
 /// An unknown tag of an internally tagged enum.
+/// The tag of a tagged union's member, leaving the value whole for the member's own decoder.
+pub fn tag(json: &Value, key: &str) -> Result<String, SchemaError> {
+    match json.get(key) {
+        Some(Value::String(tag)) => Ok(tag.clone()),
+        _ if !json.is_object() => Err(invalid("Expected object")),
+        _ => Err(at(invalid("Expected string"), &key_segment(key))),
+    }
+}
+
 pub fn unknown_tag(key: &str, tag: &str) -> SchemaError {
     at(
         invalid(format!("Unexpected tag {tag:?}")),
@@ -235,16 +246,32 @@ pub fn unknown_member(text: &str) -> SchemaError {
     invalid(format!("Unexpected value {text:?}"))
 }
 
-/// serde's `Serialize` for a generated type.
-pub fn serialize<T: JsonCodec, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
-    value.to_json().serialize(serializer)
+/// [`super::decode`] for a generated type: its schema accepts the value, then its codec builds it.
+pub fn decode<T: JsonCodec + Schema + 'static>(value: Value) -> Result<T, SchemaError> {
+    T::from_json(super::accepted(TypeId::of::<T>(), super::document::<T>, value)?)
 }
 
-/// serde's `Deserialize` for a generated type.
-pub fn deserialize<'de, T: JsonCodec, D: Deserializer<'de>>(
+/// [`super::encode`] for a generated type.
+pub fn encode<T: JsonCodec + Schema + 'static>(value: &T) -> Result<Value, SchemaError> {
+    super::validated(TypeId::of::<T>(), super::document::<T>, value.to_json())
+}
+
+/// serde's `Serialize` for a generated type. Like [`encode`], it refuses what Effect would reject.
+pub fn serialize<T: JsonCodec + Schema + 'static, S: Serializer>(
+    value: &T,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match encode(value) {
+        Ok(json) => json.serialize(serializer),
+        Err(error) => Err(serde::ser::Error::custom(error)),
+    }
+}
+
+/// serde's `Deserialize` for a generated type, so serde accepts exactly what [`decode`] does.
+pub fn deserialize<'de, T: JsonCodec + Schema + 'static, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<T, D::Error> {
-    match T::from_json(Value::deserialize(deserializer)?) {
+    match decode(Value::deserialize(deserializer)?) {
         Ok(value) => Ok(value),
         Err(error) => Err(serde::de::Error::custom(error)),
     }
@@ -290,6 +317,12 @@ macro_rules! __schema_generated {
         impl $crate::schema::Schema for $ty {
             fn representation(builder: &mut $crate::schema::DocumentBuilder) -> $crate::schema::Representation {
                 $schemas.node(builder, $index)
+            }
+            fn decode_value(value: $crate::schema::codec::Value) -> ::std::result::Result<Self, $crate::schema::SchemaError> {
+                $crate::schema::codec::decode(value)
+            }
+            fn encode_value(&self) -> ::std::result::Result<$crate::schema::codec::Value, $crate::schema::SchemaError> {
+                $crate::schema::codec::encode(self)
             }
         }
         impl $crate::schema::codec::serde::Serialize for $ty {

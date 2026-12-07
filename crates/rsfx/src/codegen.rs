@@ -73,6 +73,95 @@ pub fn generate_module(
     }
 }
 
+/// [`generate_module`] for roots that need no name of their own: a root that would be a newtype or
+/// an alias is its plain Rust type instead (`Vec<Todo>`, `String`, `Todo`). Gives the module and
+/// each root's type.
+/// A root that holds a check or a `Schema.Number` keeps its newtype: serde reaches the check and
+/// Effect's `NaN`/`Infinity` only through a generated type's embedded schema and codec.
+pub fn generate_types(
+    document: &MultiDocument,
+    names: &[String],
+    external: &HashMap<String, String>,
+) -> std::result::Result<(String, Vec<String>), Vec<CodegenError>> {
+    let mut generator = Generator::new(document);
+    generator.reference_names.extend(external.clone());
+    let mut errors = Vec::new();
+    let mut types = Vec::new();
+    let items: Vec<String> = names.iter().map(|name| generator.allocate(name)).collect();
+    for ((name, item), representation) in names.iter().zip(items).zip(&document.representations) {
+        if item != pascal_case(name) {
+            let message = format!(
+                "another root already takes the Rust name `{}`",
+                pascal_case(name)
+            );
+            errors.push(CodegenError {
+                path: name.clone(),
+                message,
+            });
+            continue;
+        }
+        let named = match representation {
+            Representation::Objects {
+                property_signatures,
+                index_signatures,
+                ..
+            } => !property_signatures.is_empty() || index_signatures.is_empty(),
+            Representation::Union { .. }
+            | Representation::Enum { .. }
+            | Representation::TemplateLiteral { .. }
+            | Representation::Literal {
+                literal: LiteralValue::String(_),
+                ..
+            } => true,
+            other => needs_own_schema(other),
+        };
+        let result = match named {
+            true => generator.root(&item, name, representation).map(|()| item),
+            false => generator.map(representation, &item, true, name),
+        };
+        match result {
+            Ok(ty) => types.push(ty),
+            Err(error) => errors.push(error),
+        }
+    }
+    match errors.is_empty() {
+        true => Ok((generator.finish(), types)),
+        false => Err(errors),
+    }
+}
+
+/// Whether a node, not counting the named types it references, holds a check or a number.
+fn needs_own_schema(representation: &Representation) -> bool {
+    if !representation.checks().is_empty() {
+        return true;
+    }
+    match representation {
+        Representation::Number(_) => true,
+        Representation::Suspend { thunk, .. } => needs_own_schema(thunk),
+        Representation::Declaration {
+            type_parameters, ..
+        } => type_parameters.iter().any(needs_own_schema),
+        Representation::Arrays { elements, rest, .. } => {
+            elements.iter().any(|element| needs_own_schema(&element.ty))
+                || rest.iter().any(needs_own_schema)
+        }
+        Representation::Objects {
+            property_signatures,
+            index_signatures,
+            ..
+        } => {
+            property_signatures
+                .iter()
+                .any(|property| needs_own_schema(&property.ty))
+                || index_signatures.iter().any(|index| {
+                    needs_own_schema(&index.parameter) || needs_own_schema(&index.ty)
+                })
+        }
+        Representation::Union { types, .. } => types.iter().any(needs_own_schema),
+        _ => false,
+    }
+}
+
 struct Generator<'a> {
     references: &'a BTreeMap<String, Representation>,
     /// Rust item name for each reference, assigned on first use.
@@ -558,7 +647,8 @@ impl<'a> Generator<'a> {
         let mut decode = String::new();
         let mut encode = String::new();
         let mut variant_names = FieldNames::default();
-        for (index, properties) in members.into_iter().enumerate() {
+        let mut held: Vec<(String, String)> = Vec::new();
+        for (index, (member, properties)) in types.iter().zip(members).enumerate() {
             let tag_value = properties
                 .iter()
                 .find(|property| property.name.as_json_key() == key)
@@ -571,6 +661,21 @@ impl<'a> Generator<'a> {
                 })
                 .unwrap_or_default();
             let variant = variant_names.allocate_variant(&tag_value);
+            // A named member keeps its own type, which checks its tag when it decodes.
+            if let Representation::Reference { reference } = member {
+                let ty = self.reference(reference, &format!("{path}.{index}"))?;
+                let _ = writeln!(variants, "    {variant}({ty}),");
+                let _ = writeln!(
+                    decode,
+                    "            {tag_value:?} => ::rsfx::schema::JsonCodec::from_json(json).map(Self::{variant}),"
+                );
+                let _ = writeln!(
+                    encode,
+                    "            Self::{variant}(value) => ::rsfx::schema::JsonCodec::to_json(value),"
+                );
+                held.push((variant, ty));
+                continue;
+            }
             let mut names = FieldNames::default();
             let mut fields = Vec::new();
             for property in properties
@@ -590,8 +695,11 @@ impl<'a> Generator<'a> {
                 .collect();
             let _ = write!(variants, "    {variant} {{\n{body}    }},\n");
             let build = match fields.is_empty() {
-                true => format!("Ok(Self::{variant} {{}})"),
-                false => build_fields(&format!("Self::{variant}"), &fields),
+                true => format!("{CODEC}::Object::new(json).map(|_| Self::{variant} {{}})"),
+                false => format!(
+                    "{{ let mut object = {CODEC}::Object::new(json)?; {} }}",
+                    build_fields(&format!("Self::{variant}"), &fields)
+                ),
             };
             let _ = writeln!(decode, "            {tag_value:?} => {build},");
             // Bound by position: a field named `object` must not shadow the writer.
@@ -605,19 +713,26 @@ impl<'a> Generator<'a> {
             });
             let _ = writeln!(
                 encode,
-                "            Self::{variant} {{ {} }} => {{\n                {}\n            }}",
+                "            Self::{variant} {{ {} }} => {{\n                let mut object = {CODEC}::Writer::new();\n                {}\n                object.finish()\n            }}",
                 bindings.join(", "),
                 writes.join("\n                ")
             );
         }
         let decode = format!(
-            "        let mut object = {CODEC}::Object::new(json)?;\n        let tag = object.take_tag({key:?})?;\n        match tag.as_str() {{\n{decode}            other => Err({CODEC}::unknown_tag({key:?}, other)),\n        }}\n"
+            "        match {CODEC}::tag(&json, {key:?})?.as_str() {{\n{decode}            other => Err({CODEC}::unknown_tag({key:?}, other)),\n        }}\n"
         );
-        let encode = format!(
-            "        let mut object = {CODEC}::Writer::new();\n        match self {{\n{encode}        }}\n        object.finish()\n"
-        );
+        let encode = format!("        match self {{\n{encode}        }}\n");
+        let mut froms = String::new();
+        for (variant, ty) in &held {
+            if held.iter().filter(|(_, other)| other == ty).count() == 1 {
+                let _ = write!(
+                    froms,
+                    "\nimpl ::std::convert::From<{ty}> for {name} {{\n    fn from(value: {ty}) -> Self {{\n        Self::{variant}(value)\n    }}\n}}\n"
+                );
+            }
+        }
         self.items.push(format!(
-            "{DERIVES}\npub enum {name} {{\n{variants}}}\n\n{}",
+            "{DERIVES}\npub enum {name} {{\n{variants}}}\n\n{}{froms}",
             codec_impl(name, &decode, &encode)
         ));
         Ok(true)
@@ -1157,6 +1272,7 @@ fn variant_label(
     references: &BTreeMap<String, Representation>,
 ) -> String {
     match member {
+        // A type from another module is a path; the variant takes its name.
         Representation::Reference { .. } => ty.rsplit("::").next().unwrap_or(ty).to_string(),
         _ => match resolve(member, references) {
             Representation::String { .. } => "String".into(),
@@ -1311,5 +1427,24 @@ mod tests {
         let errors = generate(&document, &["Meeting".into()]).unwrap_err();
         assert_eq!(errors[0].path, "Meeting.when");
         assert!(errors[0].message.contains("effect/schema/Duration"));
+    }
+
+    #[test]
+    fn unnamed_roots_are_plain_types_unless_they_hold_numbers() {
+        let document = document(serde_json::json!({
+            "representations": [
+                { "_tag": "Arrays", "checks": [], "elements": [], "rest": [{ "_tag": "Reference", "$ref": "Todo" }] },
+                { "_tag": "Number", "checks": [] },
+                { "_tag": "Objects", "checks": [], "indexSignatures": [], "propertySignatures": [] }
+            ],
+            "references": {}
+        }));
+        let external = HashMap::from([("Todo".to_string(), "crate::todos::Todo".to_string())]);
+        let names = ["ListSuccess".into(), "CountSuccess".into(), "Ping".into()];
+        let (module, types) = generate_types(&document, &names, &external).unwrap();
+        assert_eq!(types, ["Vec<crate::todos::Todo>", "CountSuccess", "Ping"]);
+        assert!(module.contains("pub struct CountSuccess(pub f64);"));
+        assert!(module.contains("impl ::rsfx::schema::JsonCodec for CountSuccess"));
+        assert!(!module.contains("ListSuccess"));
     }
 }

@@ -9,6 +9,8 @@ description = "The Rust copy of the TypeScript contracts a workspace imports wit
 
 [dependencies]
 rsfx.workspace = true
+# Imported RPC groups implement its traits. Users turn on its transports in their own dependency.
+rsfx-rpc.workspace = true
 serde.workspace = true
 
 [build-dependencies]

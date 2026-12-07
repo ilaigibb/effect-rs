@@ -67,7 +67,7 @@ pub enum Unsupported {
     Value,
 }
 
-/// A schema or constant, defined once in its home file and re-exported by the others.
+/// A schema, constant or RPC group, defined once in its home file and re-exported by the others.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Item {
     pub name: String,
@@ -81,4 +81,16 @@ pub struct Item {
 pub enum ItemKind {
     Schema { representation: usize },
     Constant { value: Value },
+    RpcGroup { rpcs: Vec<RpcItem> },
+}
+
+/// One RPC of a group. Each part is a representation, or `None` for a void payload or success
+/// and for an RPC that cannot fail. `error` already holds every failure Effect's `Exit` can carry.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RpcItem {
+    pub tag: String,
+    pub stream: bool,
+    pub payload: Option<usize>,
+    pub success: Option<usize>,
+    pub error: Option<usize>,
 }
