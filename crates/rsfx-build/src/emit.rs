@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use rsfx::codegen;
-use rsfx::schema::{LiteralValue, MultiDocument, Representation};
+use rsfx::schema::{MultiDocument, Representation};
 use serde_json::Value;
 
 use crate::world::{Export, ItemKind, RpcItem, Unsupported, World};

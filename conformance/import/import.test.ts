@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DateTime, Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { compare, runCase } from "../rpc/probe.ts";
+import { canonicalWindow, compare, runCase } from "../rpc/probe.ts";
 import { TodoId } from "./contracts/src/ids.ts";
 import { Todo, TodoEvent, TodoNotFound, TodoPriority } from "./contracts/src/todos.ts";
 import { LOCKED, runCalls, SEEDED, UNKNOWN, type Line } from "./rpc/calls.ts";
@@ -200,6 +200,32 @@ describe("an imported RPC group serves and calls real Effect", () => {
             },
           );
         }
+
+        // Each server words the schema issue in its own Die; everything else must match.
+        it(`both servers reject the payloads Effect rejects over ${transport}`, async () => {
+          const steps = [
+            request(1, "todos.get", { id: "not-a-uuid" }),
+            request(2, "todos.create", { title: "Write docs", tags: [5] }),
+            request(3, "todos.list", { type: "someday" }),
+            { await: { exits: [1, 2, 3] } },
+          ];
+          const options = { transport, serialization, autoAck: true } as const;
+          const [fromEffect, fromRust] = await Promise.all([
+            runCase(steps, { ...options, port: effect.port }),
+            runCase(steps, { ...options, port: rust.port }),
+          ]);
+          const exits = (windows: typeof fromEffect) =>
+            windows
+              .flatMap((window) => canonicalWindow(window, serialization, ""))
+              .filter((frame) => frame.includes('"Exit"'))
+              .map((frame) =>
+                frame.replace(/("defect":)("(?:[^"\\]|\\.)*"|\{[^}]*\})/g, '$1"<issue>"'),
+              )
+              .sort();
+          expect(exits(fromEffect)).toHaveLength(3);
+          expect(exits(fromEffect).every((exit) => exit.includes('"Die"'))).toBe(true);
+          expect(exits(fromRust)).toEqual(exits(fromEffect));
+        });
       }
     });
   }
