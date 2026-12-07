@@ -569,3 +569,43 @@ macro_rules! string_int {
     )*};
 }
 string_int!(i64, u64, i128, u128);
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn optional_and_optional_key_read_null_differently() {
+        let mut object = Object::new(json!({ "a": null, "b": null })).unwrap();
+        assert_eq!(object.optional::<String>("a").unwrap(), None);
+        // `optionalKey(NullOr(T))`: a present `null` is kept apart from a missing key.
+        assert_eq!(object.optional_key::<Option<String>>("b").unwrap(), Some(None));
+        assert_eq!(object.optional_key::<Option<String>>("c").unwrap(), None);
+        let error = object.required::<String>("d").unwrap_err();
+        assert_eq!(error.to_string(), "Missing key\n  at [\"d\"]");
+    }
+
+    #[test]
+    fn numbers_cross_like_javascript() {
+        assert_eq!(f64::from_json(json!("NaN")).unwrap().to_bits(), f64::NAN.to_bits());
+        assert_eq!(f64::INFINITY.to_json(), json!("Infinity"));
+        assert_eq!(2.0f64.to_json().to_string(), "2");
+        assert_eq!((-0.0f64).to_json().to_string(), "-0.0");
+        assert_eq!(i64::from_json(json!(3.0)).unwrap(), 3);
+        assert!(u8::from_json(json!(256)).is_err());
+        assert!(i64::from_json(json!(1.5)).is_err());
+    }
+
+    #[test]
+    fn untagged_members_decode_in_order() {
+        let members: [fn(Value) -> Result<String, SchemaError>; 2] = [
+            |json| f64::from_json(json).map(|number| format!("number {number}")),
+            |json| String::from_json(json).map(|text| format!("string {text}")),
+        ];
+        assert_eq!(first(json!(1), &members).unwrap(), "number 1");
+        assert_eq!(first(json!("a"), &members).unwrap(), "string a");
+        assert!(first(json!(true), &members).is_err());
+    }
+}

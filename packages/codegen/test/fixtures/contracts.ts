@@ -85,3 +85,15 @@ export const Users = RpcGroup.make(
     success: Schema.Array(User),
   }),
 );
+
+// Shapes the generator once got wrong: an integer union member, fields named like the codec's
+// locals, `null` kept apart from a missing key, and numbers mixed into a tuple.
+export const Edge = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("box"), object: Schema.String, json: Schema.Number }),
+  Schema.Struct({ kind: Schema.Literal("count"), value: Schema.Union([Schema.Int, Schema.String]) }),
+]);
+export const Optionals = Schema.Struct({
+  note: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  score: Schema.optional(Schema.NullOr(Schema.Number)),
+  pair: Schema.Tuple([Schema.Number, Schema.String]),
+});

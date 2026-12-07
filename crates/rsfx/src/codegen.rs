@@ -154,14 +154,19 @@ fn object_decode(tag: Option<(&str, &str)>, build: &str, fields: &[Field]) -> St
     )
 }
 
-/// Statements writing `fields` (and a leading tag) into `object`.
-fn object_encode(tag: Option<(&str, &str)>, fields: &[Field], prefix: &str) -> Vec<String> {
+/// Statements writing `fields` (and a leading tag) into `object`. `value` names the `i`th field's
+/// place (`&self.name`, or a binding of a variant's fields).
+fn object_encode(
+    tag: Option<(&str, &str)>,
+    fields: &[Field],
+    value: impl Fn(usize, &Field) -> String,
+) -> Vec<String> {
     let mut statements = Vec::new();
     if let Some((key, value)) = tag {
         statements.push(format!("object.tag({key:?}, {value:?});"));
     }
-    for field in fields {
-        statements.push(field.encode(&format!("{prefix}{}", field.ident)));
+    for (index, field) in fields.iter().enumerate() {
+        statements.push(field.encode(&value(index, field)));
     }
     statements
 }
@@ -340,7 +345,9 @@ impl<'a> Generator<'a> {
                     .map(|field| format!("    pub {}: {},\n", field.ident, field.ty))
                     .collect();
                 let decode = object_decode(tag, "Self", &fields);
-                let encode = writer(&object_encode(tag, &fields, "&self."));
+                let encode = writer(&object_encode(tag, &fields, |_, field| {
+                    format!("&self.{}", field.ident)
+                }));
                 self.items.push(format!(
                     "{DERIVES}\npub struct {name} {{\n{body}}}\n\n{}",
                     codec_impl(name, &decode, &encode)
@@ -547,8 +554,15 @@ impl<'a> Generator<'a> {
                 "            {tag_value:?} => Self::{variant} {{ {} }},",
                 reads.join(", ")
             );
-            let bindings: Vec<&str> = fields.iter().map(|field| field.ident.as_str()).collect();
-            let writes = object_encode(Some((&key, &tag_value)), &fields, "");
+            // Bound by position: a field named `object` must not shadow the writer.
+            let bindings: Vec<String> = fields
+                .iter()
+                .enumerate()
+                .map(|(index, field)| format!("{}: field{index}", field.ident))
+                .collect();
+            let writes = object_encode(Some((&key, &tag_value)), &fields, |index, _| {
+                format!("field{index}")
+            });
             let _ = writeln!(
                 encode,
                 "            Self::{variant} {{ {} }} => {{\n                {}\n            }}",
