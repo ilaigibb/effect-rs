@@ -97,3 +97,12 @@ export const Optionals = Schema.Struct({
   score: Schema.optional(Schema.NullOr(Schema.Number)),
   pair: Schema.Tuple([Schema.Number, Schema.String]),
 });
+
+// Named tagged members whose fields overlap: a `Held` value fits `Missing`'s fields, so only the
+// tag can pick it.
+export class Missing extends Schema.TaggedError<Missing>()("Missing", { id: Schema.String }) {}
+export class Held extends Schema.TaggedError<Held>()("Held", {
+  id: Schema.String,
+  until: Schema.String,
+}) {}
+export const Failures = Schema.Union([Missing, Held]);
