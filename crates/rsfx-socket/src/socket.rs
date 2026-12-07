@@ -65,6 +65,52 @@ impl Stream for SocketReader {
     }
 }
 
+impl SocketReader {
+    /// The frames as text, as Effect's `Socket.readerString`.
+    pub fn text(self) -> TextReader {
+        TextReader {
+            frames: self,
+            pending: Vec::new(),
+        }
+    }
+}
+
+/// Frames as text. Binary frames decode as one stream of UTF-8, so a character split across
+/// them waits for its rest, as with a streaming `TextDecoder`.
+pub struct TextReader {
+    frames: SocketReader,
+    pending: Vec<u8>,
+}
+
+impl TextReader {
+    fn decode(&mut self, frame: Frame) -> String {
+        let bytes = match frame {
+            Frame::Text(text) => return text,
+            Frame::Binary(bytes) => bytes,
+        };
+        self.pending.extend_from_slice(&bytes);
+        let complete = match std::str::from_utf8(&self.pending) {
+            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+            _ => self.pending.len(),
+        };
+        let rest = self.pending.split_off(complete);
+        let text = String::from_utf8_lossy(&self.pending).into_owned();
+        self.pending = rest;
+        text
+    }
+}
+
+impl Stream for TextReader {
+    type Item = Result<String, SocketError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = &mut *self;
+        Pin::new(&mut this.frames)
+            .poll_next(cx)
+            .map(|frame| frame.map(|frame| frame.map(|frame| this.decode(frame))))
+    }
+}
+
 /// Sends frames, then optionally a close.
 pub struct SocketWriter(Pin<Box<dyn Sink<Write, Error = SocketError> + Send>>);
 
@@ -197,4 +243,19 @@ impl Socket {
 #[cfg(feature = "websocket")]
 pub fn websocket_accept_key(key: &[u8]) -> String {
     tokio_tungstenite::tungstenite::handshake::derive_accept_key(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_character_split_across_frames_waits_for_its_rest() {
+        let bytes = "é\n".as_bytes();
+        let frames = [&bytes[..1], &bytes[1..]]
+            .map(|chunk| Ok(Frame::Binary(Bytes::copy_from_slice(chunk))));
+        let reader = SocketReader(Box::pin(futures_util::stream::iter(frames)));
+        let text: Vec<_> = reader.text().map(Result::unwrap).collect().await;
+        assert_eq!(text, ["", "é\n"]);
+    }
 }

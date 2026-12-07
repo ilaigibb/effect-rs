@@ -6,5 +6,5 @@ mod socket_server;
 
 #[cfg(feature = "websocket")]
 pub use socket::websocket_accept_key;
-pub use socket::{CloseEvent, Frame, Socket, SocketError, SocketReader, SocketWriter};
+pub use socket::{CloseEvent, Frame, Socket, SocketError, SocketReader, SocketWriter, TextReader};
 pub use socket_server::SocketServer;

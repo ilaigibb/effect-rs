@@ -16,31 +16,6 @@ use crate::rpc_middleware::BoxFuture;
 use crate::rpc_server::{ConnectionOptions, Outgoing};
 use crate::{RpcClient, RpcClientError, RpcGroup, RpcSerialization, RpcServer};
 
-/// Frames as text. A byte stream may split a UTF-8 character across chunks, so an unfinished
-/// one waits for the next chunk, as with a streaming `TextDecoder`.
-#[derive(Default)]
-struct TextFrames {
-    pending: Vec<u8>,
-}
-
-impl TextFrames {
-    fn text(&mut self, frame: Frame) -> String {
-        let bytes = match frame {
-            Frame::Text(text) => return text,
-            Frame::Binary(bytes) => bytes,
-        };
-        self.pending.extend_from_slice(&bytes);
-        let complete = match std::str::from_utf8(&self.pending) {
-            Err(error) if error.error_len().is_none() => error.valid_up_to(),
-            _ => self.pending.len(),
-        };
-        let rest = self.pending.split_off(complete);
-        let text = String::from_utf8_lossy(&self.pending).into_owned();
-        self.pending = rest;
-        text
-    }
-}
-
 /// Serves one client over `socket` until it disconnects, as Effect's
 /// `RpcServer.layerProtocolSocketServer` does for each socket its `SocketServer` accepts.
 ///
@@ -114,7 +89,7 @@ async fn serve_socket_with_headers(
     serialization: RpcSerialization,
     headers: Vec<(String, String)>,
 ) {
-    let (mut reader, mut writer) = socket.split();
+    let (reader, mut writer) = socket.split();
     let options = ConnectionOptions {
         supports_ack: true,
         supports_span_propagation: true,
@@ -150,9 +125,9 @@ async fn serve_socket_with_headers(
             let _ = writer.close(CloseEvent::new(1001, "")).await;
         }
     });
-    let mut frames = TextFrames::default();
-    while let Some(Ok(frame)) = reader.next().await {
-        let decoded = parser.lock().unwrap().decode(&frames.text(frame));
+    let mut reader = reader.text();
+    while let Some(Ok(text)) = reader.next().await {
+        let decoded = parser.lock().unwrap().decode(&text);
         let received = match decoded {
             Ok(messages) => messages
                 .into_iter()
@@ -194,7 +169,7 @@ impl<G: RpcGroup> RpcClient<G> {
     /// A client over `socket`, as Effect's `RpcClient.layerProtocolSocket`. Over a byte
     /// stream, use a serialization that frames its messages.
     pub fn socket(socket: Socket, serialization: RpcSerialization) -> Self {
-        let (mut reader, mut writer) = socket.split();
+        let (reader, mut writer) = socket.split();
         let (frames, mut outgoing) = mpsc::unbounded_channel::<String>();
         tokio::spawn(async move {
             while let Some(frame) = outgoing.recv().await {
@@ -208,9 +183,9 @@ impl<G: RpcGroup> RpcClient<G> {
         let dispatch = dispatcher.clone();
         tokio::spawn(async move {
             let mut parser = serialization.parser();
-            let mut text = TextFrames::default();
-            while let Some(Ok(frame)) = reader.next().await {
-                match parser.decode(&text.text(frame)) {
+            let mut reader = reader.text();
+            while let Some(Ok(text)) = reader.next().await {
+                match parser.decode(&text) {
                     Ok(messages) => messages
                         .into_iter()
                         .for_each(|message| dispatch.dispatch(message)),
@@ -251,19 +226,5 @@ impl<G: RpcGroup> RpcClient<G> {
                 message: error.to_string(),
             })?;
         Ok(Self::socket(socket, serialization))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_character_split_across_chunks_waits_for_its_rest() {
-        let mut frames = TextFrames::default();
-        let bytes = "é\n".as_bytes();
-        let first = frames.text(Frame::Binary(bytes[..1].to_vec().into()));
-        let second = frames.text(Frame::Binary(bytes[1..].to_vec().into()));
-        assert_eq!((first.as_str(), second.as_str()), ("", "é\n"));
     }
 }
