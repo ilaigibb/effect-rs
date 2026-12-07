@@ -8,7 +8,8 @@ homepage.workspace = true
 description = "The Rust copy of the TypeScript contracts a workspace imports with `rsfx::import!`."
 
 [dependencies]
-rsfx.workspace = true
+# `codegen` matches rsfx-build's rsfx, so cargo builds rsfx once for the build script and the crate.
+rsfx = { workspace = true, features = ["codegen"] }
 # Imported RPC groups implement its traits. Users turn on its transports in their own dependency.
 rsfx-rpc.workspace = true
 serde.workspace = true

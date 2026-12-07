@@ -8,6 +8,7 @@ homepage.workspace = true
 description = "Build-time half of `rsfx::import!`: generates and caches Rust for TypeScript contracts."
 
 [dependencies]
-rsfx = { path = "../rsfx", version = "0.1.0", default-features = false, features = ["codegen"] }
+# The same features as rsfx-ts's rsfx, or cargo builds rsfx a second time for the host.
+rsfx = { path = "../rsfx", version = "0.1.0", features = ["codegen"] }
 serde.workspace = true
 serde_json.workspace = true
