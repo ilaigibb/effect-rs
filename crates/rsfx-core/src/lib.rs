@@ -21,6 +21,7 @@ mod redacted;
 mod runtime;
 pub mod schema;
 mod scope;
+mod subscription_ref;
 pub mod testing;
 pub mod tracer;
 
@@ -34,3 +35,4 @@ pub use fiber::{
 pub use redacted::Redacted;
 pub use runtime::shutdown_signal;
 pub use scope::Scope;
+pub use subscription_ref::{Changes, SubscriptionRef};

@@ -858,6 +858,7 @@ dependencies = [
 name = "rsfx-core"
 version = "0.1.0"
 dependencies = [
+ "futures-core",
  "pin-project-lite",
  "regress",
  "rsfx-macros",
