@@ -72,11 +72,4 @@ The first build runs Node to load the contracts. Later builds run it only when a
 
 ## Before the first release
 
-Until rsfx is on crates.io and npm, install both halves from git:
-
-```sh
-cargo add --git https://github.com/ilaigibb/rsfx rsfx
-pnpm add -D "rsfx@github:ilaigibb/rsfx#path:/packages/rsfx" --allow-build=esbuild
-```
-
-pnpm also refuses to run the git package's own build until you approve it. Its error names the exact `allowBuilds` line to add to `pnpm-workspace.yaml`; add it and install again.
+Until rsfx is on crates.io and npm, [install both halves from git](./from-git.md).

@@ -3,6 +3,7 @@
 ## Using rsfx
 
 - [Install rsfx](./user/install.md)
+- [Use rsfx from git](./user/from-git.md)
 - [Test a Rust program from TypeScript](./user/testing.md)
 
 ## Working on rsfx
