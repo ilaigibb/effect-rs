@@ -13,7 +13,15 @@ Make Rust and TypeScript Effect work together like one language, and make everyt
 
 ## 0.1
 
-Everything Amberite needs to move its Rust onto TypeScript contracts: `import!` with fail-on-use, RPC servers and clients over byte streams, HTTP and WebSocket (with Effect's reconnect), Effect's schema checks in Rust, one `rsfx` crate and its TypeScript halves at one version, and `@rsfx/vitest` (start a Rust program from an Effect test, settle both sides, `TestClock` driving Rust timers, round trips and arbitrary values).
+The commit on `main` that Amberite's one-go port starts from. Not a release: Amberite uses it from git.
+
+1. **The first PR:** `import!` with fail-on-use, RPC servers and clients over WebSocket, HTTP and byte streams, typed errors, streaming, cancel, tracing, Effect's schema checks in Rust, and testing a Rust program from an Effect test.
+2. **`@rsfx/platform-tauri`** ([#6](https://github.com/ilaigibb/rsfx/issues/6)): native Tauri IPC in the window, the dev browser tab working with no code, images and files through a custom protocol.
+3. **Live lists** ([#2](https://github.com/ilaigibb/rsfx/issues/2)): the current data, then every change, as one stream.
+4. **`rsfx::sql`** ([#7](https://github.com/ilaigibb/rsfx/issues/7)).
+5. **The differential schema test** ([#5](https://github.com/ilaigibb/rsfx/issues/5)): Rust reading data differently from Effect fails in CI.
+6. **Using rsfx from git** ([#3](https://github.com/ilaigibb/rsfx/issues/3)), with Cargo and pnpm.
+7. **The restructure, last** ([#1](https://github.com/ilaigibb/rsfx/issues/1)): `rs-effect`, Effect's layout, one crate, no CLI, `@rsfx/codegen` and `@rsfx/vitest`.
 
 ## Next
 
