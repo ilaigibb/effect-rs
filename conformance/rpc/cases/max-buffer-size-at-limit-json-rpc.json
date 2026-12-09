@@ -1,0 +1,9 @@
+{
+  "description": "Exactly 16 MiB of an unfinished JSON-RPC frame is still taken; the line then fails to parse.",
+  "serializations": ["ndJsonRpc"],
+  "steps": [
+    { "sendRaw": "a", "repeat": 16777216 },
+    { "sendRaw": "\n" },
+    { "await": { "messages": 1 } }
+  ]
+}

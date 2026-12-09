@@ -1,0 +1,21 @@
+{
+  "description": "Transport headers come before a request's own; a repeated name joins its values with \", \" in that order.",
+  "transports": ["websocket", "http"],
+  "transportHeaders": { "x-dup": "transport", "x-only-transport": "t" },
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Headers",
+        "payload": null,
+        "headers": [
+          ["x-first", "r"],
+          ["X-Dup", "request"],
+          ["x-dup", "again"]
+        ]
+      }
+    },
+    { "await": { "exits": [1] } }
+  ]
+}

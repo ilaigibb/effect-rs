@@ -12,7 +12,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use rsfx_http::http::request::Parts;
-use rsfx_http::http::{HeaderMap, Request, Response, StatusCode, Uri};
+use rsfx_http::http::{Extensions, HeaderMap, Request, Response, StatusCode, Uri};
 use rsfx_http::{Body, Bytes, Handler, HttpClient, empty_response};
 use serde_json::{Value, json};
 
@@ -91,7 +91,7 @@ fn http_handler(connect: Connect, serialization: RpcSerialization) -> impl Handl
                 return empty_response(StatusCode::BAD_REQUEST);
             };
             let body = String::from_utf8_lossy(&body).into_owned();
-            serve_post(server, serialization, headers, body).await
+            serve_post(server, serialization, headers, parts.extensions, body).await
         }
     }
 }
@@ -101,12 +101,14 @@ async fn serve_post(
     server: RpcServer,
     serialization: RpcSerialization,
     headers: Vec<(String, String)>,
+    annotations: Extensions,
     body: String,
 ) -> Response<Body> {
     let options = ConnectionOptions {
         supports_ack: false,
         supports_span_propagation: false,
         headers,
+        annotations,
     };
     let (connection, mut outbox) = server.connect(options);
     let mut parser = serialization.parser();
@@ -115,7 +117,7 @@ async fn serve_post(
             .into_iter()
             .try_for_each(|message| connection.receive(message)),
         Err(error) => {
-            connection.defect(error.0);
+            connection.defect(error.defect());
             ControlFlow::Continue(())
         }
     };
@@ -227,10 +229,16 @@ async fn exchange(
     let http_request = http_request
         .body(Body::full(body))
         .map_err(|e| connect(&e))?;
-    let response = client
-        .execute(http_request)
-        .await
-        .map_err(|e| connect(&e))?;
+    let response = client.execute(http_request).await.map_err(|error| {
+        // hyper's error names only its kind; the reason, such as a refused certificate, is below.
+        let mut message = error.to_string();
+        let mut source = error.source();
+        while let Some(cause) = source {
+            message = format!("{message}: {cause}");
+            source = cause.source();
+        }
+        RpcClientError::Connect { message }
+    })?;
 
     let mut pending: HashSet<RequestId> = request
         .get("id")
@@ -254,7 +262,7 @@ async fn exchange(
         }
     };
     let decode_error = |error: DecodeError| RpcClientError::Protocol {
-        message: format!("Error decoding HTTP response: {}", error.0),
+        message: format!("Error decoding HTTP response: {error}"),
     };
     let mut body = response.into_body();
     if serialization.includes_framing() {
@@ -297,6 +305,17 @@ impl<G: RpcGroup> RpcClient<G> {
         serialization: RpcSerialization,
         headers: Headers,
     ) -> Result<Self, RpcClientError> {
+        Self::http_with_client(HttpClient::new(), url, serialization, headers)
+    }
+
+    /// [`http_with_headers`](Self::http_with_headers) on `client`, such as one from
+    /// `HttpClient::with_tls` that trusts a private authority.
+    pub fn http_with_client(
+        client: HttpClient,
+        url: &str,
+        serialization: RpcSerialization,
+        headers: Headers,
+    ) -> Result<Self, RpcClientError> {
         let uri: Uri = url
             .parse()
             .map_err(
@@ -306,7 +325,7 @@ impl<G: RpcGroup> RpcClient<G> {
             )?;
         let dispatcher = Dispatcher::default();
         let transport = HttpTransport {
-            client: HttpClient::new(),
+            client,
             uri,
             serialization,
             headers,

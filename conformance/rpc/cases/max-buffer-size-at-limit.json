@@ -1,0 +1,10 @@
+{
+  "description": "Exactly 16 MiB of an unfinished frame is still taken: a Ping padded to the limit is answered.",
+  "serializations": ["ndjson"],
+  "steps": [
+    { "sendRaw": "{\"_tag\":\"Ping\"}" },
+    { "sendRaw": " ", "repeat": 16777201 },
+    { "sendRaw": "\n" },
+    { "await": { "messages": 1 } }
+  ]
+}

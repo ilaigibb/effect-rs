@@ -3,6 +3,7 @@
 //!
 //!   todo-rpc serve <json|ndjson>                       prints `{"port":N}`; /rpc and /http
 //!   todo-rpc call <port> <websocket|http> <json|ndjson>  makes rpc/calls.ts's calls, one line each
+//!   todo-rpc mixed <port> <json|ndjson>                  calls `MixedRpcs`, then tries to serve it
 
 #[macro_use]
 extern crate rsfx;
@@ -20,7 +21,7 @@ use rsfx_rpc::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-import!({ TodoRpcGroup, Todo, TodoEvent, TodoFilter, TodoId, TodoLocked, TodoNotFound, TodoPriority, TodoRef, Unauthorized } from "@acme/contracts");
+import!({ MixedRpcs, TodoRpcGroup, Todo, TodoEvent, TodoFilter, TodoId, TodoLocked, TodoNotFound, TodoPriority, TodoRef, Unauthorized } from "@acme/contracts");
 
 use todo_rpc_group::*;
 
@@ -43,6 +44,16 @@ fn seeded() -> Todo {
         notes: None,
         due_at: None,
         tags: vec!["rust".into()],
+    }
+}
+
+/// Prints `{"cleaned":name}` once the server drops what owns it, so a test that stops this program
+/// sees its handlers' cleanup.
+struct Cleanup(&'static str);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        println!("{{\"cleaned\":\"{}\"}}", self.0);
     }
 }
 
@@ -124,7 +135,12 @@ fn server() -> RpcServer {
             stream::iter(events)
         })
         .handle_stream(|_: TodosFeed, _| {
-            stream::iter([Ok(TodoEvent::Deleted { id: id(SEEDED) })]).chain(stream::pending())
+            let cleanup = Cleanup("feed");
+            stream::iter([Ok(TodoEvent::Deleted { id: id(SEEDED) })])
+                .chain(stream::pending())
+                .inspect(move |_| {
+                    let _ = &cleanup;
+                })
         })
         .handle(|_: ServerGetConfig, _| async {
             Ok(ServerGetConfigSuccess {
@@ -152,7 +168,12 @@ async fn serve(serialization: RpcSerialization) -> std::io::Result<()> {
         .add(Method::GET, "/rpc", server.websocket_handler(serialization))
         .and_then(|router| router.add(Method::POST, "/http", server.http_handler(serialization)))
         .expect("valid routes");
-    HttpServer::from_listener(listener).serve(router).await
+    tokio::select! {
+        served = HttpServer::from_listener(listener).serve(router) => served?,
+        () = rsfx::shutdown_signal() => {}
+    }
+    server.shutdown().await;
+    Ok(())
 }
 
 fn failure<E: Serialize + Debug>(line: &mut Value, error: RpcError<E>) {
@@ -296,6 +317,29 @@ async fn call(port: u16, transport: &str, serialization: RpcSerialization) {
     }
 }
 
+/// `MixedRpcs`, of which Rust can make only `mixed.get`: calls it on Effect's server at /mixed,
+/// then prints why a Rust server for the group does not build.
+async fn mixed(port: u16, serialization: RpcSerialization) {
+    use mixed_rpcs::MixedGet;
+    let client: RpcClient<MixedRpcs> =
+        RpcClient::websocket(&format!("ws://127.0.0.1:{port}/mixed"), serialization)
+            .await
+            .expect("connects");
+    for (call, todo) in [("mixed-get", SEEDED), ("mixed-get-unknown", UNKNOWN)] {
+        let result = client.call(MixedGet(TodoRef { id: id(todo) })).await;
+        println!("{}", unary(call, result));
+    }
+    let built = RpcServer::builder::<MixedRpcs>()
+        .handle(|MixedGet(TodoRef { id }), _| async move {
+            match id.0 == SEEDED {
+                true => Ok(seeded()),
+                false => Err(TodoNotFound { id }),
+            }
+        })
+        .build();
+    println!("{}", json!({ "build": built.err().map(|error| error.to_string()) }));
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -313,8 +357,9 @@ async fn main() {
             )
             .await
         }
+        ["mixed", port, name] => mixed(port.parse().expect("a port"), serialization(name)).await,
         _ => panic!(
-            "usage: todo-rpc serve <serialization> | call <port> <transport> <serialization>"
+            "usage: todo-rpc serve <serialization> | call <port> <transport> <serialization> | mixed <port> <serialization>"
         ),
     }
 }

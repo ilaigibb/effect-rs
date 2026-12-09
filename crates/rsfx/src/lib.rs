@@ -15,8 +15,10 @@ mod exit;
 mod fiber;
 pub mod json;
 mod redacted;
+mod runtime;
 pub mod schema;
 mod scope;
+pub mod testing;
 pub mod tracer;
 
 pub use cause::{Cause, Reason};
@@ -34,4 +36,5 @@ pub use rsfx_macros::__import_request;
 /// `import!({ Todo } from "@acme/contracts/todos")`. See the `rsfx-ts` crate.
 #[cfg(feature = "derive")]
 pub use rsfx_macros::import;
+pub use runtime::shutdown_signal;
 pub use scope::Scope;

@@ -7,7 +7,7 @@ import { FetchHttpClient } from "effect/http";
 import { RpcClient, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
 import { TodoId } from "../contracts/src/ids.ts";
-import { TodoLocked, TodoRpcGroup, Unauthorized } from "../contracts/src/rpc.ts";
+import { MixedRpcs, TodoLocked, TodoRpcGroup, Unauthorized } from "../contracts/src/rpc.ts";
 import { Todo, TodoEvent, TodoNotFound } from "../contracts/src/todos.ts";
 
 export const SEEDED = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -132,3 +132,27 @@ export const runCalls = (port: number, transport: Transport, serialization: Seri
     ).pipe(Effect.provide(protocol.pipe(Layer.provide(serializations[serialization])))),
   );
 };
+
+/** The calls Rust can make to a `MixedRpcs` server, over websockets at /mixed. */
+export const runMixedCalls = (port: number, serialization: SerializationName) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.flatMap(RpcClient.make(MixedRpcs), (client) =>
+        Effect.forEach(
+          [
+            unary("mixed-get", client["mixed.get"]({ id: id(SEEDED) }), Todo),
+            unary("mixed-get-unknown", client["mixed.get"]({ id: id(UNKNOWN) }), Todo),
+          ],
+          (call) => call(),
+        ),
+      ),
+    ).pipe(
+      Effect.provide(
+        RpcClient.layerProtocolSocket().pipe(
+          Layer.provide(Socket.layerWebSocket(`ws://127.0.0.1:${port}/mixed`)),
+          Layer.provide(Socket.layerWebSocketConstructorGlobal),
+          Layer.provide(serializations[serialization]),
+        ),
+      ),
+    ),
+  );

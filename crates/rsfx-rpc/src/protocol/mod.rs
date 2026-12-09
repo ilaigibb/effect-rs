@@ -3,4 +3,5 @@
 #[cfg(feature = "http")]
 pub(crate) mod http;
 pub(crate) mod memory;
+pub(crate) mod relay;
 pub(crate) mod socket;

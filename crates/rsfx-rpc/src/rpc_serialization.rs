@@ -62,9 +62,52 @@ impl RpcSerialization {
     }
 }
 
-/// A frame that could not be decoded. Carries the defect Effect would answer with.
+/// The most an unfinished ndjson frame may hold, in UTF-16 code units as Effect counts them:
+/// the default `maxBufferSize` of Effect's framed serializations.
+pub const MAX_BUFFER_SIZE: usize = 16 * 1024 * 1024;
+
+/// A frame that could not be decoded.
 #[derive(Debug, Clone, PartialEq)]
-pub struct DecodeError(pub Value);
+pub enum DecodeError {
+    /// Carries the defect Effect would answer with.
+    Invalid(Value),
+    /// An unfinished frame grew past [`MAX_BUFFER_SIZE`], as Effect's `MaxBufferSizeExceeded`.
+    /// A socket closes with 1009 rather than answering.
+    MaxBufferSizeExceeded,
+}
+
+impl DecodeError {
+    pub fn defect(&self) -> Value {
+        match self {
+            Self::Invalid(defect) => defect.clone(),
+            Self::MaxBufferSizeExceeded => json!({
+                "name": "MaxBufferSizeExceeded",
+                "message": max_buffer_size_message(),
+            }),
+        }
+    }
+}
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(defect) => write!(f, "{defect}"),
+            Self::MaxBufferSizeExceeded => {
+                write!(f, "MaxBufferSizeExceeded: {}", max_buffer_size_message())
+            }
+        }
+    }
+}
+
+fn max_buffer_size_message() -> String {
+    format!("RPC serialization buffer exceeded the maximum size of {MAX_BUFFER_SIZE}")
+}
+
+/// Whether `text` is longer than [`MAX_BUFFER_SIZE`] in UTF-16 code units, which never
+/// outnumber its UTF-8 bytes.
+fn exceeds_max_buffer_size(text: &str) -> bool {
+    text.len() > MAX_BUFFER_SIZE && text.encode_utf16().count() > MAX_BUFFER_SIZE
+}
 
 type Batches = Arc<Mutex<HashMap<String, Arc<Mutex<Batch>>>>>;
 
@@ -87,7 +130,7 @@ impl Parser {
     pub fn decode(&mut self, frame: &str) -> Result<Vec<Value>, DecodeError> {
         match self.serialization {
             RpcSerialization::Json => {
-                let decoded = parse(frame).map_err(DecodeError)?;
+                let decoded = parse(frame).map_err(DecodeError::Invalid)?;
                 Ok(match decoded {
                     Value::Array(items) => items,
                     other => vec![other],
@@ -95,7 +138,7 @@ impl Parser {
             }
             RpcSerialization::Ndjson => self.decode_lines(frame),
             RpcSerialization::JsonRpc => {
-                let decoded = parse(frame).map_err(DecodeError)?;
+                let decoded = parse(frame).map_err(DecodeError::Invalid)?;
                 Ok(decode_json_rpc(decoded, &self.batches))
             }
             RpcSerialization::NdJsonRpc => {
@@ -109,16 +152,23 @@ impl Parser {
     }
 
     fn decode_lines(&mut self, frame: &str) -> Result<Vec<Value>, DecodeError> {
+        // What is left from the last frame holds no newline, so only the new text is searched.
+        let mut searched = self.buffer.len();
         self.buffer.push_str(frame);
         let mut items = Vec::new();
         let mut position = 0;
-        while let Some(offset) = self.buffer[position..].find('\n') {
-            let newline = position + offset;
+        while let Some(offset) = self.buffer[searched..].find('\n') {
+            let newline = searched + offset;
+            searched = newline + 1;
             let end = if newline > position && self.buffer.as_bytes()[newline - 1] == b'\r' {
                 newline - 1
             } else {
                 newline
             };
+            if exceeds_max_buffer_size(&self.buffer[position..newline]) {
+                self.buffer.clear();
+                return Err(DecodeError::MaxBufferSizeExceeded);
+            }
             let line = &self.buffer[position..end];
             position = newline + 1;
             if line.is_empty() || line.chars().all(|c| c == ' ' || c == '\t') {
@@ -128,7 +178,7 @@ impl Parser {
                 Ok(value) => items.push(value),
                 Err(cause) => {
                     self.buffer.clear();
-                    return Err(DecodeError(json!({
+                    return Err(DecodeError::Invalid(json!({
                         "name": "NdjsonDecodeError",
                         "message": "",
                         "cause": cause
@@ -137,6 +187,10 @@ impl Parser {
             }
         }
         self.buffer.drain(..position);
+        if exceeds_max_buffer_size(&self.buffer) {
+            self.buffer.clear();
+            return Err(DecodeError::MaxBufferSizeExceeded);
+        }
         Ok(items)
     }
 
@@ -448,6 +502,19 @@ mod tests {
         assert_eq!(
             parser.decode("1}\n\r\n \n{\"b\":2}\r\n").unwrap(),
             vec![json!({"a":1}), json!({"b":2})]
+        );
+    }
+
+    /// As Effect, the limit counts UTF-16 code units: `é` is two bytes but one unit.
+    #[test]
+    fn the_buffer_limit_counts_utf16_code_units() {
+        let at_limit = "é".repeat(MAX_BUFFER_SIZE);
+        let mut parser = RpcSerialization::Ndjson.parser();
+        assert_eq!(parser.decode(&at_limit), Ok(Vec::new()));
+        let mut parser = RpcSerialization::Ndjson.parser();
+        assert_eq!(
+            parser.decode(&format!("{at_limit}x")),
+            Err(DecodeError::MaxBufferSizeExceeded)
         );
     }
 

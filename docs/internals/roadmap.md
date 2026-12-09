@@ -21,7 +21,7 @@ Roughly in this order.
 - **Tools to look across the bridge.** Make one call by hand and see every message. Compare what the TypeScript server and the Rust server send for the same call.
 - **The wire.** A Rust server that real Effect cannot tell from a TypeScript one.
 - **The schema compiler.** TypeScript schema to Rust type, and Rust type to TypeScript schema, through Effect's own JSON schema document.
-- **Importing contracts.** Rust writes `import!({ Todo } from "@app/contracts/todos")`. Generated code lives only in a readable cache under `target/`, every crate shares one copy, and what cannot cross fails at the import line. TypeScript importing Rust works the same way later.
+- **Importing contracts.** Rust writes `import!({ Todo } from "@app/contracts/todos")`. Generated code lives only in a readable cache under `target/`, every crate shares one copy, and what cannot cross fails where it is used. TypeScript importing Rust works the same way later.
 - **Cheap generated code.** Generated contracts must cost little to compile, in time and memory.
 - **The Rust client.** Rust calls a real Effect server.
 - **Evals on real apps.** How many of the test repos' real contracts compile and survive a round trip. A score, not a pass or fail.

@@ -1,0 +1,26 @@
+[package]
+name = "unusable"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+# One feature per use that must fail; `import.test.ts` checks each one's error.
+[features]
+filter = []
+reference = []
+function = []
+constant = []
+catch_decoding = []
+decoding_default = []
+declaration = []
+rpc_filter = []
+rpc_client_middleware = []
+rpc_defect = []
+rpc_handler = []
+rpc_call = []
+group_rpc = []
+
+[dependencies]
+rsfx.workspace = true
+rsfx-rpc.workspace = true
+rsfx-ts.workspace = true

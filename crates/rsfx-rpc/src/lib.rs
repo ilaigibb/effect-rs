@@ -21,7 +21,8 @@ pub use rsfx_http::Headers;
 pub use rsfx_macros::rpc;
 pub use rsfx_socket as socket;
 
-pub use protocol::socket::serve_socket;
+pub use protocol::relay::relay;
+pub use protocol::socket::{PingOptions, serve_socket, serve_socket_annotated};
 pub use rpc::{Rpc, RpcKind, Streaming, Unary};
 pub use rpc_client::{CallOptions, RpcClient, RpcError, RpcStream};
 pub use rpc_client_error::RpcClientError;
@@ -31,5 +32,5 @@ pub use rpc_middleware::RpcMiddleware;
 pub use rpc_serialization::RpcSerialization;
 pub use rpc_server::{
     Connection, ConnectionOptions, MissingHandlers, Outgoing, RpcContext, RpcServer,
-    RpcServerBuilder, RpcServerOptions,
+    RpcServerBuilder, RpcServerOptions, ServerClient,
 };

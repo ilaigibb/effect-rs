@@ -1,0 +1,5 @@
+{
+  "description": "A framed serialization holds at most 16 MiB of an unfinished frame. Past that a socket closes with 1009 and HTTP answers a defect.",
+  "serializations": ["ndjson", "ndJsonRpc"],
+  "steps": [{ "sendRaw": "a", "repeat": 16777217 }, { "await": { "messages": 1 } }]
+}

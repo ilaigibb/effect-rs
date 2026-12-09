@@ -39,6 +39,12 @@ where
     }
 }
 
+/// The peer of the connection a request came on, as `HttpServerRequest.remoteAddress`.
+/// [`HttpServer::serve`] puts it in every request's extensions; a caller of
+/// [`HttpServer::serve_connection`] can insert its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteAddress(pub SocketAddr);
+
 pub struct HttpServer {
     listener: TcpListener,
 }
@@ -61,13 +67,18 @@ impl HttpServer {
 
     /// Serves until the returned future is dropped, which also closes every open connection.
     pub async fn serve(self, handler: impl Handler) -> std::io::Result<()> {
+        rsfx::testing::listening(self.listener.local_addr()?);
         let mut connections = JoinSet::new();
         loop {
-            let (stream, _) = tokio::select! {
+            let (stream, remote) = tokio::select! {
                 accepted = self.listener.accept() => accepted?,
                 Some(_) = connections.join_next(), if !connections.is_empty() => continue,
             };
-            connections.spawn(Self::serve_connection(stream, handler.clone()));
+            let handler = WithRemoteAddress {
+                handler: handler.clone(),
+                remote: RemoteAddress(remote),
+            };
+            connections.spawn(Self::serve_connection(stream, handler));
         }
     }
 
@@ -87,6 +98,22 @@ impl HttpServer {
         if let Err(error) = connection.await {
             tracing::debug!(%error, "http connection closed with an error");
         }
+    }
+}
+
+#[derive(Clone)]
+struct WithRemoteAddress<H> {
+    handler: H,
+    remote: RemoteAddress,
+}
+
+impl<H: Handler> Handler for WithRemoteAddress<H> {
+    fn call(
+        &self,
+        mut request: Request<Body>,
+    ) -> impl Future<Output = Response<Body>> + Send + 'static {
+        request.extensions_mut().insert(self.remote);
+        self.handler.call(request)
     }
 }
 

@@ -93,6 +93,7 @@ pub fn check() -> Result<(), String> {
     let workspace = workspace()?;
     let config = config(&workspace);
     let mut problems = Vec::new();
+    let mut unusable = Vec::new();
     match rsfx_build::changed(&config) {
         None => println!("cache: not generated yet; the next build generates it"),
         Some(changed) if changed.is_empty() => println!("cache: up to date"),
@@ -126,24 +127,29 @@ pub fn check() -> Result<(), String> {
                 for name in &import.names {
                     let at = format!("{}:{}", file.display(), import.line);
                     match lookup(&generated, &import.specifier, crate_dir, name) {
-                        Ok(_) => {}
+                        Ok(reasons) => unusable.extend(
+                            reasons
+                                .into_iter()
+                                .map(|reason| format!("warning: {at}: {reason}")),
+                        ),
                         Err(message) => problems.push(format!("{at}: {message}")),
                     }
                 }
             }
         }
     }
-    for problem in &problems {
+    for problem in problems.iter().chain(&unusable) {
         println!("{problem}");
     }
     println!(
-        "{imports} imported names, {} problems, in {} ms",
+        "{imports} imported names, {} problems, {} cannot be used in Rust, in {} ms",
         problems.len(),
+        unusable.len(),
         started.elapsed().as_millis()
     );
     match problems.is_empty() {
         true => Ok(()),
-        false => Err(format!("{} imports cannot cross", problems.len())),
+        false => Err(format!("{} imports do not resolve", problems.len())),
     }
 }
 
@@ -170,16 +176,15 @@ pub fn show(query: &str) -> Result<(), String> {
             // A name: the file that defines it, or why it does not cross.
             let mut home = None;
             for (index, file) in generated.files.iter().enumerate() {
-                for (name, result) in &file.exports {
-                    if name != query {
-                        continue;
-                    }
-                    match result {
-                        Err(message) => return Err(message.clone()),
-                        Ok(_) if file.defines.iter().any(|defined| defined == query) => {
+                for export in file.exports.iter().filter(|export| export.name == query) {
+                    match &export.unusable {
+                        Some(reason) => {
+                            return Err(format!("`{query}` cannot be used in Rust: {reason}"));
+                        }
+                        None if file.defines.iter().any(|defined| defined == query) => {
                             home = Some(index)
                         }
-                        Ok(_) => home = home.or(Some(index)),
+                        None => home = home.or(Some(index)),
                     }
                 }
             }
@@ -280,12 +285,13 @@ fn newest(directory: &Path) -> Option<std::time::SystemTime> {
     newest
 }
 
+/// Why an imported name, or RPCs in it, cannot be used in Rust; an error if it does not resolve.
 fn lookup(
     generated: &Generated,
     specifier: &str,
     crate_dir: &Path,
     name: &str,
-) -> Result<String, String> {
+) -> Result<Vec<String>, String> {
     let file = if specifier.starts_with('.') {
         let candidates = [
             crate_dir.join(specifier),
@@ -321,11 +327,20 @@ fn lookup(
             })?;
         &generated.files[index]
     };
-    file.exports
+    let export = file
+        .exports
         .iter()
-        .find(|(export, _)| export == name)
-        .map(|(_, result)| result.clone())
-        .unwrap_or_else(|| Err(format!("`{name}` is not exported by `{specifier}`")))
+        .find(|export| export.name == name)
+        .ok_or_else(|| format!("`{name}` is not exported by `{specifier}`"))?;
+    let whole = export
+        .unusable
+        .iter()
+        .map(|reason| format!("`{name}` cannot be used in Rust: {reason}"));
+    let rpcs = export
+        .unusable_rpcs
+        .iter()
+        .map(|(_, reason)| format!("`{name}`: {reason}"));
+    Ok(whole.chain(rpcs).collect())
 }
 
 /// Whether a crate root has `#[macro_use] extern crate rsfx;`, which makes bare `import!` work in
