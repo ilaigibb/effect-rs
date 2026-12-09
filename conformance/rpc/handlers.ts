@@ -1,5 +1,8 @@
 // Real Effect handlers for the conformance group.
 import { Deferred, Effect, Layer, Option, Queue, Stream } from "effect";
+import { FetchHttpClient, HttpClient } from "effect/http";
+import { RpcClient, RpcSerialization } from "effect/rpc";
+import { Socket } from "effect/socket";
 import {
   AuthMiddleware,
   ConformanceRpcs,
@@ -105,6 +108,26 @@ export const HandlersLive = ConformanceRpcs.toLayer({
       }),
       sampled: span.sampled,
     })),
+  Propagate: ({ rpc, api }) =>
+    Effect.gen(function* () {
+      const handler = yield* Effect.currentSpan;
+      const downstream = yield* Effect.scoped(
+        Effect.flatMap(RpcClient.make(ConformanceRpcs), (client) => client.Span()),
+      );
+      const response = yield* HttpClient.get(api);
+      const body = (yield* response.json) as { readonly traceId: string };
+      return { handler: handler.traceId, rpc: downstream.traceId, api: body.traceId };
+    }).pipe(
+      Effect.provide([
+        RpcClient.layerProtocolSocket().pipe(
+          Layer.provide(Socket.layerWebSocket(`ws://${rpc}/rpc`)),
+          Layer.provide(Socket.layerWebSocketConstructorGlobal),
+          Layer.provide(RpcSerialization.layerNdjson),
+        ),
+        FetchHttpClient.layer,
+      ]),
+      Effect.orDie,
+    ),
   WhoAmI: () => Effect.map(CurrentUser, (user) => user.name),
   "server.getConfig": () => Effect.void,
   Subscribe: ({ key }) =>

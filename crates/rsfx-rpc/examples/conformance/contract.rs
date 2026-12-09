@@ -109,6 +109,20 @@ pub struct Headers;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Span;
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TraceReport {
+    pub handler: String,
+    pub rpc: String,
+    pub api: String,
+}
+
+#[rpc(success = TraceReport)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Propagate {
+    pub rpc: String,
+    pub api: String,
+}
+
 #[rpc(success = String, error = Unauthorized)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WhoAmI;
@@ -132,6 +146,6 @@ pub struct Publish {
 
 rpc_group!(pub struct Conformance {
     Echo, Add, Void, Fail, Die, Crash, StreamCount, StreamEach, StreamFail, StreamEmpty, StreamNever,
-    SlowEnsuring, SlowScoped, Uninterruptible, Wait, Release, Record, GetLog, Headers, Span, WhoAmI,
-    GetConfig, Subscribe, Publish,
+    SlowEnsuring, SlowScoped, Uninterruptible, Wait, Release, Record, GetLog, Headers, Span, Propagate,
+    WhoAmI, GetConfig, Subscribe, Publish,
 });

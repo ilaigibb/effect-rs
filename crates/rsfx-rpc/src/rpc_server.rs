@@ -693,6 +693,7 @@ impl Connection {
             ),
         };
         let outcome_span = tracing_span.clone();
+        let context_span = context.span.clone();
         let semaphore = inner.semaphore.clone();
         let body = {
             let conn = Arc::clone(conn);
@@ -723,6 +724,14 @@ impl Connection {
                 }
             }
             .instrument(tracing_span)
+        };
+        // Calls the handler makes continue its span, as in an Effect handler.
+        let span = context_span;
+        let body = async move {
+            match span {
+                Some(span) => rsfx::tracer::with_span(span, body).await,
+                None => body.await,
+            }
         };
         // In test mode a unary request keeps the program busy until its Exit is sent, unless it
         // sleeps on the clock. A stream's fiber is busy only while it runs.
@@ -946,10 +955,8 @@ impl RpcContext {
     }
 
     /// The request's span, unless the server runs with `disable_tracing`. Its parent is the
-    /// client's span when the transport propagated one. Pass it as [`CallOptions::parent`] to
-    /// continue the trace in calls the handler makes.
-    ///
-    /// [`CallOptions::parent`]: crate::CallOptions::parent
+    /// client's span when the transport propagated one. The handler runs inside it, so its
+    /// [`rsfx::tracer::current_span`] and the calls it makes continue the trace.
     pub fn span(&self) -> Option<&Span> {
         self.span.as_ref()
     }

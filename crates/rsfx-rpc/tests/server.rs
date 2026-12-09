@@ -21,7 +21,11 @@ struct GetNote {
 #[derive(Debug, Serialize, Deserialize)]
 struct Traced {}
 
-rpc_group!(struct Notes { GetNote, Traced });
+#[rpc(tag = "notes.traceparent", success = Option<String>)]
+#[derive(Debug, Serialize, Deserialize)]
+struct Traceparent {}
+
+rpc_group!(struct Notes { GetNote, Traced, Traceparent });
 
 /// Authorizes by the decoded payload, as t3code's scope middleware does.
 struct PublicOnly;
@@ -42,6 +46,10 @@ fn server(options: RpcServerOptions) -> RpcServer {
     RpcServer::builder::<Notes>()
         .handle(|GetNote { id }, _| async move { Ok(format!("note {id}")) })
         .handle(|Traced {}, context| async move { Ok(context.span().is_some()) })
+        // Over HTTP the POST's headers come before the request's own.
+        .handle(|Traceparent {}, context| async move {
+            Ok(context.headers().get("traceparent").map(str::to_owned))
+        })
         .middleware_for::<GetNote>(PublicOnly)
         .options(options)
         .build()
@@ -74,6 +82,32 @@ async fn disable_tracing_leaves_requests_without_a_span() {
     assert_eq!(untraced.call(Traced {}).await, Ok(false));
 }
 
+/// Effect's HTTP protocol drops the span in the request body, so the parent must reach the
+/// server as `traceparent`, as it does from Effect's client.
+#[tokio::test]
+async fn an_http_call_sends_its_parent_as_traceparent() {
+    use rsfx::tracer::Span;
+    use rsfx_rpc::http::http::Method;
+    use rsfx_rpc::http::{HttpRouter, HttpServer};
+    use rsfx_rpc::{CallOptions, RpcSerialization};
+
+    let handler = server(RpcServerOptions::default()).http_handler(RpcSerialization::Json);
+    let router = HttpRouter::new()
+        .add(Method::POST, "/http", handler)
+        .unwrap();
+    let http = HttpServer::bind("127.0.0.1:0").await.unwrap();
+    let address = http.local_addr().unwrap();
+    tokio::spawn(http.serve(router));
+    let client =
+        RpcClient::<Notes>::http(&format!("http://{address}/http"), RpcSerialization::Json)
+            .unwrap();
+    let parent = Span::root();
+    let options = CallOptions::default().parent(parent.clone());
+    let traceparent = client.call_with(Traceparent {}, options).await.unwrap();
+    let trace_id = traceparent.as_deref().and_then(|value| value.split('-').nth(1));
+    assert_eq!(trace_id, Some(parent.trace_id.as_str()));
+}
+
 /// A server per websocket, built for the caller its `authorization` names, served over sockets
 /// a byte-copying proxy hands over.
 #[tokio::test]
@@ -98,6 +132,7 @@ async fn per_client_servers_behind_a_proxy() {
                     async move { Ok(format!("{user}'s note {id}")) }
                 })
                 .handle(|Traced {}, _| async { Ok(false) })
+                .handle(|Traceparent {}, _| async { Ok(None) })
                 .build()
                 .unwrap())
         }

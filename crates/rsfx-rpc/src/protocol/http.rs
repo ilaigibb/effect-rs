@@ -14,6 +14,7 @@ use std::sync::Arc;
 use rsfx_http::http::request::Parts;
 use rsfx_http::http::{Extensions, HeaderMap, Request, Response, StatusCode, Uri};
 use rsfx_http::{Body, Bytes, Handler, HttpClient, empty_response};
+use rsfx::tracer::{self, Span};
 use serde_json::{Value, json};
 
 use crate::rpc_client::{Dispatcher, Transport};
@@ -178,7 +179,9 @@ impl Transport for HttpTransport {
         let serialization = self.serialization;
         let headers = self.headers.clone();
         let dispatcher = self.dispatcher.clone();
-        Box::pin(async move {
+        // Effect's HTTP server ignores the request's span, so `traceparent` carries it instead.
+        let span = request_span(&message);
+        let exchange = async move {
             let request_id = message.get("id").and_then(RequestId::from_value);
             match exchange(&client, uri, serialization, &headers, &dispatcher, &message).await? {
                 Exchange::Empty => protocol_error("Received empty HTTP response from RPC server"),
@@ -189,12 +192,29 @@ impl Transport for HttpTransport {
                 }
                 Exchange::Finished(_) => Ok(()),
             }
+        };
+        Box::pin(async move {
+            match span {
+                Some(span) => tracer::with_span(span, exchange).await,
+                None => exchange.await,
+            }
         })
     }
 
     fn supports_ack(&self) -> bool {
         false
     }
+}
+
+/// The span a request's envelope carries, which the client made for the call.
+fn request_span(request: &Value) -> Option<Span> {
+    let field = |name| request.get(name).and_then(Value::as_str).map(str::to_owned);
+    Some(Span {
+        trace_id: field("traceId")?,
+        span_id: field("spanId")?,
+        sampled: request.get("sampled").and_then(Value::as_bool).unwrap_or(true),
+        parent_span_id: None,
+    })
 }
 
 fn protocol_error(message: &str) -> Result<(), RpcClientError> {

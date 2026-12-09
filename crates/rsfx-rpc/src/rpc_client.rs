@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use futures_util::Stream;
-use rsfx::tracer::Span;
+use rsfx::tracer::{self, Span};
 use rsfx::{Cause, Defect, Exit, Reason};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
@@ -66,8 +66,9 @@ impl<E: fmt::Debug> std::error::Error for RpcError<E> {}
 #[derive(Debug, Clone, Default)]
 pub struct CallOptions {
     pub headers: Headers,
-    /// The span to continue. Without one the call starts a new trace, as Effect's client does
-    /// when no span is active.
+    /// The span to continue. Without one the call continues the
+    /// [current span](rsfx::tracer::current_span), or starts a new trace when there is none, as
+    /// Effect's client does.
     pub parent: Option<Span>,
 }
 
@@ -414,7 +415,10 @@ impl<G: RpcGroup> RpcClient<G> {
             )))
         })?;
         let id = RequestId::from(self.inner.next_id.fetch_add(1, Ordering::Relaxed));
-        let span = options.parent.as_ref().map_or_else(Span::root, Span::child);
+        let span = options
+            .parent
+            .or_else(tracer::current_span)
+            .map_or_else(Span::root, |parent| parent.child());
         // Key order matches what Effect's client writes.
         let mut request = Map::new();
         request.insert("_tag".into(), "Request".into());

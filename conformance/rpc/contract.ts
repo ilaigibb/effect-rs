@@ -66,6 +66,12 @@ export const ConformanceRpcs = RpcGroup.make(
       sampled: Schema.Boolean,
     }),
   }),
+  // Calls `Span` on the Effect server at `rpc` over websockets and GETs `api`, an Effect HttpApi
+  // that answers with its span's trace id, reporting the trace each hop saw.
+  Rpc.make("Propagate", {
+    payload: { rpc: Schema.String, api: Schema.String },
+    success: Schema.Struct({ handler: Schema.String, rpc: Schema.String, api: Schema.String }),
+  }),
   Rpc.make("WhoAmI", { success: Schema.String }).middleware(AuthMiddleware),
   // Tags are any string, payloads may be empty structs, as in t3code.
   Rpc.make("server.getConfig", { payload: Schema.Struct({}) }),
