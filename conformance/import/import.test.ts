@@ -6,12 +6,16 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DateTime, Schema } from "effect";
+import { NodeServices } from "@effect/platform-node";
+import { RustProgram } from "@rsfx/testing";
+import { DateTime, Deferred, Effect, Schema, type Scope, Stream } from "effect";
+import { RpcClient } from "effect/rpc";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { canonicalWindow, compare, runCase } from "../rpc/probe.ts";
 import { TodoId } from "./contracts/src/ids.ts";
 import { Todo, TodoEvent, TodoNotFound, TodoPriority } from "./contracts/src/todos.ts";
-import { LOCKED, runCalls, runMixedCalls, SEEDED, UNKNOWN, type Line } from "./rpc/calls.ts";
+import { TodoRpcGroup } from "./contracts/src/rpc.ts";
+import { calls, LOCKED, runCalls, runMixedCalls, SEEDED, UNKNOWN, type Line } from "./rpc/calls.ts";
 
 const workspace = import.meta.dirname;
 const exe = process.platform === "win32" ? ".exe" : "";
@@ -588,4 +592,41 @@ describe("the rsfx command", () => {
       writeFileSync(join(workspace, "Cargo.lock"), lock);
     }
   }, 600_000);
+});
+
+describe("RustProgram runs the Rust server as an app's test would", () => {
+  const todoRpc = RustProgram.make({
+    command: join(workspace, "target", "debug", `todo-rpc${exe}`),
+    args: ["serve", "json"],
+  });
+  const run = <A, E>(effect: Effect.Effect<A, E, NodeServices.NodeServices | Scope.Scope>) =>
+    Effect.runPromise(effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer)));
+
+  it("Effect's client gets what it gets over a plain socket", () =>
+    run(
+      Effect.gen(function* () {
+        const program = yield* todoRpc;
+        const client = yield* program.client(TodoRpcGroup);
+        const lines = yield* Effect.forEach(calls(client, true), (call) => call());
+        const port = Number((yield* program.address).split(":").pop());
+        expect(lines).toEqual(yield* Effect.promise(() => runCalls(port, "websocket", "json")));
+      }),
+    ));
+
+  it("stop waits until shutdown_signal has stopped the server and its handlers", () =>
+    run(
+      Effect.gen(function* () {
+        const program = yield* todoRpc;
+        const client = yield* program.client(TodoRpcGroup);
+        const feeding = yield* Deferred.make<void>();
+        // An endless stream: only the server stopping ends it.
+        const feed = Stream.runForEach(client["todos.feed"]({}), () =>
+          Deferred.succeed(feeding, undefined),
+        );
+        yield* Effect.forkScoped(RpcClient.withHeaders(feed, { "x-user": "ann" }));
+        yield* Deferred.await(feeding);
+        yield* program.stop;
+        expect(yield* program.output).toContain('{"cleaned":"feed"}');
+      }),
+    ));
 });

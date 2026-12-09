@@ -47,6 +47,16 @@ fn seeded() -> Todo {
     }
 }
 
+/// Prints `{"cleaned":name}` once the server drops what owns it, so a test that stops this program
+/// sees its handlers' cleanup.
+struct Cleanup(&'static str);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        println!("{{\"cleaned\":\"{}\"}}", self.0);
+    }
+}
+
 /// The group's `TodoAuth` middleware: a request without `x-user` fails.
 struct Auth;
 
@@ -125,7 +135,12 @@ fn server() -> RpcServer {
             stream::iter(events)
         })
         .handle_stream(|_: TodosFeed, _| {
-            stream::iter([Ok(TodoEvent::Deleted { id: id(SEEDED) })]).chain(stream::pending())
+            let cleanup = Cleanup("feed");
+            stream::iter([Ok(TodoEvent::Deleted { id: id(SEEDED) })])
+                .chain(stream::pending())
+                .inspect(move |_| {
+                    let _ = &cleanup;
+                })
         })
         .handle(|_: ServerGetConfig, _| async {
             Ok(ServerGetConfigSuccess {
@@ -153,7 +168,12 @@ async fn serve(serialization: RpcSerialization) -> std::io::Result<()> {
         .add(Method::GET, "/rpc", server.websocket_handler(serialization))
         .and_then(|router| router.add(Method::POST, "/http", server.http_handler(serialization)))
         .expect("valid routes");
-    HttpServer::from_listener(listener).serve(router).await
+    tokio::select! {
+        served = HttpServer::from_listener(listener).serve(router) => served?,
+        () = rsfx::shutdown_signal() => {}
+    }
+    server.shutdown().await;
+    Ok(())
 }
 
 fn failure<E: Serialize + Debug>(line: &mut Value, error: RpcError<E>) {
