@@ -393,7 +393,6 @@ describe("a name Rust cannot make imports, and fails where it is used", () => {
     ],
     ["rpc_handler", ...renameRpc],
     ["rpc_call", ...renameRpc],
-    ["group", `\`ClashingRpcs\` from \`@acme/contracts/src/rpc.ts\` ${clash[0]}`, clash[1]],
     ["group_rpc", `\`TodosGet\` from \`@acme/contracts/src/rpc.ts\` ${clash[0]}`, clash[1]],
   ];
   interface Diagnostic {
@@ -548,7 +547,7 @@ describe("the rsfx command", () => {
   it("check fails on imports that do not resolve and warns of what Rust cannot make, without rustc", () => {
     const check = spawnSync(rsfx, ["check"], { cwd: workspace, env, encoding: "utf8" });
     expect(check.status).toBe(1);
-    expect(check.stdout).toMatch(/39 imported names, 6 problems, 13 cannot be used in Rust/);
+    expect(check.stdout).toMatch(/39 imported names, 6 problems, 14 cannot be used in Rust/);
     expect(check.stdout).toMatch(/^\S*import-errors\S*: `Todos` is not exported by/m);
     expect(check.stdout).toMatch(
       /^warning: \S*unusable\S*: `slugify` cannot be used in Rust: it is a function/m,

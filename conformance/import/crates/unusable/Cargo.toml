@@ -18,7 +18,6 @@ rpc_client_middleware = []
 rpc_defect = []
 rpc_handler = []
 rpc_call = []
-group = []
 group_rpc = []
 
 [dependencies]

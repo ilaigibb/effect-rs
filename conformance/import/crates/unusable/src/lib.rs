@@ -42,8 +42,5 @@ fn rpc_handler() { let _ = RpcServer::builder::<MixedRpcs>().handle(|mixed_rpcs:
 #[cfg(feature = "rpc_call")]
 async fn rpc_call(client: RpcClient<MixedRpcs>) { let _ = client.call(mixed_rpcs::MixedRename(())).await; }
 
-#[cfg(feature = "group")]
-fn group() -> RpcServer { RpcServer::builder::<ClashingRpcs>().build().unwrap() }
-
 #[cfg(feature = "group_rpc")]
 fn group_rpc(_: clashing_rpcs::TodosGet) {}

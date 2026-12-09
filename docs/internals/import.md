@@ -36,7 +36,7 @@ Something Rust cannot make (a JavaScript filter, a function, a client-side middl
 
 A placeholder is `pub struct Name(pub ()) where for<'a> &'a (): NameCannotCross;`, with the reason in the trait's `#[diagnostic::on_unimplemented]`. A bound that names no generic is checked where the struct is defined, so a plain `(): NameCannotCross` would fail the cache crate. A higher-ranked one is checked only where the type is used, as a type, a value, a constructor or a pattern alike. A type alias to an unimplemented associated type looks simpler, but rustc rejects an alias in a tuple-struct pattern, which is how handlers take their payload, before it reads our message.
 
-A group always imports. An RPC Rust cannot make is a placeholder in the group's module, so a handler or call for it fails where it is written, and the group's `rpc_group!` lists it as `unusable`. Clients call the rest. A server's `build()` fails while the list is not empty, naming each RPC and why, because Effect's callers would otherwise meet a missing RPC at runtime. A whole group is a placeholder only when its RPCs cannot be named: two tags that need one Rust type.
+A group always imports. An RPC Rust cannot make is a placeholder in the group's module, so a handler or call for it fails where it is written, and the group's `rpc_group!` lists it as `unusable`. Clients call the rest. A server's `build()` fails while the list is not empty, naming each RPC and why, because Effect's callers would otherwise meet a missing RPC at runtime. Two RPCs whose tags need one Rust type are both unusable and share one placeholder, whose message names both tags.
 
 ## What rustc decides
 

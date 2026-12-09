@@ -109,13 +109,17 @@ pub fn generate(world: &World, cache: &Path) -> Result<Generated, String> {
                     .map(drop)
                     .map_err(|errors| join_errors(&errors))
             }
-            ItemKind::RpcGroup { rpcs } => group_names(rpcs).map(|()| {
-                let problems = rpcs
-                    .iter()
-                    .map(|rpc| rpc_problem(rpc, &representations, &mut document))
+            ItemKind::RpcGroup { rpcs } => {
+                let problems = name_problems(rpcs)
+                    .into_iter()
+                    .zip(rpcs)
+                    .map(|(problem, rpc)| {
+                        problem.or_else(|| rpc_problem(rpc, &representations, &mut document))
+                    })
                     .collect();
                 rpc_problems.insert(index, problems);
-            }),
+                Ok(())
+            }
             ItemKind::Constant { value } => constant(&item.name, value).map(drop),
         };
         if let Err(reason) = result {
@@ -730,11 +734,7 @@ fn placeholder(name: &str, from: &str, reason: &str) -> String {
 /// The module of a group that cannot cross: a placeholder for each RPC, failing with the group's
 /// reason.
 fn unusable_group_module(name: &str, rpcs: &[RpcItem], from: &str, reason: &str) -> String {
-    let mut names: Vec<String> = rpcs
-        .iter()
-        .map(|rpc| codegen::pascal_case(&rpc.tag))
-        .filter(|name| is_ident(name))
-        .collect();
+    let mut names: Vec<String> = rpcs.iter().filter_map(|rpc| rpc_type(&rpc.tag)).collect();
     names.sort();
     names.dedup();
     let body: Vec<String> = names
@@ -748,13 +748,8 @@ fn unusable_group_module(name: &str, rpcs: &[RpcItem], from: &str, reason: &str)
 fn indent(code: &str) -> String {
     code.lines()
         .map(|line| match line.is_empty() {
-            true => "
-"
-            .to_string(),
-            false => format!(
-                "    {line}
-"
-            ),
+            true => "\n".to_string(),
+            false => format!("    {line}\n"),
         })
         .collect()
 }
@@ -787,32 +782,54 @@ const PRELUDE_TYPES: &[&str] = &[
     "Option", "Some", "None", "Result", "Ok", "Err", "Vec", "Box", "String", "Self",
 ];
 
-/// Why a group cannot cross, if it cannot: an RPC whose tag is no Rust type name, or two RPCs
-/// that need one.
-fn group_names(rpcs: &[RpcItem]) -> Result<(), String> {
-    let mut taken: HashMap<String, &str> = HashMap::new();
-    for rpc in rpcs {
-        let name = codegen::pascal_case(&rpc.tag);
-        if !is_ident(&name) || PRELUDE_TYPES.contains(&name.as_str()) {
-            return Err(format!(
-                "the RPC `{}` would be the Rust type `{name}`, which Rust cannot use. Fix: rename the tag",
-                rpc.tag
-            ));
-        }
-        for name in [
-            name.clone(),
-            format!("{name}Success"),
-            format!("{name}Error"),
-        ] {
-            if let Some(other) = taken.insert(name.clone(), &rpc.tag) {
-                return Err(format!(
-                    "the RPCs `{other}` and `{}` both need the Rust type `{name}`. Fix: rename one of the tags",
-                    rpc.tag
-                ));
+/// An RPC's Rust type, unless its tag makes no name the generated code can use.
+fn rpc_type(tag: &str) -> Option<String> {
+    let name = codegen::pascal_case(tag);
+    (is_ident(&name) && !PRELUDE_TYPES.contains(&name.as_str())).then_some(name)
+}
+
+/// For each RPC, why its tag gives it no Rust name of its own: no usable name, or a name another
+/// RPC in the group needs too. Clashing RPCs share one placeholder, whose message names them all.
+fn name_problems(rpcs: &[RpcItem]) -> Vec<Option<String>> {
+    let mut needs: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (index, rpc) in rpcs.iter().enumerate() {
+        if let Some(name) = rpc_type(&rpc.tag) {
+            for name in [format!("{name}Success"), format!("{name}Error"), name] {
+                needs.entry(name).or_default().push(index);
             }
         }
     }
-    Ok(())
+    let mut problems: Vec<Option<String>> = rpcs
+        .iter()
+        .map(|rpc| match rpc_type(&rpc.tag) {
+            Some(_) => None,
+            None => Some(format!(
+                "the RPC `{}` would be the Rust type `{}`, which Rust cannot use. Fix: rename the tag",
+                rpc.tag,
+                codegen::pascal_case(&rpc.tag)
+            )),
+        })
+        .collect();
+    for (name, users) in needs.into_iter().filter(|(_, users)| users.len() > 1) {
+        let tags: Vec<String> = users
+            .iter()
+            .map(|&user| format!("`{}`", rpcs[user].tag))
+            .collect();
+        let problem = format!(
+            "the RPCs {} all need the Rust type `{name}`. Fix: rename all but one of the tags",
+            tags.join(", ")
+        );
+        let problem = match tags.as_slice() {
+            [a, b] => format!(
+                "the RPCs {a} and {b} both need the Rust type `{name}`. Fix: rename one of the tags"
+            ),
+            _ => problem,
+        };
+        for user in users {
+            problems[user].get_or_insert_with(|| problem.clone());
+        }
+    }
+    problems
 }
 
 /// Why an RPC cannot cross, if it cannot. Its parts are generated alone, with everything they
@@ -908,13 +925,14 @@ fn group_source(
     let mut items = String::new();
     let mut members = Vec::new();
     let mut unusable = Vec::new();
+    let mut placeholders = HashSet::new();
     for (rpc, problem) in rpcs.iter().zip(problems) {
         if let Some(problem) = problem {
-            let _ = write!(
-                items,
-                "\n{}",
-                placeholder(&codegen::pascal_case(&rpc.tag), from, problem)
-            );
+            if let Some(name) = rpc_type(&rpc.tag)
+                && placeholders.insert(name.clone())
+            {
+                let _ = write!(items, "\n{}", placeholder(&name, from, problem));
+            }
             unusable.push(format!("{:?} => {:?}", rpc.tag, problem));
         }
     }
@@ -1296,6 +1314,28 @@ mod tests {
         assert_eq!(
             split_key("contracts/src/todos.ts"),
             ("contracts", "src/todos.ts")
+        );
+    }
+
+    #[test]
+    fn only_rpcs_that_clash_lose_their_names() {
+        let rpc = |tag: &str| RpcItem {
+            tag: tag.into(),
+            stream: false,
+            payload: None,
+            success: None,
+            error: None,
+            problem: None,
+        };
+        let clash = "the RPCs `todos.get` and `todos_get` both need the Rust type `TodosGet`. Fix: rename one of the tags";
+        assert_eq!(
+            name_problems(&[rpc("todos.get"), rpc("todos.list"), rpc("todos_get"), rpc("Vec")]),
+            [
+                Some(clash.to_string()),
+                None,
+                Some(clash.to_string()),
+                Some("the RPC `Vec` would be the Rust type `Vec`, which Rust cannot use. Fix: rename the tag".to_string()),
+            ]
         );
     }
 
