@@ -12,7 +12,7 @@ Generic code cannot name `&mut DB::Connection: Executor` without the bound sprea
 
 ## Rollback before the cancel completes
 
-sqlx rolls back a dropped transaction by queueing the `ROLLBACK` on the connection; the drop returns before the database has run it. `with_transaction` instead keeps the open transaction in a slot that the body borrows and an [`ensuring`](../../crates/rsfx-core/src/fiber.rs) finalizer owns. An interrupted fiber drops the body, then runs the finalizer, which rolls back, and only then reports its exit. Commit and the error-path rollback run `uninterruptible`. Outside a fiber (a losing `select!` branch), the finalizer is detached onto the runtime, so the rollback still runs but nothing waits for it.
+sqlx rolls back a dropped transaction by queueing the `ROLLBACK` on the connection; the drop returns before the database has run it. `with_transaction` instead keeps the open transaction in a slot that the body borrows and an [`ensuring`](../../crates/rsfx-core/src/fiber.rs) finalizer owns. An interrupted fiber drops the body, then runs the finalizer, which rolls back, and only then reports its exit. `BEGIN`, commit and the error-path rollback run `uninterruptible`; only waiting for a connection can be interrupted, as in Effect. Outside a fiber (a losing `select!` branch), the finalizer is detached onto the runtime, so the rollback still runs but nothing waits for it.
 
 ## Rows are JSON before they are contracts
 
@@ -21,5 +21,5 @@ sqlx rolls back a dropped transaction by queueing the `ROLLBACK` on the connecti
 ## Accepted gaps
 
 - Every statement error has the message `Failed to execute statement` and operation `execute`. `node:sqlite` prepares and runs in two calls and says `Failed to prepare statement` for a syntax error; sqlx does both in one and does not say which failed. The reason, constraint and the database's message match.
-- `with_transaction` does not nest. Effect turns an inner `withTransaction` into a savepoint; here the inner call takes another connection, which on SQLite waits for the outer one's write lock.
+- Inside a transaction body, Effect runs the client's statements in the transaction and turns an inner `withTransaction` into a savepoint. Here the body's statements go through `&mut *tx`, and a statement or transaction on the client itself dies with a message naming the fix: it would take another connection and wait on the transaction's write lock. Routing it would mean sharing the borrowed connection behind a lock for every statement.
 - `SqlResolver`, `SqlStream`, `SqlModel` and the statement template are not ported. sqlx streams rows already, and the others have not been needed.

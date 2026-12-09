@@ -33,9 +33,10 @@ pub trait Dialect: Database {
     /// Effect `Migrator`'s `CREATE TABLE` for its table in this dialect.
     fn create_migrations_table(table: &str) -> String;
 
-    /// An identifier quoted as Effect's compiler quotes it.
+    /// An identifier quoted as Effect's compiler quotes it: `a.b` is `"a"."b"`.
     fn quote_identifier(name: &str) -> String {
-        format!("\"{}\"", name.replace('"', "\"\""))
+        let quoted = name.replace('"', "\"\"").replace('.', "\".\"");
+        format!("\"{quoted}\"")
     }
 }
 

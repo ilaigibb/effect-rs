@@ -14,7 +14,10 @@ struct TempDb(PathBuf);
 impl TempDb {
     fn new(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!("rsfx-sql-{name}-{}.db", std::process::id()));
-        Self(path)
+        // A process with the same id may have left one behind.
+        let db = Self(path);
+        db.remove();
+        db
     }
 
     /// A client that fails at once on a locked database instead of waiting.
@@ -29,11 +32,17 @@ impl TempDb {
     }
 }
 
-impl Drop for TempDb {
-    fn drop(&mut self) {
+impl TempDb {
+    fn remove(&self) {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
         }
+    }
+}
+
+impl Drop for TempDb {
+    fn drop(&mut self) {
+        self.remove();
     }
 }
 
@@ -53,10 +62,14 @@ async fn setup(db: &TempDb) -> SqliteClient {
     sql
 }
 
+/// SQLite cannot stop a running statement, so the interrupt arrives while the connection is
+/// still busy with a long query and has the `ROLLBACK` queued behind it. A rollback that is only
+/// queued, as sqlx's drop does it, still holds the write lock when the interrupt returns.
 #[tokio::test]
 async fn an_interrupted_transaction_has_rolled_back_when_the_interrupt_completes() {
     let db = TempDb::new("interrupt");
     let sql = setup(&db).await;
+    let other = db.client().await;
     let (inserted_tx, inserted) = tokio::sync::oneshot::channel();
     let fiber = Fiber::spawn({
         let sql = sql.clone();
@@ -66,24 +79,46 @@ async fn an_interrupted_transaction_has_rolled_back_when_the_interrupt_completes
                     .execute(&mut *tx)
                     .await?;
                 inserted_tx.send(()).unwrap();
+                sqlx::query(
+                    "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 5000000) \
+                     SELECT count(*) FROM n",
+                )
+                .execute(&mut *tx)
+                .await?;
                 std::future::pending::<()>().await;
                 Ok::<_, SqlError>(())
             })
             .await
         }
     });
+    // On this single-threaded runtime the long query has reached the connection by now.
     inserted.await.unwrap();
     assert!(matches!(fiber.interrupt().await, Exit::Failure { .. }));
 
-    // Another connection, which never waits on a lock, can write at once: the interrupted
-    // transaction holds no lock and left nothing behind.
-    let other = db.client().await;
-    assert_eq!(count(&other).await, 0);
+    // `other` never waits on a lock: it can write only if the rollback has already run.
     sqlx::query("INSERT INTO todos (title) VALUES ('next')")
         .execute(&other)
         .await
         .unwrap();
     assert_eq!(count(&other).await, 1);
+}
+
+#[tokio::test]
+async fn the_client_inside_its_own_transaction_fails_loudly() {
+    let db = TempDb::new("inside");
+    let sql = setup(&db).await;
+    let fiber = Fiber::spawn({
+        let sql = sql.clone();
+        async move {
+            let outer = sql.clone();
+            sql.with_transaction(async |_| Ok::<_, SqlError>(count(&outer).await))
+                .await
+        }
+    });
+    let Exit::Failure { cause } = fiber.join().await else {
+        panic!("a query on the client inside its transaction must not run");
+    };
+    assert!(format!("{cause:?}").contains("&mut *tx"), "{cause:?}");
 }
 
 #[tokio::test]

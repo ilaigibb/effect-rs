@@ -32,9 +32,13 @@ pub async fn make(config: SqliteClientConfig) -> Result<SqliteClient, SqlError> 
     if !config.disable_wal && !config.readonly {
         options = options.journal_mode(SqliteJournalMode::Wal);
     }
-    // Every connection to `:memory:` is a database of its own.
+    // Every connection to `:memory:` is a database of its own, so the client keeps one for life.
     let pool = match config.filename.as_os_str() == ":memory:" {
-        true => SqlitePoolOptions::new().max_connections(1),
+        true => SqlitePoolOptions::new()
+            .max_connections(1)
+            .min_connections(1)
+            .idle_timeout(None)
+            .max_lifetime(None),
         false => SqlitePoolOptions::new(),
     };
     let pool = pool

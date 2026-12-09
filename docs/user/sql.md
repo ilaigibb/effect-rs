@@ -58,7 +58,7 @@ let id = sql
     .await?;
 ```
 
-It commits when the body returns `Ok` and rolls back when it returns `Err`. Inside an RPC handler, a cancelled call waits for the rollback before it reports back. Run every query of the transaction on `&mut *tx`: a query on `&sql` inside the body takes another connection, outside the transaction. Transactions do not nest.
+It commits when the body returns `Ok` and rolls back when it returns `Err`. Inside an RPC handler, a cancelled call waits for the rollback before it reports back. Run every query of the transaction on `&mut *tx`. A query or another `with_transaction` on the same client inside the body fails the fiber with a defect that says so: it would run outside the transaction and wait on its lock. Transactions do not nest.
 
 Coming from `pool.begin()`: move the statements between `begin` and `commit` into the body, and change `&mut sqlx::Transaction<'_, Sqlite>` parameters to `&mut rsfx::sql::Transaction<Sqlite>`.
 

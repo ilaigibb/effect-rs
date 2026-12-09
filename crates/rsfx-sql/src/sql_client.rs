@@ -23,6 +23,13 @@ use crate::statement::{self, Dialect, Step};
 pub struct SqlClient<DB: Dialect> {
     pool: Pool<DB>,
     begin: SqlStr,
+    /// Shared by clones, so a clone is the same client.
+    identity: Arc<()>,
+}
+
+tokio::task_local! {
+    /// The client whose transaction body this task is running.
+    static IN_TRANSACTION: usize;
 }
 
 impl<DB: Dialect> SqlClient<DB> {
@@ -31,6 +38,22 @@ impl<DB: Dialect> SqlClient<DB> {
         Self {
             pool,
             begin: "BEGIN".into_sql_str(),
+            identity: Arc::new(()),
+        }
+    }
+
+    fn id(&self) -> usize {
+        Arc::as_ptr(&self.identity) as usize
+    }
+
+    /// Effect runs a client's statements inside its open transaction; here they would take
+    /// another connection and wait on the transaction's lock, so they fail loudly instead.
+    fn assert_outside_transaction(&self) {
+        if IN_TRANSACTION.try_with(|id| *id == self.id()) == Ok(true) {
+            rsfx::die(rsfx::Defect::error(
+                "SqlError",
+                "a statement or transaction on the client inside its own `with_transaction` runs outside the transaction; run it on the body's `&mut *tx` instead",
+            ));
         }
     }
 
@@ -62,6 +85,7 @@ impl<DB: Dialect> SqlClient<DB> {
     where
         E: From<SqlError>,
     {
+        self.assert_outside_transaction();
         let span = statement::child_span();
         let tracing_span = tracing::info_span!(
             "sql.transaction",
@@ -73,8 +97,11 @@ impl<DB: Dialect> SqlClient<DB> {
             parent_span_id = span.parent_span_id.as_deref(),
         );
         let run = async {
-            let transaction =
-                control::<DB, _>("BEGIN", self.pool.begin_with(self.begin.clone())).await?;
+            // Waiting for a connection can be interrupted; BEGIN cannot, as in Effect, so an
+            // interrupt never leaves sqlx to finish a BEGIN and roll it back after we return.
+            let connection = self.pool.acquire().await.map_err(SqlError::from)?;
+            let begin = sqlx::Transaction::begin(connection, Some(self.begin.clone()));
+            let transaction = rsfx::uninterruptible(control::<DB, _>("BEGIN", begin)).await?;
             let slot = Arc::new(Mutex::new(Some(transaction)));
             let connection = Arc::clone(&slot)
                 .try_lock_owned()
@@ -85,9 +112,10 @@ impl<DB: Dialect> SqlClient<DB> {
                     rollback(transaction).await;
                 }
             };
+            let id = self.id();
             let body = async move {
                 let mut transaction = Transaction { connection };
-                let exit = body(&mut transaction).await;
+                let exit = IN_TRANSACTION.scope(id, body(&mut transaction)).await;
                 let inner = transaction
                     .connection
                     .take()
@@ -156,6 +184,7 @@ impl<DB: Dialect> Clone for SqlClient<DB> {
         Self {
             pool: self.pool.clone(),
             begin: self.begin.clone(),
+            identity: Arc::clone(&self.identity),
         }
     }
 }
@@ -198,6 +227,7 @@ impl<'c, DB: Dialect> Executor<'c> for &'c SqlClient<DB> {
         'c: 'e,
         E: 'q + Execute<'q, DB>,
     {
+        self.assert_outside_transaction();
         statement::fetch_many(DB::pool(&self.pool), query)
     }
 
@@ -209,6 +239,7 @@ impl<'c, DB: Dialect> Executor<'c> for &'c SqlClient<DB> {
         'c: 'e,
         E: 'q + Execute<'q, DB>,
     {
+        self.assert_outside_transaction();
         statement::fetch_optional(DB::pool(&self.pool), query)
     }
 

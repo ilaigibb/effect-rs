@@ -241,7 +241,12 @@ pub fn from_file_system(
         cause: Some(Box::new(error)),
     })?;
     let mut resolved = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry.map_err(|error| MigrationError {
+            kind: MigrationErrorKind::Failed,
+            message: "Failed to read migrations directory".to_owned(),
+            cause: Some(Box::new(error)),
+        })?;
         let file_name = entry.file_name();
         let Some((id, name)) = file_name
             .to_str()
@@ -269,7 +274,13 @@ pub fn from_file_system(
 /// `<digits>_<name>` into its id and name.
 fn split_key(key: &str) -> Option<(i64, &str)> {
     let (id, name) = key.split_once('_')?;
-    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) || name.is_empty() {
+    // Effect's `.` matches no line terminator.
+    let line_break = |c: char| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}');
+    if id.is_empty()
+        || !id.bytes().all(|byte| byte.is_ascii_digit())
+        || name.is_empty()
+        || name.contains(line_break)
+    {
         return None;
     }
     Some((id.parse().ok()?, name))
