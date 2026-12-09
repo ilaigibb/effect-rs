@@ -249,3 +249,25 @@ async fn a_fiber_runs_in_the_span_it_was_started_in() {
     .await;
     assert_eq!(fiber.join().await, Exit::succeed(Some(span)));
 }
+
+/// Effect runs an interrupted fiber's finalizers in the span its `ensuring` was in.
+#[tokio::test]
+async fn an_interrupted_finalizer_runs_in_the_span_it_was_registered_in() {
+    let (outer, inner) = (Span::root(), Span::root());
+    let (started_tx, started) = oneshot::channel();
+    let (done_tx, done) = oneshot::channel();
+    let body = tracer::with_span(
+        inner.clone(),
+        ensuring(
+            async move {
+                started_tx.send(()).unwrap();
+                never().await
+            },
+            async move { done_tx.send(tracer::current_span()).unwrap() },
+        ),
+    );
+    let fiber = tracer::with_span(outer, async { Fiber::spawn(body) }).await;
+    started.await.unwrap();
+    fiber.interrupt().await;
+    assert_eq!(done.await.unwrap(), Some(inner));
+}

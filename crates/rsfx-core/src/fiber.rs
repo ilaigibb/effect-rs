@@ -13,6 +13,7 @@ use std::task::{Context, Poll, Waker};
 
 use tokio::task::JoinHandle;
 
+use crate::tracer::{self, Span};
 use crate::{Cause, Defect, Exit};
 
 /// Effect's fiber id. Effect numbers fibers, so a Rust fiber is a number too.
@@ -36,7 +37,8 @@ struct Control {
     interrupting: AtomicBool,
     uninterruptible: AtomicUsize,
     waker: Mutex<Option<Waker>>,
-    finalizers: Mutex<Vec<Option<BoxFuture>>>,
+    /// Each with the span its `ensuring` ran in, which the fiber restores when it runs it.
+    finalizers: Mutex<Vec<Option<(BoxFuture, Option<Span>)>>>,
 }
 
 impl Control {
@@ -72,7 +74,7 @@ impl Control {
 
     fn push_finalizer(&self, finalizer: BoxFuture) -> usize {
         let mut finalizers = self.finalizers.lock().unwrap();
-        finalizers.push(Some(finalizer));
+        finalizers.push(Some((finalizer, tracer::current_span())));
         finalizers.len() - 1
     }
 
@@ -82,10 +84,10 @@ impl Control {
         while matches!(finalizers.last(), Some(None)) {
             finalizers.pop();
         }
-        finalizer
+        finalizer.map(|(finalizer, _)| finalizer)
     }
 
-    fn pop_finalizer(&self) -> Option<BoxFuture> {
+    fn pop_finalizer(&self) -> Option<(BoxFuture, Option<Span>)> {
         let mut finalizers = self.finalizers.lock().unwrap();
         while let Some(slot) = finalizers.pop() {
             if slot.is_some() {
@@ -211,11 +213,13 @@ where
     };
     // Finalizers run with interruption off, like Effect's.
     control.uninterruptible.fetch_add(1, Ordering::AcqRel);
-    while let Some(finalizer) = control.pop_finalizer() {
-        if let Err(defect) = CURRENT
-            .scope(Arc::clone(&control), CatchUnwind(finalizer))
-            .await
-        {
+    while let Some((finalizer, span)) = control.pop_finalizer() {
+        let finalizer = CURRENT.scope(Arc::clone(&control), CatchUnwind(finalizer));
+        let result = match span {
+            Some(span) => tracer::with_span(span, finalizer).await,
+            None => finalizer.await,
+        };
+        if let Err(defect) = result {
             exit = match exit {
                 Exit::Failure { cause } => Exit::Failure {
                     cause: cause.combine(Cause::die(defect)),
