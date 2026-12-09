@@ -6,7 +6,15 @@ import { RpcClient, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { ConformanceRpcs } from "./contract.ts";
-import { type SerializationName, serializationNames, type Server, startServer } from "./probe.ts";
+import {
+  compare,
+  loadCases,
+  runCase,
+  type SerializationName,
+  serializationNames,
+  type Server,
+  startServer,
+} from "./probe.ts";
 
 const serializationLayers: Record<
   SerializationName,
@@ -93,6 +101,31 @@ for (const serialization of serializationNames) {
       );
       expect(exit).toEqual(Exit.succeed(Option.some(["finalized"])));
     });
+
+    // Effect's client never batches, so this sends the batch case raw, to Effect's server and
+    // through the relay, which splits it for the server and must answer as one array again.
+    it.runIf(serialization === "jsonRpc" || serialization === "ndJsonRpc")(
+      "answers a JSON-RPC batch as Effect's server does",
+      async () => {
+        const batch = loadCases().find((testCase) => testCase.name === "json-rpc-batch");
+        if (!batch) throw new Error("the json-rpc-batch case is missing");
+        const effect = await startServer("effect", serialization);
+        try {
+          const options = { transport: "websocket", serialization } as const;
+          const [expected, relayed] = await Promise.all([
+            runCase(batch.steps, { ...options, port: effect.port }),
+            runCase(batch.steps, { ...options, port: server.port, path: "/relay" }),
+          ]);
+          expect(relayed[0]?.received).toHaveLength(1);
+          expect(
+            compare(expected, relayed, serialization, JSON.stringify(batch.steps)).diff,
+          ).toEqual([]);
+        } finally {
+          effect.stop();
+        }
+      },
+      60_000,
+    );
 
     it("interrupts what a client left running when it goes away", async () => {
       const k = key();
