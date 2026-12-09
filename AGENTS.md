@@ -78,7 +78,7 @@ Each crate mirrors one Effect package or subpath (principle 4):
 - `packages/rsfx` - the npm package `rsfx`, released with the crates at one version. Its subpaths hold the TypeScript halves, such as `rsfx/codegen`, which `import!` runs.
 - `conformance/` - TypeScript. The tests against real `effect@4.2.0`.
 - `scripts/` - TypeScript run with plain `node`. Repo tooling.
-- `.repos/` - vendored read-only references: `effect`, `tokio`, and Rust's standard library. Never edit or import from them (`vp run sync:repos` updates them; if sparse-checked-out, read via `git show origin/main:.repos/<path>`).
+- `.repos/` - vendored read-only references: `effect`, `tokio`, and Rust's standard library. Look things up in `.repos/effect` (start at `LLMS.md`) before answering about Effect. Never edit or import from them (`vp run sync:repos` updates them; if sparse-checked-out, read via `git show origin/main:.repos/<path>`).
 
 ## Taste
 
