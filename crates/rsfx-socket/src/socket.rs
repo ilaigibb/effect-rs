@@ -191,17 +191,12 @@ impl Socket {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+        use tokio_tungstenite::tungstenite::protocol::Role;
 
-        // Node's `ws`, under Effect's server, takes messages and frames up to 100 MiB.
-        const MAX_PAYLOAD: usize = 100 * 1024 * 1024;
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_PAYLOAD))
-            .max_frame_size(Some(MAX_PAYLOAD));
         let socket = tokio_tungstenite::WebSocketStream::from_raw_socket(
             upgraded,
             Role::Server,
-            Some(config),
+            Some(websocket_config(Role::Server)),
         )
         .await;
         Self::from_websocket(socket)
@@ -251,7 +246,23 @@ impl Socket {
     }
 }
 
-/// The `sec-websocket-accept` header that answers an upgrade request's `sec-websocket-key`.
+/// Size limits as Effect's Node websockets have them: its server's `ws` takes messages and frames
+/// up to 100 MiB, its client, Node's global `WebSocket`, any size.
+#[cfg(feature = "websocket")]
+fn websocket_config(
+    role: tokio_tungstenite::tungstenite::protocol::Role,
+) -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+
+    let max = match role {
+        Role::Server => Some(100 << 20),
+        Role::Client => None,
+    };
+    WebSocketConfig::default()
+        .max_message_size(max)
+        .max_frame_size(max)
+}
+
 #[cfg(feature = "tls")]
 type Tls = tokio_tungstenite::Connector;
 #[cfg(all(feature = "websocket", not(feature = "tls")))]
@@ -293,17 +304,19 @@ async fn connect_websocket(
         }
         match socket.connect(address).await {
             Ok(stream) => {
+                let config =
+                    websocket_config(tokio_tungstenite::tungstenite::protocol::Role::Client);
                 #[cfg(feature = "tls")]
                 let handshake = tokio_tungstenite::client_async_tls_with_config(
                     request,
                     stream,
-                    None,
+                    Some(config),
                     Some(tls),
                 );
                 #[cfg(not(feature = "tls"))]
                 let handshake = {
                     let () = tls;
-                    tokio_tungstenite::client_async_with_config(request, stream, None)
+                    tokio_tungstenite::client_async_with_config(request, stream, Some(config))
                 };
                 let (socket, _) = handshake.await.map_err(|e| open(&e))?;
                 return Ok(Socket::from_websocket(socket));
@@ -364,6 +377,7 @@ fn websocket_request<'a>(
     Ok(request)
 }
 
+/// The `sec-websocket-accept` header that answers an upgrade request's `sec-websocket-key`.
 #[cfg(feature = "websocket")]
 pub fn websocket_accept_key(key: &[u8]) -> String {
     tokio_tungstenite::tungstenite::handshake::derive_accept_key(key)
@@ -381,5 +395,28 @@ mod tests {
         let reader = SocketReader(Box::pin(futures_util::stream::iter(frames)));
         let text: Vec<_> = reader.text().map(Result::unwrap).collect().await;
         assert_eq!(text, ["", "é\n"]);
+    }
+
+    /// Effect's Node client, the global `WebSocket`, reads a message of any size.
+    #[cfg(feature = "websocket")]
+    #[tokio::test]
+    async fn the_websocket_client_reads_a_message_past_tungstenites_limits() {
+        const SIZE: usize = 65 << 20;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let message = tokio_tungstenite::tungstenite::Message::binary(vec![1; SIZE]);
+            socket.send(message).await.unwrap();
+        });
+        let socket = Socket::connect_websocket(&format!("ws://127.0.0.1:{port}"), [])
+            .await
+            .unwrap();
+        let (mut reader, _writer) = socket.split();
+        match reader.next().await {
+            Some(Ok(Frame::Binary(bytes))) => assert_eq!(bytes.len(), SIZE),
+            other => panic!("expected the message, got {other:?}"),
+        }
     }
 }
