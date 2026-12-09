@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/rsfx",
+    "crates/rsfx-core",
     "crates/rsfx-macros",
     "crates/rsfx-rpc",
     "crates/rsfx-socket",
@@ -22,11 +23,14 @@ repository = "https://github.com/ilaigibb/rsfx"
 homepage = "https://github.com/ilaigibb/rsfx"
 
 [workspace.dependencies]
-rsfx = { path = "crates/rsfx", version = "0.1.0" }
+# rsfx's own crates name the core `rsfx`, as users do through the facade, so code and derive
+# output read `rsfx::...` everywhere. Users depend on the facade, `crates/rsfx`, alone.
+rsfx = { package = "rsfx-core", path = "crates/rsfx-core", version = "0.1.0", default-features = false }
+rsfx-core = { path = "crates/rsfx-core", version = "0.1.0", default-features = false }
 rsfx-macros = { path = "crates/rsfx-macros", version = "0.1.0" }
 rsfx-rpc = { path = "crates/rsfx-rpc", version = "0.1.0" }
 rsfx-socket = { path = "crates/rsfx-socket", version = "0.1.0" }
-rsfx-http = { path = "crates/rsfx-http", version = "0.1.0" }
+rsfx-http = { path = "crates/rsfx-http", version = "0.1.0", default-features = false }
 rsfx-http-api = { path = "crates/rsfx-http-api", version = "0.1.0" }
 rsfx-build = { path = "crates/rsfx-build", version = "0.1.0" }
 rsfx-ts = { path = "crates/rsfx-ts", version = "0.1.0" }

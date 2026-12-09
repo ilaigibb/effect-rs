@@ -827,21 +827,20 @@ dependencies = [
 name = "rsfx"
 version = "0.1.0"
 dependencies = [
- "pin-project-lite",
- "regress",
+ "rsfx-core",
+ "rsfx-http",
+ "rsfx-http-api",
  "rsfx-macros",
- "ryu",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
+ "rsfx-rpc",
+ "rsfx-socket",
+ "rsfx-ts",
 ]
 
 [[package]]
 name = "rsfx-build"
 version = "0.1.0"
 dependencies = [
- "rsfx",
+ "rsfx-core",
  "serde",
  "serde_json",
 ]
@@ -850,9 +849,23 @@ dependencies = [
 name = "rsfx-cli"
 version = "0.1.0"
 dependencies = [
- "rsfx",
  "rsfx-build",
+ "rsfx-core",
  "serde_json",
+]
+
+[[package]]
+name = "rsfx-core"
+version = "0.1.0"
+dependencies = [
+ "pin-project-lite",
+ "regress",
+ "rsfx-macros",
+ "ryu",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -867,7 +880,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
- "rsfx",
+ "rsfx-core",
  "rsfx-socket",
  "rustls",
  "tokio",
@@ -881,7 +894,7 @@ dependencies = [
  "futures-core",
  "http",
  "http-body",
- "rsfx",
+ "rsfx-core",
  "rsfx-http",
  "rsfx-macros",
  "serde",
@@ -906,7 +919,7 @@ dependencies = [
  "futures-util",
  "quinn",
  "rcgen",
- "rsfx",
+ "rsfx-core",
  "rsfx-http",
  "rsfx-macros",
  "rsfx-rpc",
@@ -938,8 +951,9 @@ dependencies = [
 name = "rsfx-ts"
 version = "0.1.0"
 dependencies = [
- "rsfx",
  "rsfx-build",
+ "rsfx-core",
+ "rsfx-macros",
  "rsfx-rpc",
  "serde",
 ]

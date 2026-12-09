@@ -1,40 +1,39 @@
-//! Rust Effects (`rsfx`): the parts of Effect that Rust lacks, built on tokio.
+//! Rust Effects (`rsfx`): the parts of Effect that Rust lacks, and a bridge that lets Rust and
+//! TypeScript Effect call each other through one set of contracts.
 //!
-//! Mirrors the root `effect` package: [`Exit`] and [`Cause`] with Effect's wire encoding,
-//! [`Redacted`], [`Scope`], fibers that wait for their cleanup when interrupted, [`schema`] with
-//! Effect's JSON rules, [`json`] written as JavaScript writes it, and [`tracer`] spans.
+//! One crate, as `effect` is one package: the core sits at the root ([`Exit`], [`Cause`],
+//! [`Scope`], [`schema`]), and each Effect subpath is a module behind a feature of the same name:
+//! [`rpc`], `socket`, `http` and `http_api`.
+//!
+//! ```ignore
+//! use rsfx::import;
+//!
+//! import!({ TodoRpcs, Todo } from "@acme/contracts");
+//! ```
 
-// The `Schema` derive names `::rsfx`, including inside this crate.
-extern crate self as rsfx;
-
-mod cause;
-#[cfg(feature = "codegen")]
-pub mod codegen;
-mod defect;
-mod exit;
-mod fiber;
-pub mod json;
-mod redacted;
-mod runtime;
-pub mod schema;
-mod scope;
-pub mod testing;
-pub mod tracer;
-
-pub use cause::{Cause, Reason};
-pub use defect::{Defect, die};
-pub use exit::{Exit, Never};
-pub use fiber::{
-    Ensuring, Fiber, FiberId, InterruptHandle, Uninterruptible, ensuring, fiber_id, new_fiber_id,
-    uninterruptible,
-};
-pub use redacted::Redacted;
-#[cfg(feature = "derive")]
-#[doc(hidden)]
-pub use rsfx_macros::__import_request;
+#[doc(inline)]
+pub use rsfx_core::*;
 /// Imports TypeScript contracts: `use rsfx::import;`, then
-/// `import!({ Todo } from "@acme/contracts/todos")`. See the `rsfx-ts` crate.
-#[cfg(feature = "derive")]
+/// `import!({ Todo } from "@acme/contracts/todos")`.
+#[cfg(feature = "import")]
 pub use rsfx_macros::import;
-pub use runtime::shutdown_signal;
-pub use scope::Scope;
+
+#[cfg(feature = "http")]
+#[doc(inline)]
+pub use rsfx_http as http;
+#[cfg(feature = "http-api")]
+#[doc(inline)]
+pub use rsfx_http_api as http_api;
+#[cfg(feature = "rpc")]
+#[doc(inline)]
+pub use rsfx_rpc as rpc;
+#[cfg(feature = "socket")]
+#[doc(inline)]
+pub use rsfx_socket as socket;
+
+/// What generated code names, so a crate that depends on `rsfx` alone compiles it.
+#[doc(hidden)]
+pub mod __private {
+    #[cfg(feature = "import")]
+    pub use rsfx_ts;
+}

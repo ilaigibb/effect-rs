@@ -2,6 +2,9 @@
 //! `Schema.toCodecJson(Schema.Exit(Schema.String, Schema.Number, Schema.Defect()))`.
 //! The RPC conformance suite checks the same shapes live against a running Effect server.
 
+// Users name this crate `rsfx` through the facade, and derive output does too.
+extern crate rsfx_core as rsfx;
+
 use rsfx::{Cause, Defect, Exit};
 use serde_json::json;
 

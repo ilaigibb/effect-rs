@@ -3,6 +3,9 @@
 //! `schema_fixtures export` prints their document; `schema_fixtures roundtrip` reads
 //! `{ "name", "json" }` lines and answers with Rust's decode-then-encode of each value.
 
+// Users name this crate `rsfx` through the facade, and derive output does too.
+extern crate rsfx_core as rsfx;
+
 use std::collections::BTreeMap;
 use std::io::BufRead;
 

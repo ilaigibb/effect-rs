@@ -577,7 +577,7 @@ describe("the rsfx command", () => {
     mkdirSync(join(crate, "src"), { recursive: true });
     writeFileSync(
       join(crate, "Cargo.toml"),
-      '[package]\nname = "late-import"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\nrsfx.workspace = true\nrsfx-ts.workspace = true\n',
+      '[package]\nname = "late-import"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\nrsfx.workspace = true\n',
     );
     const body = `pub fn extra_max() -> i64 {\n    import!({ EXTRA_MAX } from "@acme/${name}");\n    EXTRA_MAX\n}\n`;
     writeFileSync(join(crate, "src", "lib.rs"), body);

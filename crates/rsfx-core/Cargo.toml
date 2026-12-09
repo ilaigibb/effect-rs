@@ -1,0 +1,27 @@
+[package]
+name = "rsfx-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The core of rsfx, as the `effect` package's root: Exit, Cause, Scope and Schema. Use it through the `rsfx` crate."
+
+[features]
+default = ["derive"]
+# `#[derive(Schema)]`, re-exported from rsfx-macros the way serde re-exports its derives.
+derive = ["dep:rsfx-macros"]
+# Rust code generation from a SchemaRepresentation document. Only the `rsfx` command needs it.
+codegen = []
+
+[dependencies]
+pin-project-lite = "0.2"
+regress = { version = "0.12", default-features = false, features = ["std", "utf16"] }
+rsfx-macros = { workspace = true, optional = true }
+ryu = "1"
+serde.workspace = true
+# Effect writes object keys in insertion order; so must we. `float_roundtrip` reads every f64
+# back exactly as JavaScript wrote it.
+serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+tokio.workspace = true
+tracing.workspace = true

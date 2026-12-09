@@ -1,6 +1,6 @@
 // Rust types cross to TypeScript: real Effect reads the document `#[derive(Schema)]` writes, finds
 // it equal to the schema a TypeScript user would write, generates code from it, and agrees with
-// Rust on every value. Fixtures: crates/rsfx/examples/schema_fixtures.rs.
+// Rust on every value. Fixtures: crates/rsfx-core/examples/schema_fixtures.rs.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -24,7 +24,7 @@ const cargo = (...args: Array<string>) => [
   "run",
   "--quiet",
   "-p",
-  "rsfx",
+  "rsfx-core",
   "--example",
   "schema_fixtures",
   "--",

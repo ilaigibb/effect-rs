@@ -4,9 +4,9 @@
 
 ## One crate holds every generated type
 
-A proc macro cannot add a dependency, and two crates that each generated their own `Todo` could not pass it to each other. So every importer depends on the one `rsfx-ts` crate, whose build script generates every imported package, and `import!` expands to a `use` of it.
+A proc macro cannot add a dependency, and two crates that each generated their own `Todo` could not pass it to each other. So every importer shares the one `rsfx-ts` crate, whose build script generates every imported package, and `import!` expands to a `use` of it. The `rsfx` crate depends on it, so users never add it.
 
-The proc macro stays thin: it only splits the specifier and emits `::rsfx_ts::__import!(spec "<package>" "<subpath>" Name Alias "<request>")`. The cache crate generates `__import!` as a `macro_rules!` with one arm per export, so the knowledge of what exists, and every loud error, lives next to the generated code. The macro reads no cache file and needs no path to `target/`. Spans come from the user's tokens, so `compile_error!` points at the imported name.
+The proc macro stays thin: it only splits the specifier and emits `::rsfx::__private::rsfx_ts::__import!(spec "<package>" "<subpath>" Name Alias "<request>")`. The cache crate generates `__import!` as a `macro_rules!` with one arm per export, so the knowledge of what exists, and every loud error, lives next to the generated code. The macro reads no cache file and needs no path to `target/`. Spans come from the user's tokens, so `compile_error!` points at the imported name.
 
 ## Which packages, with no config
 

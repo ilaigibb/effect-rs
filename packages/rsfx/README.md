@@ -5,7 +5,7 @@ The TypeScript half of [rsfx](https://github.com/ilaigibb/rsfx), the bridge betw
 Install it next to the `rsfx` crates, at the same version:
 
 ```sh
-cargo add rsfx rsfx-ts
+cargo add rsfx
 pnpm add -D rsfx --allow-build=esbuild
 ```
 

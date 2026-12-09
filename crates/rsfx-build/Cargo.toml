@@ -9,6 +9,6 @@ description = "Build-time half of `rsfx::import!`: generates and caches Rust for
 
 [dependencies]
 # The same features as rsfx-ts's rsfx, or cargo builds rsfx a second time for the host.
-rsfx = { path = "../rsfx", version = "0.1.0", features = ["codegen"] }
+rsfx = { workspace = true, features = ["codegen"] }
 serde.workspace = true
 serde_json.workspace = true

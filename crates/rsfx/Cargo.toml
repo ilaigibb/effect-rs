@@ -5,23 +5,34 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Rust Effects: idiomatic Effect patterns for Rust with native effect/rpc and effect/Schema interop."
+description = "Rust Effects: Effect's patterns for Rust, and a bridge that lets Rust and TypeScript Effect call each other through one set of contracts."
 
 [features]
-default = ["derive"]
-# `#[derive(Schema)]`, re-exported from rsfx-macros the way serde re-exports its derives.
-derive = ["dep:rsfx-macros"]
-# Rust code generation from a SchemaRepresentation document. Only the `rsfx` command needs it.
-codegen = []
+# What an app that imports TypeScript contracts and serves or calls their RPC groups needs.
+# Transports beyond byte streams are opt-in.
+default = ["import"]
+# `#[derive(Schema)]`.
+derive = ["rsfx-core/derive"]
+# `rsfx::import!`. Imported RPC groups implement `rsfx::rpc`'s traits, so it brings `rpc`.
+import = ["derive", "rpc", "dep:rsfx-macros", "dep:rsfx-ts"]
+# `rsfx::rpc`, as `effect/rpc`: servers and clients over any byte stream.
+rpc = ["dep:rsfx-rpc"]
+# `rsfx::socket`, as `effect/socket`.
+socket = ["dep:rsfx-socket"]
+# `rsfx::http`, as `effect/http`, and RPC over HTTP.
+http = ["dep:rsfx-http", "rsfx-http/hyper", "rsfx-rpc?/http"]
+# `rsfx::http_api`, as `effect/http-api`.
+http-api = ["http", "dep:rsfx-http-api"]
+# Websockets, and RPC over them.
+websocket = ["http", "socket", "rsfx-http/websocket", "rsfx-socket/websocket", "rsfx-rpc?/websocket"]
+# `https://` and `wss://` clients.
+tls = ["websocket", "rsfx-http/tls", "rsfx-socket/tls", "rsfx-rpc?/tls"]
 
 [dependencies]
-pin-project-lite = "0.2"
-regress = { version = "0.12", default-features = false, features = ["std", "utf16"] }
+rsfx-core.workspace = true
+rsfx-http = { workspace = true, optional = true }
+rsfx-http-api = { workspace = true, optional = true }
 rsfx-macros = { workspace = true, optional = true }
-ryu = "1"
-serde.workspace = true
-# Effect writes object keys in insertion order; so must we. `float_roundtrip` reads every f64
-# back exactly as JavaScript wrote it.
-serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
-tokio.workspace = true
-tracing.workspace = true
+rsfx-rpc = { workspace = true, optional = true }
+rsfx-socket = { workspace = true, optional = true }
+rsfx-ts = { workspace = true, optional = true }

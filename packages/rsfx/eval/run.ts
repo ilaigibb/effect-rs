@@ -315,7 +315,7 @@ function writeCrate(
   units: ReadonlyArray<Unit>,
   shardOf: Map<string, number>,
 ) {
-  const dependencies = `rsfx = { path = ${JSON.stringify(join(root, "crates", "rsfx").replaceAll("\\", "/"))} }
+  const dependencies = `rsfx = { path = ${JSON.stringify(join(root, "crates", "rsfx").replaceAll("\\", "/"))}, default-features = false, features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 `;

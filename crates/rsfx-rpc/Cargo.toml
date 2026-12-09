@@ -22,7 +22,7 @@ transport-tests = ["tls", "dep:quinn", "dep:rcgen"]
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 rsfx.workspace = true
 # Headers come from rsfx-http even without the `http` feature, which brings its hyper half.
-rsfx-http = { path = "../rsfx-http", version = "0.1.0", default-features = false }
+rsfx-http.workspace = true
 rsfx-macros.workspace = true
 rsfx-socket.workspace = true
 serde.workspace = true

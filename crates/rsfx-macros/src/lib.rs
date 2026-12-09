@@ -3,6 +3,15 @@
 
 use proc_macro::TokenStream;
 
+/// The path generated code takes to one of rsfx's crates. rsfx's own crates (`rsfx-*`) depend on
+/// it directly; every other crate depends on the `rsfx` crate alone, which re-exports it.
+fn crate_path(direct: &str, through_rsfx: &str) -> String {
+    match std::env::var("CARGO_PKG_NAME") {
+        Ok(name) if name.starts_with("rsfx-") => format!("::{direct}"),
+        _ => format!("::rsfx::{through_rsfx}"),
+    }
+}
+
 mod rpc;
 
 /// Implements `rsfx_rpc::Rpc` for a payload type, as `Rpc.make` in Effect.

@@ -4,7 +4,7 @@
 
 rsfx::import!({ NonBlank, Rename, slugify, TODO_DEFAULTS, IssueTags, OpenedAt, GuardedTags, FilteredRpcs, ClientMiddlewareRpcs, DefectRpcs, MixedRpcs, ClashingRpcs } from "@acme/contracts");
 
-use rsfx_rpc::{RpcClient, RpcServer};
+use rsfx::rpc::{RpcClient, RpcServer};
 
 #[cfg(feature = "filter")]
 fn filter(_: NonBlank) {}

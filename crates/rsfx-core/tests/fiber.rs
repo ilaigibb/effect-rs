@@ -1,3 +1,6 @@
+// Users name this crate `rsfx` through the facade, and derive output does too.
+extern crate rsfx_core as rsfx;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;

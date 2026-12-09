@@ -22,5 +22,3 @@ group_rpc = []
 
 [dependencies]
 rsfx.workspace = true
-rsfx-rpc.workspace = true
-rsfx-ts.workspace = true

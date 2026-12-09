@@ -55,11 +55,11 @@ fn try_expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     }
     let tag = tag.unwrap_or_else(|| TokenTree::Literal(Literal::string(&name.to_string())).into());
     let success = success.unwrap_or_else(|| "()".parse().unwrap());
-    let error = error.unwrap_or_else(|| "::rsfx_rpc::Never".parse().unwrap());
-    let kind = if stream {
-        "::rsfx_rpc::Streaming"
-    } else {
-        "::rsfx_rpc::Unary"
+    let krate = crate::crate_path("rsfx_rpc", "rpc");
+    let error = error.unwrap_or_else(|| format!("{krate}::Never").parse().unwrap());
+    let kind = match stream {
+        true => format!("{krate}::Streaming"),
+        false => format!("{krate}::Unary"),
     };
 
     let body: TokenStream = format!(
@@ -69,7 +69,7 @@ fn try_expand(attr: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     .map_err(|_| ("could not parse the `rpc` options".to_owned(), Span::call_site()))?;
     let mut out = item;
     out.extend(
-        format!("impl ::rsfx_rpc::Rpc for {name}")
+        format!("impl {krate}::Rpc for {name}")
             .parse::<TokenStream>()
             .unwrap(),
     );

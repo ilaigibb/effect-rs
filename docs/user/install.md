@@ -2,7 +2,7 @@
 
 rsfx ships as two packages that always share one version, the way Tauri does:
 
-- the `rsfx` crates on crates.io, for Rust;
+- the `rsfx` crate on crates.io, for Rust;
 - the `rsfx` package on npm, for TypeScript. It holds the codegen that `import!` runs, and `rsfx/testing`, which runs your Rust program in a TypeScript test.
 
 ## Requirements
@@ -16,7 +16,7 @@ rsfx ships as two packages that always share one version, the way Tauri does:
 In the crate that imports contracts:
 
 ```sh
-cargo add rsfx rsfx-ts
+cargo add rsfx
 ```
 
 At the root of the JavaScript workspace:
@@ -25,12 +25,21 @@ At the root of the JavaScript workspace:
 pnpm add -D rsfx --allow-build=esbuild
 ```
 
-`rsfx-ts` holds the Rust copy of every imported contract, shared by all your crates, so a `Todo` imported in two crates is one Rust type. `--allow-build=esbuild` approves the install script of esbuild, which the codegen uses; with npm, yarn or bun, add `rsfx` as a dev dependency the usual way.
+`--allow-build=esbuild` approves the install script of esbuild, which the codegen uses; with npm, yarn or bun, add `rsfx` as a dev dependency the usual way.
 
-To serve or call an imported RPC group, also add `rsfx-rpc` with a transport:
+The default features import contracts and serve or call their RPC groups over any byte stream, such as a QUIC stream. Other features add Effect's subpaths as modules, and transports:
+
+| Feature     | Brings                                                         |
+| ----------- | -------------------------------------------------------------- |
+| `import`    | `rsfx::import!`, `rsfx::rpc` and `#[derive(Schema)]`. Default. |
+| `socket`    | `rsfx::socket`.                                                |
+| `http`      | `rsfx::http`, and RPC over HTTP.                               |
+| `websocket` | `rsfx::socket` websockets, and RPC over them.                  |
+| `tls`       | `https://` and `wss://` clients.                               |
+| `http-api`  | `rsfx::http_api`.                                              |
 
 ```sh
-cargo add rsfx-rpc --features websocket
+cargo add rsfx --features websocket
 ```
 
 ## Import a contract
@@ -61,7 +70,7 @@ The first build runs Node to load the contracts. Later builds run it only when a
 Until rsfx is on crates.io and npm, install both halves from git:
 
 ```sh
-cargo add --git https://github.com/ilaigibb/rsfx rsfx rsfx-ts
+cargo add --git https://github.com/ilaigibb/rsfx rsfx
 pnpm add -D "rsfx@github:ilaigibb/rsfx#path:/packages/rsfx" --allow-build=esbuild
 ```
 

@@ -15,4 +15,3 @@ not_reached = []
 
 [dependencies]
 rsfx.workspace = true
-rsfx-ts.workspace = true

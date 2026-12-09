@@ -44,25 +44,28 @@ pub fn derive_error(input: DeriveInput) -> syn::Result<TokenStream> {
         ));
     }
     let name = &input.ident;
-    let krate = quote!(::rsfx_http_api::http_api_error);
+    let root: TokenStream = crate::crate_path("rsfx_http_api", "http_api")
+        .parse()
+        .unwrap();
+    let krate = quote!(#root::http_api_error);
     let body = match &input.data {
         Data::Struct(_) => {
             let Options { status, no_content } = options(&input)?;
             if no_content {
                 quote! {
-                    fn into_response(self) -> ::rsfx_http_api::http_api_error::Response {
+                    fn into_response(self) -> #krate::Response {
                         #krate::empty_response(#status)
                     }
-                    fn from_response(status: ::rsfx_http_api::StatusCode, _body: &[u8]) -> ::core::option::Option<Self> {
+                    fn from_response(status: #root::StatusCode, _body: &[u8]) -> ::core::option::Option<Self> {
                         (status.as_u16() == #status).then(<Self as ::core::default::Default>::default)
                     }
                 }
             } else {
                 quote! {
-                    fn into_response(self) -> ::rsfx_http_api::http_api_error::Response {
+                    fn into_response(self) -> #krate::Response {
                         #krate::json_response(#status, &self)
                     }
-                    fn from_response(status: ::rsfx_http_api::StatusCode, body: &[u8]) -> ::core::option::Option<Self> {
+                    fn from_response(status: #root::StatusCode, body: &[u8]) -> ::core::option::Option<Self> {
                         #krate::json_from_response(#status, status, body)
                     }
                 }
@@ -96,10 +99,10 @@ pub fn derive_error(input: DeriveInput) -> syn::Result<TokenStream> {
                 });
             }
             quote! {
-                fn into_response(self) -> ::rsfx_http_api::http_api_error::Response {
+                fn into_response(self) -> #krate::Response {
                     match self { #(#into)* }
                 }
-                fn from_response(status: ::rsfx_http_api::StatusCode, body: &[u8]) -> ::core::option::Option<Self> {
+                fn from_response(status: #root::StatusCode, body: &[u8]) -> ::core::option::Option<Self> {
                     #(#from)*
                     ::core::option::Option::None
                 }

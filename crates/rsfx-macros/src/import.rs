@@ -59,13 +59,6 @@ pub fn expand(input: TokenStream) -> TokenStream {
     let Some(crate_dir) = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from) else {
         return fail("`import!` runs only under cargo".into());
     };
-    let manifest = crate_dir.join("Cargo.toml");
-    if !std::fs::read_to_string(&manifest).is_ok_and(|text| text.contains("rsfx-ts")) {
-        return fail(format!(
-            "`import!` needs the `rsfx-ts` crate, which holds the generated types. Fix: run `cargo add rsfx-ts` for {}",
-            manifest.display()
-        ));
-    }
     let target = match resolve(&import.specifier.value(), &crate_dir) {
         Ok(target) => target,
         Err(message) => return fail(message),
@@ -86,11 +79,22 @@ pub fn expand(input: TokenStream) -> TokenStream {
         &format!("{}\t{}", crate_dir.display(), import.specifier.value()),
         span,
     );
+    let cache = crate::crate_path("rsfx_ts", "__private::rsfx_ts");
     import
         .names
         .iter()
         .map(|(name, alias)| {
-            quote_spanned!(name.span()=> ::rsfx_ts::__import!(#head #name #alias #request);)
+            // Spanned at the name, so an error from the cache crate points at it.
+            let cache: TokenStream = cache
+                .parse::<TokenStream>()
+                .unwrap()
+                .into_iter()
+                .map(|mut token| {
+                    token.set_span(name.span());
+                    token
+                })
+                .collect();
+            quote_spanned!(name.span()=> #cache::__import!(#head #name #alias #request);)
         })
         .collect()
 }

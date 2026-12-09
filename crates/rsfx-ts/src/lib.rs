@@ -1,12 +1,6 @@
 //! The Rust copy of the TypeScript contracts a workspace imports. Every crate of the workspace
-//! shares this one crate, so a `Todo` imported anywhere is the same Rust type.
-//!
-//! ```toml
-//! # Cargo.toml of each crate that imports
-//! [dependencies]
-//! rsfx = "0.1"
-//! rsfx-ts = "0.1"
-//! ```
+//! shares this one crate, so a `Todo` imported anywhere is the same Rust type. Users never depend
+//! on it: `rsfx::import!` reaches it through the `rsfx` crate.
 //!
 //! ```ignore
 //! use rsfx::import;
@@ -25,4 +19,4 @@
 include!(concat!(env!("OUT_DIR"), "/rsfx_ts.rs"));
 
 #[doc(hidden)]
-pub use rsfx::__import_request;
+pub use rsfx_macros::__import_request;

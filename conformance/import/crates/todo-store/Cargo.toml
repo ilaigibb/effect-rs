@@ -6,4 +6,3 @@ publish.workspace = true
 
 [dependencies]
 rsfx.workspace = true
-rsfx-ts.workspace = true

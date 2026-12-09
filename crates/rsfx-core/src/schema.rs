@@ -2,6 +2,7 @@
 //! moves it over the wire, and [`decode`]/[`encode`] hold it to the same rules Effect does.
 //!
 //! ```
+//! # extern crate rsfx_core as rsfx;
 //! use rsfx::schema::{self, Schema};
 //! use serde::{Deserialize, Serialize};
 //!
