@@ -6,7 +6,7 @@ A type crosses as Effect's own `SchemaRepresentation` document (the persistent J
 
 ## Rust holds values to Effect's rules, not serde's
 
-serde alone cannot say what Effect says: excess keys are ignored and dropped, `null` is a valid value for an optional key, and checks (`isMinLength`, `isPattern`, ...) reject values that type fine. So [`schema::decode`](../../crates/rsfx-core/src/schema.rs) first runs the type's document over the JSON ([`parser.rs`](../../crates/rsfx-core/src/schema/parser.rs)), strips excess keys, then hands the result to serde. `schema::encode` runs the same check on what serde wrote, so Rust never sends a value Effect would reject. The derive reads serde's attributes so the document always describes what serde actually writes, and fails at compile time on attributes it cannot describe (`deny_unknown_fields`, `with` without `#[schema(as = ...)]`).
+serde alone cannot say what Effect says: excess keys are ignored and dropped, `null` is a valid value for an optional key, and checks (`isMinLength`, `isPattern`, ...) reject values that type fine. So [`schema::decode`](../../crates/rsfx-core/src/schema.rs) first runs the type's document over the JSON ([`parser.rs`](../../crates/rsfx-core/src/schema/parser.rs)) and hands serde what Effect decodes: excess keys dropped, decoding defaults and `catchDecoding` fallbacks in, bigints and dates in their canonical spelling. `schema::encode` runs the same check on what serde wrote, so Rust never sends a value Effect would reject. The derive reads serde's attributes so the document always describes what serde actually writes, and fails at compile time on attributes it cannot describe (`deny_unknown_fields`, `with` without `#[schema(as = ...)]`).
 
 ## Generated types are data plus small glue
 

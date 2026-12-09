@@ -106,7 +106,11 @@ const DEFAULT_FIX = "Fix: write the default as `Effect.succeed(<value>)`";
 
 // Effect 4.2.0 keeps these out of its published types; rsfx pins that version.
 const Internal = SchemaAST as typeof SchemaAST & {
-  replaceEncoding<A extends SchemaAST.AST>(ast: A, encoding: ReadonlyArray<SchemaAST.Link>): A;
+  replaceEncoding<A extends SchemaAST.AST>(
+    ast: A,
+    encoding: ReadonlyArray<SchemaAST.Link> | undefined,
+  ): A;
+  replaceContext<A extends SchemaAST.AST>(ast: A, context: SchemaAST.Context | undefined): A;
 };
 type Recur = (f: (ast: SchemaAST.AST) => SchemaAST.AST) => SchemaAST.AST;
 
@@ -141,7 +145,19 @@ export function wireForm(): (ast: SchemaAST.AST) => SchemaAST.AST {
       }
       const fallback = fallbackOf(ast, last);
       const fixed = defaultOf(last);
-      let to = recur(last.to);
+      // Effect checks the decoded value, so a check added after `catchDecoding` sees the fallback
+      // and fails past it; the document has no place for such a check.
+      if (
+        fallback !== undefined &&
+        links.length === 1 &&
+        !holdsChecks(last.to, SchemaAST.toEncoded(Internal.replaceEncoding(ast, undefined)).checks)
+      ) {
+        throw new Error(
+          "uses `.check` after `catchDecoding`, and the document Rust reads keeps only the checks before it. Fix: put `.check` before `catchDecoding`",
+        );
+      }
+      let to =
+        fixed === undefined ? recur(last.to) : recur(defaulted(ast, links.slice(0, -1), last));
       if (fallback !== undefined) to = annotateEnd(to, { [CATCH_DECODING]: fallback });
       if (fixed !== undefined) to = annotateEnd(to, { [DECODING_DEFAULT]: fixed.value });
       if (to !== last.to)
@@ -164,6 +180,43 @@ export function wireForm(): (ast: SchemaAST.AST) => SchemaAST.AST {
     return out;
   };
   return recur;
+}
+
+/**
+ * The encoded side of a decoding default, holding the schema it decodes to in place of Effect's
+ * `toEncoded(self)`. Effect decodes a value, and the default, through `self`: its own defaults and
+ * fallbacks, and checks added after the default, all of which `toEncoded` drops.
+ */
+function defaulted(
+  ast: SchemaAST.AST,
+  links: ReadonlyArray<SchemaAST.Link>,
+  link: SchemaAST.Link,
+): SchemaAST.AST {
+  const self = Schema.make(
+    Internal.replaceContext(
+      Internal.replaceEncoding(ast, links.length > 0 ? links : undefined),
+      undefined,
+    ),
+  );
+  // `withDecodingDefault` reads `optional(...)`, a union ending in `Undefined`, and
+  // `withDecodingDefaultKey` reads `optionalKey(...)`.
+  const optional = link.to._tag === "Union" && link.to.types.at(-1)?._tag === "Undefined";
+  const to = optional ? Schema.optional(self).ast : Schema.optionalKey(self).ast;
+  return Internal.replaceContext(to, link.to.context);
+}
+
+/** Whether `ast`, or a union member it holds, has `checks`, annotated or not. */
+function holdsChecks(ast: SchemaAST.AST, checks: SchemaAST.Checks | undefined): boolean {
+  const mine = ast.checks ?? [];
+  const wanted = checks ?? [];
+  // `annotate` copies a check; its predicate (or a group's members) stays the same.
+  const identity = (check: SchemaAST.Check<unknown>) =>
+    check._tag === "FilterGroup" ? check.checks : check.run;
+  return (
+    (mine.length === wanted.length &&
+      wanted.every((check, index) => identity(check) === identity(mine[index]!))) ||
+    (ast._tag === "Union" && ast.types.some((member) => holdsChecks(member, checks)))
+  );
 }
 
 /** The JSON link of a custom declaration, built as `Schema.toCodecJson` builds it. */

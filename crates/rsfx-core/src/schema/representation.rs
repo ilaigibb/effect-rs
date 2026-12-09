@@ -4,6 +4,7 @@
 //! These types serialize to exactly what Effect 4.2.0 writes and reads, so a document can cross
 //! between the languages unchanged.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -186,11 +187,10 @@ pub enum PropertyKey {
 
 impl PropertyKey {
     /// The key as it appears in a JSON object.
-    pub fn as_json_key(&self) -> String {
+    pub fn as_json_key(&self) -> Cow<'_, str> {
         match self {
-            Self::String(name) => name.clone(),
-            Self::Number(number) => number.to_string(),
-            Self::Symbol(symbol) => symbol.clone(),
+            Self::String(name) | Self::Symbol(name) => Cow::Borrowed(name),
+            Self::Number(number) => Cow::Owned(number.to_string()),
         }
     }
 }
@@ -563,27 +563,38 @@ impl Representation {
         }
     }
 
-    /// What rsfx recorded of a decoding step Effect runs in JavaScript (see [`Decoding`]).
+    /// What rsfx recorded of a decoding step Effect runs in JavaScript (see [`Decoding`]): the
+    /// default if the node has one, else its `catchDecoding`.
     pub fn decoding(&self) -> Option<Decoding<'_>> {
-        fn found(annotations: Option<&Annotations>) -> Option<Decoding<'_>> {
-            let annotations = annotations?;
-            if let Some(default) = annotations.get(DECODING_DEFAULT) {
-                return Some(Decoding::Default(default));
-            }
-            let caught = annotations.get(CATCH_DECODING)?;
-            Some(match caught.get("value") {
-                Some(value) => Decoding::Fallback(value),
-                None => Decoding::Absent,
-            })
-        }
-        // Effect's `annotate` puts a checked node's annotations on its last check.
-        found(self.annotations()).or_else(|| {
-            found(match self.checks().last()? {
-                Check::Filter { annotations, .. } | Check::FilterGroup { annotations, .. } => {
-                    annotations.as_ref()
-                }
-            })
+        self.decoding_default()
+            .map(Decoding::Default)
+            .or_else(|| self.decoding_fallback())
+    }
+
+    /// The `withDecodingDefault` value recorded on this node.
+    pub fn decoding_default(&self) -> Option<&Value> {
+        self.recorded(DECODING_DEFAULT)
+    }
+
+    /// The `catchDecoding` recorded on this node, which may sit with a default it catches.
+    pub fn decoding_fallback(&self) -> Option<Decoding<'_>> {
+        let caught = self.recorded(CATCH_DECODING)?;
+        Some(match caught.get("value") {
+            Some(value) => Decoding::Fallback(value),
+            None => Decoding::Absent,
         })
+    }
+
+    fn recorded(&self, key: &str) -> Option<&Value> {
+        // Effect's `annotate` puts a checked node's annotations on its last check.
+        let on_check = || match self.checks().last()? {
+            Check::Filter { annotations, .. } | Check::FilterGroup { annotations, .. } => {
+                annotations.as_ref()?.get(key)
+            }
+        };
+        self.annotations()
+            .and_then(|annotations| annotations.get(key))
+            .or_else(on_check)
     }
 
     /// This node without what [`Representation::decoding`] reads.

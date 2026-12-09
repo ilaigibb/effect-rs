@@ -323,7 +323,7 @@ pub fn decode<T: Schema + DeserializeOwned + 'static>(value: Value) -> Result<T,
 
 /// What Effect keeps of `value`, if `T`'s schema accepts it.
 fn accepted(id: TypeId, document: fn() -> Document, value: Value) -> Result<Value, SchemaError> {
-    cached_parser(id, document)?.decode(&value)
+    cached_parser(id, document)?.decode(value)
 }
 
 /// [`decode`] from JSON text.

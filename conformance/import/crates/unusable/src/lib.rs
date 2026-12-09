@@ -2,7 +2,7 @@
 //! and the fix. Each use sits behind a feature so `cargo check --features <case>` compiles one.
 #![allow(dead_code, unused_imports)]
 
-rsfx::import!({ NonBlank, Rename, slugify, TODO_DEFAULTS, IssueTags, OpenedAt, GuardedTags, FilteredRpcs, ClientMiddlewareRpcs, DefectRpcs, MixedRpcs, ClashingRpcs } from "@acme/contracts");
+rsfx::import!({ NonBlank, Rename, slugify, TODO_DEFAULTS, IssueTags, OpenedAt, CheckedFallback, GuardedTags, FilteredRpcs, ClientMiddlewareRpcs, DefectRpcs, MixedRpcs, ClashingRpcs } from "@acme/contracts");
 
 use rsfx::rpc::{RpcClient, RpcServer};
 
@@ -23,6 +23,9 @@ fn catch_decoding(_: IssueTags) {}
 
 #[cfg(feature = "decoding_default")]
 fn decoding_default(_: OpenedAt) {}
+
+#[cfg(feature = "checked_fallback")]
+fn checked_fallback(_: CheckedFallback) {}
 
 #[cfg(feature = "declaration")]
 fn declaration(_: GuardedTags) {}

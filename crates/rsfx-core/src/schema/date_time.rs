@@ -131,12 +131,12 @@ pub(crate) fn parse_millis(text: &str) -> Option<i64> {
                 while bytes.get(cursor).is_some_and(u8::is_ascii_digit) {
                     cursor += 1;
                 }
-                let fraction = &text[start..cursor];
-                if fraction.is_empty() {
+                if cursor == start {
                     return None;
                 }
-                let padded = format!("{:0<3}", &fraction[..fraction.len().min(3)]);
-                millis = padded.parse().ok()?;
+                for (digit, scale) in bytes[start..cursor].iter().zip([100, 10, 1]) {
+                    millis += i64::from(digit - b'0') * scale;
+                }
             }
         }
         match bytes.get(cursor) {

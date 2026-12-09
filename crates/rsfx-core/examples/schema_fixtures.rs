@@ -145,7 +145,7 @@ fn main() {
                 let parser = schema::Parser::new(document).unwrap();
                 let result = match request["encode"].as_bool() == Some(true) {
                     true => parser.validate(&value).map(|()| value),
-                    false => parser.decode(&value),
+                    false => parser.decode(value),
                 };
                 let response = match result {
                     Ok(value) => serde_json::json!({ "ok": true, "value": value }),

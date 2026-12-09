@@ -181,6 +181,7 @@ describe("an imported RPC group serves and calls real Effect", () => {
         label: null,
         retries: 3,
         refreshEvery: null,
+        note: null,
       }),
       request(3, "threads.settings", { archived: true, label: "work", refreshEvery: 5000 }),
       { await: { exits: [1, 2, 3] } },
@@ -385,6 +386,11 @@ describe("a name Rust cannot make imports, and fails where it is used", () => {
       "fix: write the default as `Effect.succeed(<value>)`",
     ],
     [
+      "checked_fallback",
+      "`CheckedFallback` from `@acme/contracts/src/rpc.ts` cannot be used in Rust: it uses `.check` after `catchDecoding`, and the document Rust reads keeps only the checks before it",
+      "fix: put `.check` before `catchDecoding`",
+    ],
+    [
       "declaration",
       "`GuardedTags` from `@acme/contracts/src/rpc.ts` cannot be used in Rust: it encodes through a custom declaration (`Schema.declare`) with no JSON form, so Rust cannot know its wire form",
       "fix: give it a `toCodecJson` annotation, or encode it with Schema's built-in transformations",
@@ -560,7 +566,7 @@ describe("the rsfx command", () => {
   it("check fails on imports that do not resolve and warns of what Rust cannot make, without rustc", () => {
     const check = spawnSync(rsfx, ["check"], { cwd: workspace, env, encoding: "utf8" });
     expect(check.status).toBe(1);
-    expect(check.stdout).toMatch(/44 imported names, 6 problems, 14 cannot be used in Rust/);
+    expect(check.stdout).toMatch(/45 imported names, 6 problems, 15 cannot be used in Rust/);
     expect(check.stdout).toMatch(/^\S*import-errors\S*: `Todos` is not exported by/m);
     expect(check.stdout).toMatch(
       /^warning: \S*unusable\S*: `slugify` cannot be used in Rust: it is a function/m,

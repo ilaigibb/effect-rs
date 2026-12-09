@@ -134,17 +134,12 @@ impl Object {
         }
     }
 
-    /// A key under Effect's `withDecodingDefault` (`null_is_missing`) or
-    /// `withDecodingDefaultKey`: a missing key decodes `default` instead.
-    pub fn defaulted<T: JsonCodec>(
-        &mut self,
-        key: &str,
-        default: &str,
-        null_is_missing: bool,
-    ) -> Option<T> {
+    /// A key under Effect's `withDecodingDefault` or `withDecodingDefaultKey`: a missing key
+    /// decodes `default` instead. A `null` Effect reads as missing never gets here: the parser
+    /// already put the default in.
+    pub fn defaulted<T: JsonCodec>(&mut self, key: &str, default: &str) -> Option<T> {
         let json = match self.entries.remove(key) {
             None => recorded(default),
-            Some(Value::Null) if null_is_missing => recorded(default),
             Some(json) => json,
         };
         self.present(key, json).flatten()

@@ -222,7 +222,7 @@ pub fn undefined_keys<T: Schema>() -> HashSet<String> {
                 ..
             } => {
                 for property in property_signatures {
-                    let key = property.name.as_json_key();
+                    let key = property.name.as_json_key().into_owned();
                     let members = members(&document, &property.ty);
                     if members
                         .iter()

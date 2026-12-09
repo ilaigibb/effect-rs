@@ -202,10 +202,10 @@ enum FieldKind {
     /// `Schema.optionalKey`: only a missing key is `None`.
     OptionalKey,
     /// Under `withDecodingDefault` or `withDecodingDefaultKey`: a missing key decodes as the
-    /// default (JSON text), and so does `null` when `null_is_missing` (JSON's `undefined`).
+    /// default (JSON text). The parser already put the default in for a `null` Effect reads as
+    /// `undefined`, so the codec takes a present `null` as the field's own.
     Defaulted {
         default: String,
-        null_is_missing: bool,
     },
     /// The keys an index signature takes.
     Rest,
@@ -237,10 +237,7 @@ impl Field {
             FieldKind::Required => format!("object.required({key:?})"),
             FieldKind::Optional => format!("object.optional({key:?})"),
             FieldKind::OptionalKey => format!("object.optional_key({key:?})"),
-            FieldKind::Defaulted {
-                default,
-                null_is_missing,
-            } => format!("object.defaulted({key:?}, {default:?}, {null_is_missing})"),
+            FieldKind::Defaulted { default } => format!("object.defaulted({key:?}, {default:?})"),
             FieldKind::Rest => "object.rest()".into(),
         }
     }
@@ -827,22 +824,14 @@ impl<'a> Generator<'a> {
             && let Some(Decoding::Default(default)) = target.decoding()
         {
             let ty = target.without_decoding();
-            // `withDecodingDefault` takes `undefined` (JSON `null`) as missing, unless `T` takes
-            // `null` itself; `withDecodingDefaultKey` hands `null` to `T`.
-            let (inner, null_is_missing) = match without_undefined(&ty, self.references) {
-                Some(inner) => {
-                    let nullable = split_null(&inner, self.references).0;
-                    (inner, !nullable)
-                }
-                None => (ty, false),
-            };
+            // `withDecodingDefault` reads `T | undefined`; `withDecodingDefaultKey` reads `T`.
+            let inner = without_undefined(&ty, self.references).unwrap_or(ty);
             return Ok(Field {
                 ident,
                 ty: self.map(&inner, &hint, true, &path)?,
                 key,
                 kind: FieldKind::Defaulted {
                     default: default.to_string(),
-                    null_is_missing,
                 },
                 caught: None,
             });
@@ -1361,7 +1350,7 @@ fn struct_tag(properties: &[PropertySignature]) -> Option<(String, String)> {
             checks,
             ..
         } if !property.is_optional && checks.is_empty() => {
-            Some((property.name.as_json_key(), value.clone()))
+            Some((property.name.as_json_key().into_owned(), value.clone()))
         }
         _ => None,
     })

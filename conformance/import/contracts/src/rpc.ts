@@ -62,6 +62,8 @@ export const ThreadSettings = Schema.Struct({
   retries: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(2))),
   // The default is the encoded value: milliseconds, not a Duration.
   refreshEvery: Schema.DurationFromMillis.pipe(Schema.withDecodingDefault(Effect.succeed(60_000))),
+  // `Unknown` takes `null` itself, so a present `null` stays.
+  note: Schema.Unknown.pipe(Schema.withDecodingDefault(Effect.succeed("none"))),
 });
 
 // Fields the way Amberite mirrors Rust's `Option<Never>` and `Vec<Never>`: only null or empty.
@@ -92,6 +94,13 @@ export const TagStore = Schema.Struct({ tags: CheapTags });
 
 // The same list without a JSON form: Effect's codec takes any JSON, then runs `isList`.
 export const GuardedTags = Schema.declare(isList);
+
+// Effect checks the fallback against a check added after `catchDecoding`, and fails past it.
+export const CheckedFallback = Schema.Struct({
+  name: Schema.String.pipe(Schema.catchDecoding(() => Effect.succeedSome("anonymous"))).check(
+    Schema.isMinLength(2),
+  ),
+});
 
 // Its default changes every time it runs.
 export const OpenedAt = Schema.Struct({

@@ -135,7 +135,7 @@ impl Maker<'_> {
                     }
                     match self.value(&property.ty, depth + 1) {
                         Ok(value) => {
-                            object.insert(property.name.as_json_key(), value);
+                            object.insert(property.name.as_json_key().into_owned(), value);
                         }
                         Err(_) if property.is_optional => {}
                         Err(reason) => return Err(reason),

@@ -105,6 +105,214 @@ const cases: Record<string, ReadonlyArray<Case>> = {
       json: '{"a": null}',
     },
   ],
+  // `withDecodingDefault` reads `null` as missing when the first member to take `null`, nested
+  // unions included, is `undefined`: an Effect sender writes `undefined` as that `null`.
+  defaultNullRule: [
+    {
+      schema: Schema.Struct({
+        a: Schema.optional(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed("d"))),
+      }),
+      json: '{"a": null}',
+    },
+    {
+      schema: Schema.Struct({
+        a: Schema.UndefinedOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed("d"))),
+      }),
+      json: '{"a": null}',
+    },
+    {
+      schema: Schema.Struct({
+        a: Schema.Unknown.pipe(Schema.withDecodingDefault(Effect.succeed("d"))),
+      }),
+      json: '{"a": null}',
+    },
+    {
+      schema: Schema.Struct({
+        a: Schema.NullOr(Schema.Number)
+          .check(Schema.isFinite())
+          .pipe(Schema.withDecodingDefault(Effect.succeed(1))),
+      }),
+      json: '{"a": null}',
+    },
+    {
+      schema: Schema.Struct({
+        a: Schema.optional(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed("d"))),
+      }),
+      json: '{"a": null}',
+    },
+  ],
+  // A default decodes as a value does: its own missing keys fill.
+  defaultDecodes: [
+    {
+      schema: Schema.Struct({
+        s: Schema.Struct({
+          x: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("d"))),
+        }).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+      }),
+      json: "{}",
+    },
+    {
+      schema: Schema.Tuple([
+        Schema.String.pipe(Schema.withDecodingDefaultKey(Effect.succeed("d"))),
+      ]),
+      json: "[]",
+    },
+  ],
+  // A check added after a default sees the decoded value, the default included.
+  checkAfterDefault: ['{"a": "x"}', '{"a": "xy"}', "{}", '{"a": null}'].map((json) => ({
+    schema: Schema.Struct({
+      a: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("d"))).check(
+        Schema.isMinLength(2),
+      ),
+    }),
+    json,
+  })),
+  checkAfterOptionalDefault: ["{}", '{"a": "x"}', '{"a": null}'].map((json) => ({
+    schema: Schema.Struct({
+      a: Schema.optional(Schema.String)
+        .pipe(Schema.withDecodingDefault(Effect.succeed("d")))
+        .check(Schema.isMinLength(2)),
+    }),
+    json,
+  })),
+  // A missing key takes the default, a bad value the fallback.
+  defaultThenCatch: ["{}", '{"a": null}', '{"a": 1}', '{"a": "x"}'].map((json) => ({
+    schema: Schema.Struct({
+      a: Schema.String.pipe(
+        Schema.withDecodingDefault(Effect.succeed("d")),
+        Schema.catchDecoding(() => Effect.succeedSome("c")),
+      ),
+    }),
+    json,
+  })),
+  // Effect checks a declaration's type parameters in their encoded form first, so a
+  // `catchDecoding` inside never sees a failure. A default inside still fills.
+  catchInDeclaration: [
+    {
+      schema: Schema.Option(
+        Schema.Struct({
+          x: Schema.String.pipe(Schema.catchDecoding(() => Effect.succeedSome("f"))),
+        }),
+      ),
+      json: '{"_tag": "Some", "value": {"x": 1}}',
+    },
+    {
+      schema: Schema.Option(
+        Schema.Struct({
+          x: Schema.optionalKey(Schema.String.pipe(Schema.catchDecoding(() => Effect.succeedNone))),
+        }),
+      ),
+      json: '{"_tag": "Some", "value": {"x": 1}}',
+    },
+    {
+      schema: Schema.ReadonlySet(
+        Schema.Struct({
+          x: Schema.String.pipe(Schema.catchDecoding(() => Effect.succeedSome("f"))),
+        }),
+      ),
+      json: '[{"x": 1}]',
+    },
+    {
+      schema: Schema.Option(
+        Schema.Struct({ x: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("d"))) }),
+      ),
+      json: '{"_tag": "Some", "value": {"x": null}}',
+    },
+  ],
+  // `Struct({})` takes any value but null and keeps it whole.
+  emptyStruct: ['{"a": 1}', "[1]", '"text"', "null"].map((json) => ({
+    schema: Schema.Struct({}),
+    json,
+  })),
+  // Encoding checks a container's input, before excess keys are dropped.
+  encodeChecks: [
+    {
+      schema: Schema.Struct({ a: Schema.String }).check(Schema.isMaxProperties(1)),
+      json: '{"a": "ok", "extra": 1}',
+      encode: true,
+    },
+  ],
+  // A fallback of nothing inside a union leaves the key out, as Effect's union passes `missing` on.
+  absentInUnion: [
+    {
+      schema: Schema.Struct({
+        k: Schema.optional(Schema.Boolean.pipe(Schema.catchDecoding(() => Effect.succeedNone))),
+      }),
+      json: '{"k": null}',
+    },
+    {
+      schema: Schema.Struct({
+        k: Schema.optional(Schema.Boolean.pipe(Schema.catchDecoding(() => Effect.succeedNone))),
+      }),
+      json: '{"k": "x"}',
+    },
+  ],
+  // Every index signature that matches a key runs, a declared key's too; the last one's value stays.
+  indexSignatures: [
+    {
+      schema: Schema.StructWithRest(Schema.Struct({ a: Schema.String }), [
+        Schema.Record(Schema.String, Schema.String.check(Schema.isMinLength(2))),
+      ]),
+      json: '{"a": "x"}',
+    },
+    {
+      schema: Schema.StructWithRest(Schema.Struct({}), [
+        Schema.Record(
+          Schema.String,
+          Schema.Number.pipe(Schema.catchDecoding(() => Effect.succeedSome(1))),
+        ),
+        Schema.Record(
+          Schema.String,
+          Schema.Number.pipe(Schema.catchDecoding(() => Effect.succeedSome(2))),
+        ),
+      ]),
+      json: '{"k": "x"}',
+    },
+  ],
+  // A union's checks see the member that matched: bytes for `Uint8Array`, a bigint for `BigInt`.
+  unionChecks: [
+    {
+      schema: Schema.Union([Schema.Uint8Array, Schema.String]).check(Schema.isMaxLength(3)),
+      json: '"AAAA"',
+    },
+    {
+      schema: Schema.Union([Schema.String, Schema.BigInt]).check(Schema.isMaxLength(2)),
+      json: '"12"',
+    },
+  ],
+  // Effect compares bigints and dates by value, and writes them back in canonical form.
+  canonical: [
+    { schema: Schema.Array(Schema.BigInt).check(Schema.isUnique()), json: '["001", "1"]' },
+    { schema: Schema.Array(Schema.BigInt).check(Schema.isUnique()), json: '["-0", "0"]' },
+    { schema: Schema.Array(Schema.BigInt).check(Schema.isUnique()), json: '["1", "2"]' },
+    { schema: Schema.BigInt, json: '"007"' },
+    {
+      schema: Schema.Array(Schema.DateTimeUtc).check(Schema.isUnique()),
+      json: '["2020-01-01T00:00:00Z", "2020-01-01T00:00:00.000Z"]',
+    },
+    { schema: Schema.DateTimeUtc, json: '"2020-01-01T02:00:00+02:00"' },
+    { schema: Schema.Literal(1n), json: '"01"' },
+    { schema: Schema.Literal(1n), json: '"1"' },
+  ],
+  // Effect's JSON codec tries a union's bigint members first.
+  unionOrder: [
+    {
+      schema: Schema.Union([
+        Schema.String.check(Schema.isMaxLength(1)).pipe(
+          Schema.catchDecoding(() => Effect.succeedSome("z")),
+        ),
+        Schema.BigInt,
+      ]),
+      json: '"12"',
+    },
+  ],
+  // A `oneOf` union takes a value exactly one member accepts.
+  oneOf: ['"a"', '""'].map((json) => ({
+    schema: Schema.Union([Schema.String, Schema.String.check(Schema.isMinLength(1))], {
+      mode: "oneOf",
+    }),
+    json,
+  })),
   // An optional element may be missing before a rest.
   optionalElements: [
     {

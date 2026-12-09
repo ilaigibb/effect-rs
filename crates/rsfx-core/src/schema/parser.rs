@@ -106,38 +106,57 @@ impl std::error::Error for SchemaError {}
 /// A compiled schema document that checks JSON values.
 #[derive(Debug)]
 pub struct Parser {
-    document: Document,
-    patterns: HashMap<String, Regex>,
+    /// Boxed so its nodes keep their addresses, which key `templates`.
+    document: Box<Document>,
+    /// `isPattern` regexes by source, then flags.
+    patterns: HashMap<String, HashMap<String, Regex>>,
+    /// Template literal regexes by the address of their node in `document`.
+    templates: HashMap<usize, Regex>,
 }
 
 /// Where a value failed, innermost segment first, and why.
-type Issue = (Vec<String>, String);
-type Outcome = Result<(), Issue>;
-/// A node's value as Effect's parser leaves it. Borrowed only from the input, and only while
-/// nothing in it changed, so a container that sees every part borrowed can borrow too.
-type Parsed<'a> = Result<Cow<'a, Value>, Issue>;
+type Issue = (Vec<String>, Cow<'static, str>);
 
-/// Which way a value crosses: Effect's `catchDecoding` takes part only in decoding.
+/// What Effect's parser makes of a value.
+enum Parsed {
+    /// The input, unchanged.
+    Same,
+    /// A new value: a default, a fallback, a dropped key or a canonical spelling.
+    Changed(Value),
+    /// `undefined`, which an `Undefined` schema reads from JSON's `null`.
+    Undefined,
+    /// Effect's `missing`: no value, so an optional key or element is left out.
+    Missing,
+}
+
+/// A parse and the node whose kind its checks see: the member that matched, for a union.
+type Step<'n> = Result<(Parsed, &'n Representation), Issue>;
+
+/// Which way a value crosses: Effect's `catchDecoding` and decoding defaults take part only in
+/// decoding, and encoding checks a container's input rather than what it writes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Way {
     Decode,
+    /// Decoding inside a declaration's type parameters (`Option`, `Redacted`, ...). Effect checks
+    /// them in their encoded form first, so a `catchDecoding` there never sees a failure.
+    DecodeDeclared,
     Encode,
 }
 
-fn invalid<T>(message: impl Into<String>) -> Result<T, Issue> {
+fn invalid<T>(message: impl Into<Cow<'static, str>>) -> Result<T, Issue> {
     Err((Vec::new(), message.into()))
 }
 
 fn report<T>(outcome: Result<T, Issue>) -> Result<T, SchemaError> {
     outcome.map_err(|(path, message)| SchemaError::Invalid {
         path: path.into_iter().rev().collect(),
-        message,
+        message: message.into_owned(),
     })
 }
 
-fn at<T>(segment: String, outcome: Result<T, Issue>) -> Result<T, Issue> {
+fn at<T>(segment: impl FnOnce() -> String, outcome: Result<T, Issue>) -> Result<T, Issue> {
     outcome.map_err(|(mut path, message)| {
-        path.push(segment);
+        path.push(segment());
         (path, message)
     })
 }
@@ -146,14 +165,29 @@ impl Parser {
     /// Compiles a document. Fails if it uses a check, declaration or pattern Rust cannot enforce.
     pub fn new(document: Document) -> Result<Self, SchemaError> {
         let mut parser = Parser {
-            document,
+            document: Box::new(document),
             patterns: HashMap::new(),
+            templates: HashMap::new(),
         };
-        let mut nodes = vec![parser.document.representation.clone()];
-        nodes.extend(parser.document.references.values().cloned());
-        for node in &nodes {
-            parser.prepare(node).map_err(SchemaError::Unsupported)?;
-        }
+        let Parser {
+            document,
+            patterns,
+            templates,
+        } = &mut parser;
+        let mut prepare = Prepare {
+            references: &document.references,
+            patterns,
+            templates,
+        };
+        prepare
+            .node(&document.representation)
+            .and_then(|()| {
+                document
+                    .references
+                    .values()
+                    .try_for_each(|node| prepare.node(node))
+            })
+            .map_err(SchemaError::Unsupported)?;
         Ok(parser)
     }
 
@@ -164,128 +198,20 @@ impl Parser {
     /// Checks a JSON value Rust is about to send against the document's root representation, as
     /// Effect's encoder checks it: `catchDecoding` only ever stands in for what arrives.
     pub fn validate(&self, value: &Value) -> Result<(), SchemaError> {
-        report(self.check(&self.document.representation, value, Way::Encode))
+        report(self.parse(&self.document.representation, Some(value), Way::Encode)).map(drop)
     }
 
-    /// Effect's decoded form of an accepted value: keys the schema does not declare are dropped,
-    /// as Effect drops excess properties, `catchDecoding` stands in for what fails and
-    /// `withDecodingDefault` fills what is missing, and each node's checks run on that form.
-    /// Serde then sees only what Effect would have kept, so its stricter shapes (externally
-    /// tagged enums) and its codecs, which skip checks, agree with Effect.
-    pub fn decode(&self, value: &Value) -> Result<Value, SchemaError> {
-        report(self.parse(&self.document.representation, value, Way::Decode)).map(Cow::into_owned)
-    }
-
-    fn prepare(&mut self, node: &Representation) -> Result<(), String> {
-        for check in node.checks() {
-            self.prepare_check(check)?;
-        }
-        match node {
-            Representation::Declaration {
-                representation,
-                type_parameters,
-                ..
-            } => {
-                if !SUPPORTED_DECLARATIONS.contains(&representation.id.as_str()) {
-                    return Err(format!(
-                        "declaration `{}` has no Rust JSON codec",
-                        representation.id
-                    ));
-                }
-                for parameter in type_parameters {
-                    self.prepare(parameter)?;
-                }
-            }
-            Representation::Suspend { thunk, .. } => self.prepare(thunk)?,
-            Representation::TemplateLiteral { parts, .. } => {
-                let source = format!(
-                    "^{}$",
-                    template_literal_pattern(parts, &self.document.references)?
-                );
-                if let Entry::Vacant(entry) = self.patterns.entry(source) {
-                    let regex = js_regex::compile(entry.key(), "")?;
-                    entry.insert(regex);
-                }
-            }
-            Representation::Arrays { elements, rest, .. } => {
-                for element in elements {
-                    self.prepare(&element.ty)?;
-                }
-                for item in rest {
-                    self.prepare(item)?;
-                }
-            }
-            Representation::Objects {
-                property_signatures,
-                index_signatures,
-                ..
-            } => {
-                for property in property_signatures {
-                    self.prepare(&property.ty)?;
-                }
-                for index in index_signatures {
-                    self.prepare(&index.parameter)?;
-                    self.prepare(&index.ty)?;
-                }
-            }
-            Representation::Union { types, .. } => {
-                for member in types {
-                    self.prepare(member)?;
-                }
-            }
-            Representation::Symbol(_) | Representation::UniqueSymbol { .. } => {
-                return Err("symbols have no JSON form Rust can share".into());
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn prepare_check(&mut self, check: &Check) -> Result<(), String> {
-        match check {
-            Check::FilterGroup { checks, .. } => {
-                for check in checks {
-                    self.prepare_check(check)?;
-                }
-                Ok(())
-            }
-            Check::Filter {
-                representation,
-                annotations,
-                ..
-            } => {
-                let Some(representation) = representation else {
-                    let expected = annotations
-                        .as_ref()
-                        .and_then(|annotations| annotations.get("expected"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("a custom check");
-                    return Err(format!(
-                        "check `{expected}` has no representation id; give the Effect filter a `representation` annotation"
-                    ));
-                };
-                let name = representation
-                    .id
-                    .strip_prefix("effect/schema/")
-                    .unwrap_or(&representation.id);
-                if !SUPPORTED_CHECKS.contains(&name) {
-                    return Err(format!(
-                        "check `{}` is not enforced in Rust",
-                        representation.id
-                    ));
-                }
-                if name == "isPattern" {
-                    let source = representation.payload["source"]
-                        .as_str()
-                        .unwrap_or_default();
-                    let flags = representation.payload["flags"].as_str().unwrap_or_default();
-                    let key = pattern_key(source, flags);
-                    if let Entry::Vacant(entry) = self.patterns.entry(key) {
-                        entry.insert(js_regex::compile(source, flags)?);
-                    }
-                }
-                Ok(())
-            }
+    /// Effect's decoded form of an accepted value, as it encodes again: keys the schema does not
+    /// declare are dropped, as Effect drops excess properties, `catchDecoding` stands in for what
+    /// fails, `withDecodingDefault` fills what is missing, bigints and dates take their canonical
+    /// spelling, and each node's checks run on that form. Serde then sees only what Effect would
+    /// have kept, so its stricter shapes (externally tagged enums) and its codecs, which skip
+    /// checks, agree with Effect. A value nothing changes comes back as it is, without a copy.
+    pub fn decode(&self, value: Value) -> Result<Value, SchemaError> {
+        match report(self.parse(&self.document.representation, Some(&value), Way::Decode))? {
+            Parsed::Same | Parsed::Undefined => Ok(value),
+            Parsed::Changed(changed) => Ok(changed),
+            Parsed::Missing => report(invalid("Expected a value")),
         }
     }
 
@@ -293,14 +219,15 @@ impl Parser {
     /// included, accepts it. `None` when the root is no union or no member accepts.
     pub fn union_member(&self, value: &Value) -> Option<usize> {
         match self.resolve(&self.document.representation) {
-            Ok(Representation::Union { types, .. }) => types
-                .iter()
-                .position(|member| self.check(member, value, Way::Decode).is_ok()),
+            Ok(Representation::Union { types, .. }) => self
+                .union_order(types, value)
+                .find(|(_, member)| self.parse(member, Some(value), Way::Decode).is_ok())
+                .map(|(index, _)| index),
             _ => None,
         }
     }
 
-    fn resolve<'a>(&'a self, node: &'a Representation) -> Result<&'a Representation, String> {
+    fn resolve<'n>(&'n self, node: &'n Representation) -> Result<&'n Representation, String> {
         let mut node = node;
         loop {
             match node {
@@ -317,193 +244,232 @@ impl Parser {
         }
     }
 
-    /// Whether an optional key's value is under `catchDecoding(() => Effect.succeedNone)`, which
-    /// leaves a key that fails to decode out, alone or as the member beside `undefined`.
-    fn leaves_out(&self, node: &Representation) -> bool {
-        let absent = |node: &Representation| {
-            self.resolve(node)
-                .is_ok_and(|node| node.decoding() == Some(Decoding::Absent))
-        };
-        absent(node)
-            || matches!(self.resolve(node), Ok(Representation::Union { types, .. }) if types.iter().any(absent))
+    /// Union members in the order Effect's JSON codec tries them: members that decode a string to
+    /// a bigint come first (`toCodecJson` sorts them so), the rest keep their order.
+    fn union_order<'n>(
+        &'n self,
+        types: &'n [Representation],
+        value: &Value,
+    ) -> impl Iterator<Item = (usize, &'n Representation)> {
+        let is_bigint =
+            |member: &Representation| matches!(self.resolve(member), Ok(Representation::BigInt(_)));
+        let reorder = value.is_string() && types.iter().any(is_bigint);
+        let members = types.iter().enumerate();
+        let first = members
+            .clone()
+            .filter(move |(_, member)| reorder && is_bigint(member));
+        let rest = members.filter(move |(_, member)| !(reorder && is_bigint(member)));
+        first.chain(rest)
     }
 
-    /// The default `withDecodingDefault` gives a key that is `null`: Effect reads `null` as the
-    /// `undefined` beside the schema, unless an earlier member of the union takes `null` itself.
-    fn default_for_null<'a>(&'a self, node: &'a Representation) -> Option<&'a Value> {
-        let node = self.resolve(node).ok()?;
-        let (Decoding::Default(default), Representation::Union { types, .. }) =
-            (node.decoding()?, node)
-        else {
-            return None;
-        };
-        let taker = types
-            .iter()
-            .find(|member| self.check(member, &Value::Null, Way::Decode).is_ok())?;
-        matches!(self.resolve(taker), Ok(Representation::Undefined(_))).then_some(default)
+    fn parse(
+        &self,
+        node: &Representation,
+        input: Option<&Value>,
+        way: Way,
+    ) -> Result<Parsed, Issue> {
+        self.step(node, input, way).map(|(parsed, _)| parsed)
     }
 
-    fn check(&self, node: &Representation, value: &Value, way: Way) -> Outcome {
-        self.parse(node, value, way).map(drop)
-    }
-
-    /// Effect's parse: the node's structure builds its value, then the node's checks see it.
-    fn parse<'a>(&'a self, node: &'a Representation, value: &'a Value, way: Way) -> Parsed<'a> {
+    /// Effect's parse of one node: `input` is `None` for a missing key or element. The node's
+    /// structure builds its value and its checks see it, then a decoding default fills what is
+    /// missing or `undefined`, and `catchDecoding` stands in for a failure.
+    fn step<'n>(&'n self, node: &'n Representation, input: Option<&Value>, way: Way) -> Step<'n> {
         let node = match self.resolve(node) {
             Ok(node) => node,
             Err(message) => return invalid(message),
         };
-        let parsed = self.structure(node, value, way).and_then(|parsed| {
-            self.checks(node, &parsed)?;
-            Ok(parsed)
-        });
-        match parsed {
-            Err(issue) => match (way, node.decoding()) {
-                // `catchDecoding` with a fixed fallback: whatever fails here decodes to the fallback.
-                (Way::Decode, Some(Decoding::Fallback(fallback))) => {
-                    Ok(Cow::Owned(fallback.clone()))
-                }
+        let local = match input {
+            Some(value) => self.local(node, value, way),
+            None => Ok((Parsed::Missing, node)),
+        };
+        if way == Way::Encode {
+            return local;
+        }
+        match local {
+            Ok((Parsed::Same | Parsed::Changed(_), _)) => local,
+            Ok(_) => match node.decoding_default() {
+                Some(default) => self.substitute(node, default, way),
+                None => local,
+            },
+            Err(issue) if way == Way::DecodeDeclared => Err(issue),
+            Err(issue) => match node.decoding_fallback() {
+                Some(Decoding::Fallback(fallback)) => self.substitute(node, fallback, way),
+                Some(Decoding::Absent) => Ok((Parsed::Missing, node)),
                 _ => Err(issue),
             },
-            parsed => parsed,
         }
     }
 
-    fn structure<'a>(&'a self, node: &'a Representation, value: &'a Value, way: Way) -> Parsed<'a> {
-        let outcome = match node {
+    /// A default or fallback in place of the input. Effect decodes it as it decodes a value, so a
+    /// default's own missing keys fill and its checks run.
+    fn substitute<'n>(&'n self, node: &'n Representation, value: &Value, way: Way) -> Step<'n> {
+        let (parsed, leaf) = self.local(node, value, way)?;
+        let parsed = match parsed {
+            Parsed::Same | Parsed::Undefined => Parsed::Changed(value.clone()),
+            other => other,
+        };
+        Ok((parsed, leaf))
+    }
+
+    /// The node's structure, then its checks: on the decoded value, or, encoding, on the input.
+    fn local<'n>(&'n self, node: &'n Representation, value: &Value, way: Way) -> Step<'n> {
+        let (parsed, leaf) = self.structure(node, value, way)?;
+        let checks = node.checks();
+        if !checks.is_empty() {
+            let checked = match (&parsed, way) {
+                (Parsed::Missing, _) => return Ok((parsed, leaf)),
+                (Parsed::Changed(changed), Way::Decode | Way::DecodeDeclared) => changed,
+                _ => value,
+            };
+            self.run_checks(checks, &Subject::of(leaf, checked))?;
+        }
+        Ok((parsed, leaf))
+    }
+
+    fn structure<'n>(&'n self, node: &'n Representation, value: &Value, way: Way) -> Step<'n> {
+        let parsed = match node {
             Representation::Reference { .. } | Representation::Suspend { .. } => {
                 unreachable!("resolved")
             }
-            Representation::Null(_) | Representation::Undefined(_) | Representation::Void(_) => {
-                expect(value.is_null(), "Expected null")
-            }
+            Representation::Null(_) => same(value.is_null(), "Expected null"),
+            Representation::Undefined(_) | Representation::Void(_) => match value.is_null() {
+                true if way != Way::Encode => Ok(Parsed::Undefined),
+                ok => same(ok, "Expected null"),
+            },
             Representation::Never(_) => invalid("Expected never"),
-            Representation::Unknown(_) | Representation::Any(_) => Ok(()),
+            Representation::Unknown(_) | Representation::Any(_) => Ok(Parsed::Same),
             Representation::ObjectKeyword(_) => {
-                expect(value.is_object() || value.is_array(), "Expected object")
+                same(value.is_object() || value.is_array(), "Expected object")
             }
-            Representation::String { .. } => expect(value.is_string(), "Expected string"),
-            Representation::Number(_) => expect(json_number(value).is_some(), "Expected number"),
-            Representation::Boolean(_) => expect(value.is_boolean(), "Expected boolean"),
-            Representation::BigInt(_) => expect(
-                value.as_str().is_some_and(is_bigint_string),
-                "Expected a string representing a bigint",
-            ),
+            Representation::String { .. } => same(value.is_string(), "Expected string"),
+            Representation::Number(_) => same(json_number(value).is_some(), "Expected number"),
+            Representation::Boolean(_) => same(value.is_boolean(), "Expected boolean"),
+            Representation::BigInt(_) => match value.as_str() {
+                Some(text) if is_bigint_string(text) => Ok(match way {
+                    Way::Encode => Parsed::Same,
+                    _ => canonical_bigint(text).map_or(Parsed::Same, Parsed::Changed),
+                }),
+                _ => invalid("Expected a string representing a bigint"),
+            },
             Representation::Symbol(_) | Representation::UniqueSymbol { .. } => {
                 invalid("Expected symbol")
             }
-            Representation::Literal { literal, .. } => expect(
-                literal_matches(literal, value),
-                format!("Expected {}", literal_display(literal)),
-            ),
-            Representation::Enum { enums, .. } => expect(
+            Representation::Literal { literal, .. } => match literal_matches(literal, value) {
+                true => Ok(Parsed::Same),
+                false => invalid(format!("Expected {}", literal_display(literal))),
+            },
+            Representation::Enum { enums, .. } => same(
                 enums
                     .iter()
                     .any(|(_, literal)| literal_matches(literal, value)),
                 "Expected a value of the enum",
             ),
-            Representation::TemplateLiteral { parts, .. } => {
-                let Some(text) = value.as_str() else {
-                    return invalid("Expected string");
-                };
-                let source = match template_literal_pattern(parts, &self.document.references) {
-                    Ok(pattern) => format!("^{pattern}$"),
-                    Err(message) => return invalid(message),
-                };
-                let matched = self
-                    .patterns
-                    .get(&source)
-                    .is_some_and(|regex| regex.test(text));
-                expect(matched, "Expected a string matching the template literal")
+            Representation::TemplateLiteral { .. } => {
+                let matched = value.as_str().is_some_and(|text| {
+                    self.templates
+                        .get(&address(node))
+                        .is_some_and(|regex| regex.test(text))
+                });
+                same(matched, "Expected a string matching the template literal")
             }
             Representation::Arrays { elements, rest, .. } => {
-                return self.arrays(elements, rest, value, way);
+                self.arrays(elements, rest, value, way)
             }
             Representation::Objects {
                 property_signatures,
                 index_signatures,
                 ..
-            } => return self.objects(property_signatures, index_signatures, value, way),
-            Representation::Union { types, .. } => {
-                let mut first_error = None;
-                for member in types {
-                    match self.parse(member, value, way) {
-                        Ok(parsed) => return Ok(parsed),
-                        Err(error) => {
-                            first_error.get_or_insert(error);
-                        }
-                    }
-                }
-                Err(first_error.unwrap_or_else(|| (Vec::new(), "Expected never".into())))
+            } => self.objects(property_signatures, index_signatures, value, way),
+            Representation::Union { types, options, .. } => {
+                return self.union(types, options.as_ref(), value, way);
             }
             Representation::Declaration {
                 representation,
                 type_parameters,
                 ..
-            } => return self.declaration(&representation.id, type_parameters, value, way),
+            } => self.declaration(&representation.id, type_parameters, value, way),
         };
-        outcome.map(|()| Cow::Borrowed(value))
+        parsed.map(|parsed| (parsed, node))
     }
 
-    fn arrays<'a>(
-        &'a self,
-        elements: &'a [Element],
-        rest: &'a [Representation],
-        value: &'a Value,
+    fn union<'n>(
+        &'n self,
+        types: &'n [Representation],
+        options: Option<&Value>,
+        value: &Value,
         way: Way,
-    ) -> Parsed<'a> {
+    ) -> Step<'n> {
+        let one_of = options.is_some_and(|options| options["mode"] == "oneOf");
+        let mut first_error = None;
+        let mut found = None;
+        for (_, member) in self.union_order(types, value) {
+            match self.step(member, Some(value), way) {
+                Ok(_) if found.is_some() => {
+                    return invalid("Expected exactly one member of the union to match");
+                }
+                Ok(step) if one_of => found = Some(step),
+                Ok(step) => return Ok(step),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        found.ok_or_else(|| first_error.unwrap_or_else(|| (Vec::new(), "Expected never".into())))
+    }
+
+    fn arrays(
+        &self,
+        elements: &[Element],
+        rest: &[Representation],
+        value: &Value,
+        way: Way,
+    ) -> Result<Parsed, Issue> {
         let Some(items) = value.as_array() else {
             return invalid("Expected array");
         };
-        let mut out = Items::new(items);
-        for (index, element) in elements.iter().enumerate() {
-            match items.get(index) {
-                Some(item) => out.push(at(index.to_string(), self.parse(&element.ty, item, way))?),
-                None if element.is_optional => {}
-                None => return at(index.to_string(), invalid("Missing key")),
-            }
-        }
+        let (fixed, len) = (elements.len(), items.len());
         let Some((rest_item, post)) = rest.split_first() else {
-            return match items.len() > elements.len() {
-                true => at(elements.len().to_string(), invalid("Unexpected key")),
-                false => Ok(out.finish(value)),
-            };
+            if len > fixed {
+                return at(|| fixed.to_string(), invalid("Unexpected key"));
+            }
+            let mut out = Items::new(items);
+            for (index, element) in elements.iter().enumerate() {
+                let parsed = self.parse(&element.ty, items.get(index), way);
+                out.push(
+                    index,
+                    element.is_optional,
+                    at(|| index.to_string(), parsed)?,
+                )?;
+            }
+            return Ok(out.finish(way));
         };
-        // Missing required elements failed above, so only optional ones can be short here.
-        let fixed = elements.len().min(items.len());
-        if items.len() < fixed + post.len() {
-            return at(items.len().to_string(), invalid("Missing key"));
+        // As Effect's parser walks a tuple with a rest: `post` takes the last items.
+        let tail = fixed.max(len.saturating_sub(post.len()));
+        let end = len.max(fixed + post.len());
+        let mut out = Items::new(items);
+        for index in 0..end {
+            let (item, optional) = match elements.get(index) {
+                Some(element) => (&element.ty, element.is_optional),
+                None if index >= tail => (&post[index - tail], false),
+                None => (rest_item, false),
+            };
+            let parsed = self.parse(item, items.get(index), way);
+            out.push(index, optional, at(|| index.to_string(), parsed)?)?;
         }
-        let rest_end = items.len() - post.len();
-        for (index, item) in items.iter().enumerate().take(rest_end).skip(fixed) {
-            out.push(at(index.to_string(), self.parse(rest_item, item, way))?);
-        }
-        for (offset, post_item) in post.iter().enumerate() {
-            let index = rest_end + offset;
-            out.push(at(
-                index.to_string(),
-                self.parse(post_item, &items[index], way),
-            )?);
-        }
-        Ok(out.finish(value))
+        Ok(out.finish(way))
     }
 
-    fn objects<'a>(
-        &'a self,
-        properties: &'a [PropertySignature],
-        indexes: &'a [IndexSignature],
-        value: &'a Value,
+    fn objects(
+        &self,
+        properties: &[PropertySignature],
+        indexes: &[IndexSignature],
+        value: &Value,
         way: Way,
-    ) -> Parsed<'a> {
-        // Effect's `Struct({})` checks only that the value is not nullish, and keeps no key.
+    ) -> Result<Parsed, Issue> {
+        // Effect's `Struct({})` takes any value but null, and keeps it as it is.
         if properties.is_empty() && indexes.is_empty() {
-            return match value {
-                Value::Null => invalid("Expected object | array"),
-                Value::Object(object) if !object.is_empty() => {
-                    Ok(Cow::Owned(Value::Object(Map::new())))
-                }
-                _ => Ok(Cow::Borrowed(value)),
-            };
+            return same(!value.is_null(), "Expected object | array");
         }
         let Some(object) = value.as_object() else {
             return invalid("Expected object");
@@ -513,67 +479,49 @@ impl Parser {
         let mut taken = 0;
         for (slot, property) in properties.iter().enumerate() {
             let key = property.name.as_json_key();
-            let item = object.get(&key);
+            let item = object.get(key.as_ref());
             taken += usize::from(item.is_some());
-            match item {
-                Some(Value::Null)
-                    if way == Way::Decode
-                        && let Some(default) = self.default_for_null(&property.ty) =>
-                {
-                    changes.push((slot, Some(default.clone())))
+            let parsed = at(|| quote(&key), self.parse(&property.ty, item, way))?;
+            match (parsed, item) {
+                (Parsed::Missing, _) if !property.is_optional => {
+                    return at(|| quote(&key), invalid("Missing key"));
                 }
-                Some(item) => match self.parse(&property.ty, item, way) {
-                    Ok(Cow::Owned(parsed)) => changes.push((slot, Some(parsed))),
-                    Ok(Cow::Borrowed(_)) => {}
-                    Err(_)
-                        if way == Way::Decode
-                            && property.is_optional
-                            && self.leaves_out(&property.ty) =>
-                    {
-                        changes.push((slot, None))
-                    }
-                    Err(issue) => return at(quote(&key), Err(issue)),
-                },
-                None if property.is_optional => {
-                    if way == Way::Decode
-                        && let Ok(ty) = self.resolve(&property.ty)
-                        && let Some(Decoding::Default(default)) = ty.decoding()
-                    {
-                        changes.push((slot, Some(default.clone())));
-                    }
-                }
-                None => return at(quote(&key), invalid("Missing key")),
+                (Parsed::Missing, Some(_)) => changes.push((slot, None)),
+                (Parsed::Changed(parsed), _) => changes.push((slot, Some(parsed))),
+                _ => {}
             }
         }
-        let is_property = |key: &String| {
+        let is_property = |key: &str| {
             properties
                 .iter()
-                .any(|property| property.name.as_json_key() == *key)
+                .any(|property| property.name.as_json_key() == key)
         };
-        // Without index signatures, a key no property took is an excess one.
+        // Without index signatures, a key no property took is an excess one. Effect runs every
+        // index signature a key matches, a declared key's too, and keeps the last value.
         if !indexes.is_empty() || taken < object.len() {
             for (position, (key, item)) in object.iter().enumerate() {
+                let mut kept = None;
+                for index in indexes {
+                    if self.key_matches(&index.parameter, key) {
+                        match at(|| quote(key), self.parse(&index.ty, Some(item), way))? {
+                            Parsed::Missing => {}
+                            parsed => kept = Some(parsed),
+                        }
+                    }
+                }
                 if is_property(key) {
                     continue;
                 }
-                let key_value = Value::String(key.clone());
-                let mut kept = None;
-                for index in indexes {
-                    if self.check(&index.parameter, &key_value, way).is_ok() {
-                        let parsed = at(quote(key), self.parse(&index.ty, item, way))?;
-                        kept.get_or_insert(parsed);
-                    }
-                }
                 let slot = properties.len() + position;
                 match kept {
-                    Some(Cow::Borrowed(_)) => {}
-                    Some(Cow::Owned(parsed)) => changes.push((slot, Some(parsed))),
+                    Some(Parsed::Changed(parsed)) => changes.push((slot, Some(parsed))),
+                    Some(_) => {}
                     None => changes.push((slot, None)),
                 }
             }
         }
-        if changes.is_empty() {
-            return Ok(Cow::Borrowed(value));
+        if changes.is_empty() || way == Way::Encode {
+            return Ok(Parsed::Same);
         }
         // The same walk again, taking each slot's change or the input's value.
         let mut changes = changes.into_iter().peekable();
@@ -585,9 +533,9 @@ impl Parser {
         let mut out = Map::new();
         for (slot, property) in properties.iter().enumerate() {
             let key = property.name.as_json_key();
-            match (change(slot), object.get(&key)) {
-                (Some(Some(parsed)), _) => drop(out.insert(key, parsed)),
-                (None, Some(item)) => drop(out.insert(key, item.clone())),
+            match (change(slot), object.get(key.as_ref())) {
+                (Some(Some(parsed)), _) => drop(out.insert(key.into_owned(), parsed)),
+                (None, Some(item)) => drop(out.insert(key.into_owned(), item.clone())),
                 (Some(None), _) | (None, None) => {}
             }
         }
@@ -601,57 +549,91 @@ impl Parser {
                 Some(None) => {}
             }
         }
-        Ok(Cow::Owned(Value::Object(out)))
+        Ok(Parsed::Changed(Value::Object(out)))
     }
 
-    fn declaration<'a>(
-        &'a self,
+    /// Whether an index signature takes `key`: its parameter, checks included, accepts the key.
+    fn key_matches(&self, parameter: &Representation, key: &str) -> bool {
+        let Ok(parameter) = self.resolve(parameter) else {
+            return false;
+        };
+        match parameter {
+            Representation::String { checks, .. } => {
+                checks.is_empty() || self.run_checks(checks, &Subject::Text(key)).is_ok()
+            }
+            Representation::Union { types, checks, .. } if checks.is_empty() => {
+                types.iter().any(|member| self.key_matches(member, key))
+            }
+            _ => self
+                .parse(parameter, Some(&Value::from(key)), Way::Decode)
+                .is_ok(),
+        }
+    }
+
+    fn declaration(
+        &self,
         id: &str,
-        parameters: &'a [Representation],
-        value: &'a Value,
+        parameters: &[Representation],
+        value: &Value,
         way: Way,
-    ) -> Parsed<'a> {
+    ) -> Result<Parsed, Issue> {
+        let way = match way {
+            Way::Encode => Way::Encode,
+            _ => Way::DecodeDeclared,
+        };
         let parameter = |index: usize| {
             parameters
                 .get(index)
-                .ok_or_else(|| (Vec::new(), format!("{id} needs a type parameter")))
+                .ok_or_else(|| (Vec::new(), format!("{id} needs a type parameter").into()))
         };
-        let outcome = match id {
+        match id {
             "effect/schema/Option" => {
                 let Some(object) = value.as_object() else {
                     return invalid("Expected Option");
                 };
-                return match object.get("_tag").and_then(Value::as_str) {
-                    Some("None") if object.len() == 1 => Ok(Cow::Borrowed(value)),
-                    Some("None") => Ok(Cow::Owned(serde_json::json!({ "_tag": "None" }))),
-                    Some("Some") => match object.get("value") {
-                        Some(inner) => {
-                            match at(quote("value"), self.parse(parameter(0)?, inner, way))? {
-                                Cow::Borrowed(_) if object.len() == 2 => Ok(Cow::Borrowed(value)),
-                                inner => Ok(Cow::Owned(
+                match object.get("_tag").and_then(Value::as_str) {
+                    Some("None") if object.len() == 1 || way == Way::Encode => Ok(Parsed::Same),
+                    Some("None") => Ok(Parsed::Changed(serde_json::json!({ "_tag": "None" }))),
+                    Some("Some") => {
+                        let inner = object.get("value");
+                        let parsed = self.parse(parameter(0)?, inner, way);
+                        match at(|| quote("value"), parsed)? {
+                            Parsed::Missing => at(|| quote("value"), invalid("Missing key")),
+                            Parsed::Same | Parsed::Undefined
+                                if object.len() == 2 || way == Way::Encode =>
+                            {
+                                Ok(Parsed::Same)
+                            }
+                            parsed => {
+                                let inner = match parsed {
+                                    Parsed::Changed(inner) => inner,
+                                    _ => inner.cloned().unwrap_or_default(),
+                                };
+                                Ok(Parsed::Changed(
                                     serde_json::json!({ "_tag": "Some", "value": inner }),
-                                )),
+                                ))
                             }
                         }
-                        None => at(quote("value"), invalid("Missing key")),
-                    },
+                    }
                     _ => invalid("Expected Option"),
-                };
+                }
             }
-            "effect/schema/Redacted" => return self.parse(parameter(0)?, value, way),
-            "effect/schema/Uint8Array" => expect(
+            "effect/schema/Redacted" => self.parse(parameter(0)?, Some(value), way),
+            "effect/schema/Uint8Array" => same(
                 value
                     .as_str()
                     .is_some_and(|text| super::types::base64_decode(text).is_some()),
                 "Expected a valid Base64 string",
             ),
-            "effect/schema/DateTimeUtc" | "effect/schema/Date" => expect(
-                value
-                    .as_str()
-                    .is_some_and(|text| date_time::parse_millis(text).is_some()),
-                "Expected a valid date string",
-            ),
-            "effect/schema/Json" | "effect/schema/MutableJson" => Ok(()),
+            "effect/schema/DateTimeUtc" | "effect/schema/Date" => {
+                match value.as_str().and_then(canonical_date) {
+                    Some(None) => Ok(Parsed::Same),
+                    Some(Some(_)) if way == Way::Encode => Ok(Parsed::Same),
+                    Some(Some(canonical)) => Ok(Parsed::Changed(canonical)),
+                    None => invalid("Expected a valid date string"),
+                }
+            }
+            "effect/schema/Json" | "effect/schema/MutableJson" => Ok(Parsed::Same),
             "effect/schema/ReadonlySet" => {
                 let Some(items) = value.as_array() else {
                     return invalid("Expected array");
@@ -659,9 +641,10 @@ impl Parser {
                 let item = parameter(0)?;
                 let mut out = Items::new(items);
                 for (index, value) in items.iter().enumerate() {
-                    out.push(at(index.to_string(), self.parse(item, value, way))?);
+                    let parsed = self.parse(item, Some(value), way);
+                    out.push(index, false, at(|| index.to_string(), parsed)?)?;
                 }
-                return Ok(out.finish(value));
+                Ok(out.finish(way))
             }
             "effect/schema/ReadonlyMap" => {
                 let Some(entries) = value.as_array() else {
@@ -672,66 +655,52 @@ impl Parser {
                 for (index, entry) in entries.iter().enumerate() {
                     let pair = entry.as_array().filter(|pair| pair.len() == 2);
                     let Some(pair) = pair else {
-                        return at(index.to_string(), invalid("Expected [key, value]"));
+                        return at(|| index.to_string(), invalid("Expected [key, value]"));
                     };
-                    let parsed_key = at(
-                        index.to_string(),
-                        at("0".into(), self.parse(key, &pair[0], way)),
-                    )?;
-                    let parsed_item = at(
-                        index.to_string(),
-                        at("1".into(), self.parse(item, &pair[1], way)),
-                    )?;
-                    out.push(match (parsed_key, parsed_item) {
-                        (Cow::Borrowed(_), Cow::Borrowed(_)) => Cow::Borrowed(entry),
-                        (k, v) => Cow::Owned(Value::Array(vec![k.into_owned(), v.into_owned()])),
-                    });
+                    let mut entry_out = Items::new(pair);
+                    for (side, schema) in [key, item].into_iter().enumerate() {
+                        let parsed = at(
+                            || side.to_string(),
+                            self.parse(schema, Some(&pair[side]), way),
+                        );
+                        let parsed = at(|| index.to_string(), parsed)?;
+                        at(|| index.to_string(), entry_out.push(side, false, parsed))?;
+                    }
+                    out.push(index, false, entry_out.finish(way))?;
                 }
-                return Ok(out.finish(value));
+                Ok(out.finish(way))
             }
             "effect/schema/URL" => {
-                expect(value.as_str().is_some_and(looks_like_url), "Expected a URL")
+                same(value.as_str().is_some_and(looks_like_url), "Expected a URL")
             }
             other => invalid(format!("declaration `{other}` has no Rust JSON codec")),
-        };
-        outcome.map(|()| Cow::Borrowed(value))
+        }
     }
 
-    fn checks(&self, node: &Representation, value: &Value) -> Outcome {
-        for check in node.checks() {
-            self.run_check(node, check, value)?;
+    fn run_checks(&self, checks: &[Check], subject: &Subject<'_>) -> Result<(), Issue> {
+        for check in checks {
+            match check {
+                Check::FilterGroup { checks, .. } => self.run_checks(checks, subject)?,
+                Check::Filter {
+                    representation: None,
+                    ..
+                } => return invalid("custom check without a representation"),
+                Check::Filter {
+                    representation: Some(representation),
+                    ..
+                } => {
+                    let name = representation
+                        .id
+                        .strip_prefix("effect/schema/")
+                        .unwrap_or(&representation.id);
+                    if !self.evaluate(name, &representation.payload, subject) {
+                        let expected = describe_check(name, &representation.payload);
+                        return invalid(format!("Expected {expected}"));
+                    }
+                }
+            }
         }
         Ok(())
-    }
-
-    fn run_check(&self, node: &Representation, check: &Check, value: &Value) -> Outcome {
-        match check {
-            Check::FilterGroup { checks, .. } => {
-                for check in checks {
-                    self.run_check(node, check, value)?;
-                }
-                Ok(())
-            }
-            Check::Filter {
-                representation: None,
-                ..
-            } => invalid("custom check without a representation"),
-            Check::Filter {
-                representation: Some(representation),
-                ..
-            } => {
-                let name = representation
-                    .id
-                    .strip_prefix("effect/schema/")
-                    .unwrap_or(&representation.id);
-                let subject = Subject::of(node, value);
-                let ok = self.evaluate(name, &representation.payload, &subject);
-                expect(
-                    ok,
-                    format!("Expected {}", describe_check(name, &representation.payload)),
-                )
-            }
-        }
     }
 
     fn evaluate(&self, name: &str, payload: &Value, subject: &Subject<'_>) -> bool {
@@ -756,7 +725,8 @@ impl Parser {
             }
             ("isPattern", Subject::Text(s)) => self
                 .patterns
-                .get(&pattern_key(text("source"), text("flags")))
+                .get(text("source"))
+                .and_then(|flags| flags.get(text("flags")))
                 .is_some_and(|regex| regex.test(s)),
             ("isTrimmed", Subject::Text(s)) => js_trim(s) == *s,
             ("isUUID", Subject::Text(s)) => is_uuid(s, payload["version"].as_u64()),
@@ -838,41 +808,179 @@ impl Parser {
     }
 }
 
-/// Parsed items, copied out of the input only once one of them changes. Takes every item in order.
-struct Items<'a> {
-    input: &'a [Value],
-    seen: usize,
-    out: Option<Vec<Value>>,
+/// Compiles the regexes a document needs, before any value is parsed.
+struct Prepare<'a> {
+    references: &'a References,
+    patterns: &'a mut HashMap<String, HashMap<String, Regex>>,
+    templates: &'a mut HashMap<usize, Regex>,
 }
 
-impl<'a> Items<'a> {
-    fn new(input: &'a [Value]) -> Self {
+impl Prepare<'_> {
+    fn node(&mut self, node: &Representation) -> Result<(), String> {
+        for check in node.checks() {
+            self.check(check)?;
+        }
+        match node {
+            Representation::Declaration {
+                representation,
+                type_parameters,
+                ..
+            } => {
+                if !SUPPORTED_DECLARATIONS.contains(&representation.id.as_str()) {
+                    return Err(format!(
+                        "declaration `{}` has no Rust JSON codec",
+                        representation.id
+                    ));
+                }
+                for parameter in type_parameters {
+                    self.node(parameter)?;
+                }
+            }
+            Representation::Suspend { thunk, .. } => self.node(thunk)?,
+            Representation::TemplateLiteral { parts, .. } => {
+                let source = format!("^{}$", template_literal_pattern(parts, self.references)?);
+                self.templates
+                    .insert(address(node), js_regex::compile(&source, "")?);
+            }
+            Representation::Arrays { elements, rest, .. } => {
+                for element in elements {
+                    self.node(&element.ty)?;
+                }
+                for item in rest {
+                    self.node(item)?;
+                }
+            }
+            Representation::Objects {
+                property_signatures,
+                index_signatures,
+                ..
+            } => {
+                for property in property_signatures {
+                    self.node(&property.ty)?;
+                }
+                for index in index_signatures {
+                    self.node(&index.parameter)?;
+                    self.node(&index.ty)?;
+                }
+            }
+            Representation::Union { types, .. } => {
+                for member in types {
+                    self.node(member)?;
+                }
+            }
+            Representation::Symbol(_) | Representation::UniqueSymbol { .. } => {
+                return Err("symbols have no JSON form Rust can share".into());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn check(&mut self, check: &Check) -> Result<(), String> {
+        match check {
+            Check::FilterGroup { checks, .. } => {
+                checks.iter().try_for_each(|check| self.check(check))
+            }
+            Check::Filter {
+                representation,
+                annotations,
+                ..
+            } => {
+                let Some(representation) = representation else {
+                    let expected = annotations
+                        .as_ref()
+                        .and_then(|annotations| annotations.get("expected"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("a custom check");
+                    return Err(format!(
+                        "check `{expected}` has no representation id; give the Effect filter a `representation` annotation"
+                    ));
+                };
+                let name = representation
+                    .id
+                    .strip_prefix("effect/schema/")
+                    .unwrap_or(&representation.id);
+                if !SUPPORTED_CHECKS.contains(&name) {
+                    return Err(format!(
+                        "check `{}` is not enforced in Rust",
+                        representation.id
+                    ));
+                }
+                if name == "isPattern" {
+                    let payload = &representation.payload;
+                    let source = payload["source"].as_str().unwrap_or_default();
+                    let flags = payload["flags"].as_str().unwrap_or_default();
+                    let by_flags = self.patterns.entry(source.to_string()).or_default();
+                    if let Entry::Vacant(entry) = by_flags.entry(flags.to_string()) {
+                        entry.insert(js_regex::compile(source, flags)?);
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// A node's identity in a parser's document, whose nodes never move.
+fn address(node: &Representation) -> usize {
+    node as *const Representation as usize
+}
+
+/// Parsed items, copied out of the input only once one of them changes. Takes every item in order.
+struct Items<'v> {
+    input: &'v [Value],
+    out: Option<Vec<Value>>,
+    /// An optional element decoded to `missing`: Effect leaves a hole no later item may follow.
+    ended: bool,
+}
+
+impl<'v> Items<'v> {
+    fn new(input: &'v [Value]) -> Self {
         Self {
             input,
-            seen: 0,
             out: None,
+            ended: false,
         }
     }
 
-    fn push(&mut self, item: Cow<'a, Value>) {
-        let (input, seen) = (self.input, self.seen);
-        self.seen += 1;
-        match (item, &mut self.out) {
-            (Cow::Borrowed(_), None) => {}
-            (Cow::Borrowed(item), Some(out)) => out.push(item.clone()),
-            (Cow::Owned(item), out) => out
-                .get_or_insert_with(|| {
-                    let mut out = Vec::with_capacity(input.len());
-                    out.extend_from_slice(&input[..seen]);
-                    out
-                })
-                .push(item),
+    fn push(&mut self, index: usize, optional: bool, parsed: Parsed) -> Result<(), Issue> {
+        let input = self.input;
+        match parsed {
+            Parsed::Missing if optional => {
+                if index < input.len() {
+                    self.copied(index);
+                }
+                self.ended = true;
+                return Ok(());
+            }
+            _ if self.ended => {}
+            Parsed::Missing => {}
+            Parsed::Same | Parsed::Undefined => {
+                if let Some(out) = &mut self.out {
+                    out.push(input[index].clone());
+                }
+                return Ok(());
+            }
+            Parsed::Changed(value) => {
+                self.copied(index).push(value);
+                return Ok(());
+            }
         }
+        at(|| index.to_string(), invalid("Missing key"))
     }
 
-    fn finish(self, value: &'a Value) -> Cow<'a, Value> {
+    /// The output, holding the input's items before `index` once something changed.
+    fn copied(&mut self, index: usize) -> &mut Vec<Value> {
+        let input = self.input;
         self.out
-            .map_or(Cow::Borrowed(value), |out| Cow::Owned(Value::Array(out)))
+            .get_or_insert_with(|| input[..index.min(input.len())].to_vec())
+    }
+
+    fn finish(self, way: Way) -> Parsed {
+        match (self.out, way) {
+            (Some(out), Way::Decode | Way::DecodeDeclared) => Parsed::Changed(Value::Array(out)),
+            _ => Parsed::Same,
+        }
     }
 }
 
@@ -883,7 +991,7 @@ enum Subject<'a> {
     Text(&'a str),
     Number(f64),
     BigInt(&'a str),
-    Items(Vec<&'a Value>),
+    Items(&'a [Value]),
     Object(&'a Map<String, Value>),
     /// A `Uint8Array`'s byte count; its padded base64 was checked before any check runs.
     Bytes(usize),
@@ -901,7 +1009,7 @@ impl<'a> Subject<'a> {
                 if representation.id == "effect/schema/ReadonlyMap"
                     || representation.id == "effect/schema/ReadonlySet" =>
             {
-                Subject::Items(items.iter().collect())
+                Subject::Items(items)
             }
             (Representation::Declaration { representation, .. }, Value::String(text))
                 if representation.id == "effect/schema/Uint8Array" =>
@@ -911,7 +1019,7 @@ impl<'a> Subject<'a> {
             }
             (_, Value::String(text)) => Subject::Text(text),
             (_, Value::Number(number)) => number.as_f64().map_or(Subject::Other, Subject::Number),
-            (_, Value::Array(items)) => Subject::Items(items.iter().collect()),
+            (_, Value::Array(items)) => Subject::Items(items),
             (_, Value::Object(object)) => Subject::Object(object),
             _ => Subject::Other,
         }
@@ -928,16 +1036,66 @@ impl<'a> Subject<'a> {
     }
 }
 
-fn expect(ok: bool, message: impl Into<String>) -> Outcome {
-    if ok { Ok(()) } else { invalid(message) }
+/// A parse that keeps the value as it is, if `ok`.
+fn same(ok: bool, message: &'static str) -> Result<Parsed, Issue> {
+    if ok {
+        Ok(Parsed::Same)
+    } else {
+        invalid(message)
+    }
+}
+
+/// `String(BigInt(text))` for a bigint string, when it differs from `text` (`"007"`, `"-0"`).
+fn canonical_bigint(text: &str) -> Option<Value> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let trimmed = digits.trim_start_matches('0');
+    if text == "0" || trimmed.len() == digits.len() {
+        return None;
+    }
+    Some(Value::String(
+        match (trimmed.is_empty(), digits.len() < text.len()) {
+            (true, _) => "0".into(),
+            (false, true) => format!("-{trimmed}"),
+            (false, false) => trimmed.into(),
+        },
+    ))
+}
+
+/// A date string Effect reads: `None` if it reads none, else `Some` of its ISO spelling when that
+/// differs from `text`, which is what Effect writes back.
+fn canonical_date(text: &str) -> Option<Option<Value>> {
+    let millis = date_time::parse_millis(text)?;
+    let date = date_time::DateTimeUtc::from_epoch_millis(millis)?;
+    let mut spelled = StackText::default();
+    fmt::Write::write_fmt(&mut spelled, format_args!("{date}")).ok()?;
+    Some((spelled.as_str() != text).then(|| Value::String(spelled.as_str().into())))
+}
+
+/// Text written without allocating, for the few short strings a parse compares.
+#[derive(Default)]
+struct StackText {
+    bytes: [u8; 32],
+    len: usize,
+}
+
+impl StackText {
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
+    }
+}
+
+impl fmt::Write for StackText {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let end = self.len + text.len();
+        let slot = self.bytes.get_mut(self.len..end).ok_or(fmt::Error)?;
+        slot.copy_from_slice(text.as_bytes());
+        self.len = end;
+        Ok(())
+    }
 }
 
 fn quote(key: &str) -> String {
     format!("[{}]", serde_json::to_string(key).unwrap_or_default())
-}
-
-fn pattern_key(source: &str, flags: &str) -> String {
-    format!("/{source}/{flags}")
 }
 
 /// Effect's JSON number: a JSON number, or the strings it uses for non-finite numbers.
@@ -961,10 +1119,8 @@ fn literal_matches(literal: &LiteralValue, value: &Value) -> bool {
             actual.as_f64() == Some(*expected)
         }
         (LiteralValue::Boolean(expected), Value::Bool(actual)) => expected == actual,
-        (LiteralValue::Bigint(expected), Value::String(actual)) => {
-            is_bigint_string(actual)
-                && compare_bigint(actual, expected) == std::cmp::Ordering::Equal
-        }
+        // Effect's JSON codec writes a bigint literal as `String(literal)`, and reads only that.
+        (LiteralValue::Bigint(expected), Value::String(actual)) => expected == actual,
         _ => false,
     }
 }
