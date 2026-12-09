@@ -18,6 +18,7 @@ use std::task::Poll;
 use futures_util::{Stream, StreamExt};
 use rsfx::tracer::Span;
 use rsfx::{Cause, Exit, Fiber, FiberId, InterruptHandle, Reason, Scope};
+use rsfx_http::http::Extensions;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio_util::task::TaskTracker;
@@ -292,6 +293,28 @@ pub struct ConnectionOptions {
     pub supports_span_propagation: bool,
     /// Transport headers (a websocket upgrade's, an HTTP request's) put before each request's own.
     pub headers: Vec<(String, String)>,
+    /// What the transport knows about the client, such as its address. Every request reads them
+    /// through [`RpcContext::client`].
+    pub annotations: Extensions,
+}
+
+/// One client of a server, as Effect's `Rpc.ServerClient`.
+#[derive(Debug, Clone)]
+pub struct ServerClient {
+    id: u64,
+    annotations: Arc<Extensions>,
+}
+
+impl ServerClient {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// A value the transport annotated the client with. The websocket and HTTP handlers annotate
+    /// it with the request's extensions, such as [`RemoteAddress`](rsfx_http::RemoteAddress).
+    pub fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        self.annotations.get()
+    }
 }
 
 /// What a connection asks its transport to do.
@@ -311,14 +334,18 @@ impl RpcServer {
     /// Opens a connection for one client. Messages to send arrive on the returned receiver.
     pub fn connect(
         &self,
-        options: ConnectionOptions,
+        mut options: ConnectionOptions,
     ) -> (Connection, mpsc::UnboundedReceiver<Outgoing>) {
         let (outbox, receiver) = mpsc::unbounded_channel();
         let id = self.inner.next_client.fetch_add(1, Ordering::Relaxed);
         // Effect names the fiber reading the connection as the interrupter of its requests.
         let interruptor = rsfx::new_fiber_id();
-        let conn = Arc::new(Conn {
+        let client = ServerClient {
             id,
+            annotations: Arc::new(std::mem::take(&mut options.annotations)),
+        };
+        let conn = Arc::new(Conn {
+            client,
             outbox,
             options,
             interruptor,
@@ -370,7 +397,7 @@ pub struct Connection {
 }
 
 struct Conn {
-    id: u64,
+    client: ServerClient,
     outbox: mpsc::UnboundedSender<Outgoing>,
     options: ConnectionOptions,
     interruptor: FiberId,
@@ -439,7 +466,7 @@ fn die_exit(defect: impl Into<Value>) -> Value {
 
 impl Connection {
     pub fn id(&self) -> u64 {
-        self.conn.id
+        self.conn.client.id
     }
 
     /// Sends a connection-level defect, for a frame the transport could not decode.
@@ -590,7 +617,7 @@ impl Connection {
             .collect();
         let scope = Scope::new();
         let context = RpcContext {
-            client_id: conn.id,
+            client: conn.client.clone(),
             request_id: request_id.clone(),
             tag,
             headers: headers.clone().unwrap_or_default(),
@@ -715,7 +742,7 @@ impl Drop for Connection {
             .connections
             .lock()
             .unwrap()
-            .remove(&self.conn.id);
+            .remove(&self.conn.client.id);
     }
 }
 
@@ -863,23 +890,23 @@ impl Latch {
     }
 }
 
-type Extensions = HashMap<TypeId, Arc<dyn Any + Send + Sync>>;
+type Provided = HashMap<TypeId, Arc<dyn Any + Send + Sync>>;
 
 /// What a handler and its middleware know about the request.
 pub struct RpcContext {
-    client_id: u64,
+    client: ServerClient,
     request_id: RequestId,
     tag: &'static str,
     headers: Headers,
     span: Option<Span>,
     payload: Value,
     scope: Scope,
-    extensions: Extensions,
+    extensions: Provided,
 }
 
 impl RpcContext {
-    pub fn client_id(&self) -> u64 {
-        self.client_id
+    pub fn client(&self) -> &ServerClient {
+        &self.client
     }
 
     pub fn request_id(&self) -> &RequestId {

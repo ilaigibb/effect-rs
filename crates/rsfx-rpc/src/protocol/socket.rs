@@ -4,15 +4,19 @@
 
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures_util::StreamExt;
+use rsfx_http::http::Extensions;
 use rsfx_socket::{CloseEvent, Frame, Socket};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
+use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 
 use crate::rpc_client::{Dispatcher, Transport};
 use crate::rpc_middleware::BoxFuture;
+use crate::rpc_serialization::DecodeError;
 use crate::rpc_server::{ConnectionOptions, Outgoing};
 use crate::{RpcClient, RpcClientError, RpcGroup, RpcSerialization, RpcServer};
 
@@ -22,7 +26,19 @@ use crate::{RpcClient, RpcClientError, RpcGroup, RpcSerialization, RpcServer};
 /// A byte stream has no message boundaries, so use a serialization that frames its messages
 /// (`ndjson` or `ndJsonRpc`); websockets work with any.
 pub async fn serve_socket(server: RpcServer, socket: Socket, serialization: RpcSerialization) {
-    serve_socket_with_headers(server, socket, serialization, Vec::new()).await
+    serve_socket_annotated(server, socket, serialization, Extensions::new()).await
+}
+
+/// [`serve_socket`] for a client the transport knows something about, such as the address or
+/// certificate of the peer that opened a QUIC stream. Handlers read `annotations` through
+/// [`RpcContext::client`](crate::RpcContext::client).
+pub async fn serve_socket_annotated(
+    server: RpcServer,
+    socket: Socket,
+    serialization: RpcSerialization,
+    annotations: Extensions,
+) {
+    serve_socket_with_headers(server, socket, serialization, Vec::new(), annotations).await
 }
 
 #[cfg(feature = "websocket")]
@@ -74,7 +90,13 @@ mod websocket {
                     Err(code) => return empty_response(code),
                 };
                 upgrade.accept(move |socket| {
-                    serve_socket_with_headers(server, socket, serialization, headers)
+                    serve_socket_with_headers(
+                        server,
+                        socket,
+                        serialization,
+                        headers,
+                        parts.extensions,
+                    )
                 })
             }
         }
@@ -88,24 +110,33 @@ async fn serve_socket_with_headers(
     socket: Socket,
     serialization: RpcSerialization,
     headers: Vec<(String, String)>,
+    annotations: Extensions,
 ) {
     let (reader, mut writer) = socket.split();
     let options = ConnectionOptions {
         supports_ack: true,
         supports_span_propagation: true,
         headers,
+        annotations,
     };
     let (connection, mut outbox) = server.connect(options);
     // One parser per connection: JSON-RPC answers a batch with one frame, so encoding needs to
     // know what decoding saw.
     let parser = Arc::new(Mutex::new(serialization.parser()));
     let stop = CancellationToken::new();
+    let overflow = CancellationToken::new();
     let write = tokio::spawn({
         let parser = Arc::clone(&parser);
         let stop = stop.clone();
+        let overflow = overflow.clone();
         async move {
             loop {
                 let outgoing = tokio::select! {
+                    _ = overflow.cancelled() => {
+                        let reason = DecodeError::MaxBufferSizeExceeded.to_string();
+                        let _ = writer.close(CloseEvent::new(1009, reason)).await;
+                        return;
+                    }
                     // Once reading stops nothing new is sent, so flush what is already queued.
                     _ = stop.cancelled() => outbox.try_recv().ok(),
                     outgoing = outbox.recv() => outgoing,
@@ -132,8 +163,13 @@ async fn serve_socket_with_headers(
             Ok(messages) => messages
                 .into_iter()
                 .try_for_each(|message| connection.receive(message)),
+            // Effect closes the socket but keeps reading it.
+            Err(DecodeError::MaxBufferSizeExceeded) => {
+                overflow.cancel();
+                ControlFlow::Continue(())
+            }
             Err(error) => {
-                connection.defect(error.0);
+                connection.defect(error.defect());
                 ControlFlow::Continue(())
             }
         };
@@ -165,14 +201,48 @@ impl Transport for SocketTransport {
     }
 }
 
+/// How a socket client checks the server is still there, as the options of Effect's
+/// `RpcClient.makeProtocolSocket`. It pings every `interval`; when nothing has come back for
+/// `timeout` (the interval when `None`) at a ping, it fails its calls and closes.
+#[derive(Debug, Clone, Copy)]
+pub struct PingOptions {
+    pub interval: Duration,
+    pub timeout: Option<Duration>,
+}
+
+impl Default for PingOptions {
+    fn default() -> Self {
+        Self {
+            interval: Duration::from_secs(5),
+            timeout: None,
+        }
+    }
+}
+
 impl<G: RpcGroup> RpcClient<G> {
     /// A client over `socket`, as Effect's `RpcClient.layerProtocolSocket`. Over a byte
     /// stream, use a serialization that frames its messages.
     pub fn socket(socket: Socket, serialization: RpcSerialization) -> Self {
+        Self::socket_with_ping(socket, serialization, PingOptions::default())
+    }
+
+    /// [`socket`](Self::socket), pinging as `ping` says. It never reconnects.
+    pub fn socket_with_ping(
+        socket: Socket,
+        serialization: RpcSerialization,
+        ping: PingOptions,
+    ) -> Self {
         let (reader, mut writer) = socket.split();
         let (frames, mut outgoing) = mpsc::unbounded_channel::<String>();
+        let silent = CancellationToken::new();
+        let close = silent.clone();
         tokio::spawn(async move {
-            while let Some(frame) = outgoing.recv().await {
+            loop {
+                let frame = tokio::select! {
+                    frame = outgoing.recv() => frame,
+                    () = close.cancelled() => None,
+                };
+                let Some(frame) = frame else { break };
                 if writer.write(Frame::Text(frame)).await.is_err() {
                     return;
                 }
@@ -181,16 +251,45 @@ impl<G: RpcGroup> RpcClient<G> {
         });
         let dispatcher = Dispatcher::default();
         let dispatch = dispatcher.clone();
+        // Weak, so dropping the client still ends the writer and closes the socket.
+        let pings = frames.downgrade();
         tokio::spawn(async move {
             let mut parser = serialization.parser();
+            let ping_frame = serialization.parser().encode(&json!({ "_tag": "Ping" }));
+            let timeout = ping.timeout.unwrap_or(ping.interval);
+            let mut ticks = tokio::time::interval_at(Instant::now() + ping.interval, ping.interval);
+            ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            let (mut last_seen, mut awaiting) = (Instant::now(), false);
             let mut reader = reader.text();
-            while let Some(Ok(text)) = reader.next().await {
+            loop {
+                let text = tokio::select! {
+                    text = reader.next() => text,
+                    _ = ticks.tick() => {
+                        if awaiting && last_seen.elapsed() > timeout {
+                            tracing::warn!("no frame from the RPC server in {timeout:?}, closing");
+                            silent.cancel();
+                            break;
+                        }
+                        awaiting = true;
+                        if let (Some(frame), Some(pings)) = (&ping_frame, pings.upgrade()) {
+                            let _ = pings.send(frame.clone());
+                        }
+                        continue;
+                    }
+                };
+                let Some(Ok(text)) = text else { break };
                 match parser.decode(&text) {
-                    Ok(messages) => messages
-                        .into_iter()
-                        .for_each(|message| dispatch.dispatch(message)),
+                    Ok(messages) => {
+                        // Any message the server sends, not only a Pong, shows it is there.
+                        if !messages.is_empty() {
+                            (last_seen, awaiting) = (Instant::now(), false);
+                        }
+                        messages
+                            .into_iter()
+                            .for_each(|message| dispatch.dispatch(message));
+                    }
                     Err(error) => dispatch.fail_all_client(RpcClientError::Protocol {
-                        message: format!("Error decoding message: {}", error.0),
+                        message: format!("Error decoding message: {error}"),
                     }),
                 }
             }

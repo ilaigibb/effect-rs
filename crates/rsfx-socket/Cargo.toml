@@ -11,6 +11,8 @@ description = "rsfx counterpart of effect/socket: a Socket over websockets or an
 default = []
 # Websocket sockets, as Socket.makeWebSocket and Socket.fromWebSocket in Effect.
 websocket = ["dep:tokio-tungstenite"]
+# `wss://` websockets, trusting the Mozilla roots unless given a rustls config.
+tls = ["websocket", "dep:rustls", "dep:webpki-roots", "tokio-tungstenite/rustls-tls-webpki-roots"]
 
 [dependencies]
 bytes = "1"
@@ -19,6 +21,8 @@ thiserror = "2"
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["io"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"], optional = true }
+rustls = { workspace = true, optional = true }
+webpki-roots = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }

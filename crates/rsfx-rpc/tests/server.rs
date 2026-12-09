@@ -133,3 +133,78 @@ async fn per_client_servers_behind_a_proxy() {
     let note = client.call(GetNote { id: "a".into() }).await;
     assert_eq!(note, Ok("ann's note a".to_owned()));
 }
+
+#[rpc(tag = "callers.who", success = String)]
+#[derive(Debug, Serialize, Deserialize)]
+struct WhoCalls {}
+
+rpc_group!(struct Callers { WhoCalls });
+
+#[derive(Debug, Clone)]
+struct Peer(&'static str);
+
+/// What the transport knows about a client reaches every request, as `Rpc.ServerClient`'s
+/// annotations: the remote address over HTTP, anything the caller adds over a socket.
+#[tokio::test]
+async fn transports_annotate_their_clients() {
+    use rsfx_rpc::http::http::Method;
+    use rsfx_rpc::http::{HttpRouter, HttpServer, RemoteAddress};
+    use rsfx_rpc::socket::Socket;
+    use rsfx_rpc::{RpcSerialization, serve_socket_annotated};
+
+    let server = RpcServer::builder::<Callers>()
+        .handle(|WhoCalls {}, context| async move {
+            let client = context.client();
+            Ok(
+                match (client.get::<RemoteAddress>(), client.get::<Peer>()) {
+                    (Some(RemoteAddress(address)), None) => address.ip().to_string(),
+                    (None, Some(Peer(peer))) => (*peer).to_owned(),
+                    other => format!("unexpected {other:?}"),
+                },
+            )
+        })
+        .build()
+        .unwrap();
+
+    let router = HttpRouter::new()
+        .add(
+            Method::GET,
+            "/rpc",
+            server.websocket_handler(RpcSerialization::Json),
+        )
+        .and_then(|router| {
+            router.add(
+                Method::POST,
+                "/http",
+                server.http_handler(RpcSerialization::Json),
+            )
+        })
+        .unwrap();
+    let http = HttpServer::bind("127.0.0.1:0").await.unwrap();
+    let address = http.local_addr().unwrap();
+    tokio::spawn(http.serve(router));
+    let websocket =
+        RpcClient::<Callers>::websocket(&format!("ws://{address}/rpc"), RpcSerialization::Json)
+            .await
+            .unwrap();
+    assert_eq!(
+        websocket.call(WhoCalls {}).await,
+        Ok("127.0.0.1".to_owned())
+    );
+    let post =
+        RpcClient::<Callers>::http(&format!("http://{address}/http"), RpcSerialization::Json)
+            .unwrap();
+    assert_eq!(post.call(WhoCalls {}).await, Ok("127.0.0.1".to_owned()));
+
+    let (near, far) = tokio::io::duplex(1024);
+    let mut annotations = rsfx_rpc::http::http::Extensions::new();
+    annotations.insert(Peer("quic-peer"));
+    tokio::spawn(serve_socket_annotated(
+        server,
+        Socket::from_stream(far),
+        RpcSerialization::Ndjson,
+        annotations,
+    ));
+    let socket = RpcClient::<Callers>::socket(Socket::from_stream(near), RpcSerialization::Ndjson);
+    assert_eq!(socket.call(WhoCalls {}).await, Ok("quic-peer".to_owned()));
+}

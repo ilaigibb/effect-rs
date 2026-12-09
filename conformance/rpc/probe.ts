@@ -31,7 +31,7 @@ const serializations: Record<SerializationName, RpcSerialization.RpcSerializatio
 
 type Step =
   | { readonly send: Record<string, unknown> }
-  | { readonly sendRaw: string }
+  | { readonly sendRaw: string; readonly repeat?: number }
   | { readonly await: Await };
 
 /**
@@ -56,6 +56,8 @@ export interface Case {
   readonly path?: string;
   /** The HTTP method, instead of `POST`. A `GET` sends no body. */
   readonly method?: string;
+  /** Headers on the websocket upgrade or the HTTP POST. */
+  readonly transportHeaders?: Record<string, string>;
   /** Why the two servers are known to differ on this case. It is reported, never hidden. */
   readonly knownDiff?: string;
   readonly steps: ReadonlyArray<Step>;
@@ -170,6 +172,7 @@ export interface RunOptions {
   readonly serialization: SerializationName;
   readonly path?: string;
   readonly method?: string;
+  readonly transportHeaders?: Record<string, string>;
   /** Ack every chunk as it arrives, as Effect's client does. */
   readonly autoAck?: boolean;
 }
@@ -204,14 +207,18 @@ interface Link {
 const openWebsocket = async (
   port: number,
   path: string,
+  headers: Record<string, string> | undefined,
   onFrame: (frame: string) => void,
   onClose: (event: string) => void,
 ): Promise<Link> => {
-  const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+  // Node's WebSocket (undici) takes upgrade headers, which a browser's cannot.
+  const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`, { headers } as any);
   socket.addEventListener("message", (event) =>
     onFrame(typeof event.data === "string" ? event.data : Buffer.from(event.data).toString()),
   );
-  socket.addEventListener("close", (event) => onClose(`<close ${event.code}>`));
+  socket.addEventListener("close", (event) =>
+    onClose(event.reason ? `<close ${event.code} ${event.reason}>` : `<close ${event.code}>`),
+  );
   await new Promise((resolve, reject) => {
     socket.addEventListener("open", resolve);
     socket.addEventListener("error", reject);
@@ -282,10 +289,16 @@ const runSocket = async (
   };
   const link = await (options.transport === "socket"
     ? openSocket(options.socketPort ?? options.port, onFrame, onClose)
-    : openWebsocket(options.port, options.path ?? "/rpc", onFrame, onClose));
+    : openWebsocket(
+        options.port,
+        options.path ?? "/rpc",
+        options.transportHeaders,
+        onFrame,
+        onClose,
+      ));
   const send = (frame: string) => {
     windows[windows.length - 1].sent.push(frame);
-    windows[windows.length - 1].log.push(`-> ${frame.trimEnd()}`);
+    windows[windows.length - 1].log.push(`-> ${logged(frame)}`);
     link.send(frame);
   };
   const waitFor = (done: () => boolean, what: string) =>
@@ -306,7 +319,7 @@ const runSocket = async (
         if (typeof frame !== "string")
           throw new Error(`${options.serialization} cannot encode ${JSON.stringify(step.send)}`);
         send(frame);
-      } else if ("sendRaw" in step) send(step.sendRaw);
+      } else if ("sendRaw" in step) send(rawFrame(step));
       else {
         if (step.await.pong) send(parser.encode({ _tag: "Ping" }) as string);
         const window = decoded;
@@ -333,6 +346,13 @@ const runSocket = async (
   return windows.filter((window) => window.sent.length > 0 || window.received.length > 0);
 };
 
+const logged = (frame: string) =>
+  frame.length > 1000 ? `<${frame.length} chars: ${frame.slice(0, 40)}...>` : frame.trimEnd();
+
+/** A `sendRaw` frame; `repeat` builds frames too large to keep in a case file. */
+const rawFrame = (step: { readonly sendRaw: string; readonly repeat?: number }) =>
+  step.sendRaw.repeat(step.repeat ?? 1);
+
 const runHttp = async (steps: ReadonlyArray<Step>, options: RunOptions): Promise<Array<Window>> => {
   const serialization = serializations[options.serialization];
   const windows: Array<Window> = [];
@@ -350,13 +370,13 @@ const runHttp = async (steps: ReadonlyArray<Step>, options: RunOptions): Promise
     const response = await fetch(`http://127.0.0.1:${options.port}${options.path ?? "/http"}`, {
       method,
       body: method === "GET" ? undefined : body,
-      headers: { "content-type": serialization.contentType },
+      headers: { ...options.transportHeaders, "content-type": serialization.contentType },
       signal: AbortSignal.timeout(AWAIT_TIMEOUT_MS),
     });
     const text = await response.text();
     const window = newWindow();
     window.sent.push(body);
-    window.log.push(`-> ${body.trimEnd()}`);
+    window.log.push(`-> ${logged(body)}`);
     receive(window, `HTTP ${response.status} ${response.headers.get("content-type")}`);
     const frames = serialization.includesFraming
       ? text.split("\n").filter((line) => line.length > 0)
@@ -366,7 +386,7 @@ const runHttp = async (steps: ReadonlyArray<Step>, options: RunOptions): Promise
   };
   for (const step of steps) {
     if ("send" in step) batch.push(step.send);
-    else if ("sendRaw" in step) raw.push(step.sendRaw);
+    else if ("sendRaw" in step) raw.push(rawFrame(step));
     else await flush();
   }
   await flush();

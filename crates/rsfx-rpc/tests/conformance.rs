@@ -16,9 +16,12 @@ use futures_util::StreamExt;
 use rsfx_rpc::http::http::Method;
 use rsfx_rpc::http::{HttpRouter, HttpServer};
 use rsfx_rpc::socket::{Socket, SocketServer};
-use rsfx_rpc::{CallOptions, Defect, RpcClient, RpcError, RpcSerialization, RpcServerOptions};
+use rsfx_rpc::{
+    CallOptions, Defect, PingOptions, RpcClient, RpcClientError, RpcError, RpcSerialization,
+    RpcServerOptions,
+};
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 
 const SERIALIZATIONS: [RpcSerialization; 4] = [
@@ -232,6 +235,71 @@ async fn check_interrupt(client: &RpcClient<Conformance>) {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     panic!("the finalizer never ran");
+}
+
+const FAST_PINGS: PingOptions = PingOptions {
+    interval: Duration::from_millis(25),
+    timeout: Some(Duration::from_millis(250)),
+};
+
+/// Only the server's Pongs cross a silent stream, and they keep the client open.
+async fn check_pings(server: &Server, serialization: RpcSerialization) {
+    let url = format!("ws://127.0.0.1:{}/rpc", server.port);
+    let socket = Socket::connect_websocket(&url, []).await.unwrap();
+    let client = RpcClient::<Conformance>::socket_with_ping(socket, serialization, FAST_PINGS);
+    let mut silent = client.stream(StreamNever { key: key("pings") });
+    assert_eq!(silent.next().await, Some(Ok(0)));
+    let waited = tokio::time::timeout(Duration::from_secs(1), silent.next()).await;
+    assert!(waited.is_err(), "{serialization:?}: {waited:?}");
+    let reply = client.call(Echo {
+        message: "still here".into(),
+    });
+    let expected = EchoReply {
+        message: "still here".into(),
+    };
+    assert_eq!(reply.await, Ok(expected));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn effect_server_answers_pings() {
+    for serialization in SERIALIZATIONS {
+        check_pings(&effect_server(serialization).await, serialization).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_server_answers_pings() {
+    for serialization in SERIALIZATIONS {
+        check_pings(&rust_server(serialization).await, serialization).await;
+    }
+}
+
+/// A server that never answers fails the calls on the ping after the timeout, and the client
+/// closes the socket.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_server_closes_the_client() {
+    let (near, mut far) = tokio::io::duplex(64 * 1024);
+    let socket = Socket::from_stream(near);
+    let ping = PingOptions {
+        interval: Duration::from_millis(25),
+        timeout: None,
+    };
+    let client = RpcClient::<Conformance>::socket_with_ping(socket, RpcSerialization::Ndjson, ping);
+    let reply = client.call(Echo {
+        message: "anyone?".into(),
+    });
+    assert_eq!(reply.await, Err(RpcError::Client(RpcClientError::Closed)));
+    let mut sent = String::new();
+    far.read_to_string(&mut sent).await.unwrap();
+    let lines: Vec<_> = sent.lines().collect();
+    assert!(lines[0].contains(r#""tag":"Echo""#), "{sent}");
+    assert!(lines.len() > 1, "{sent}");
+    assert!(
+        lines[1..].iter().all(|line| *line == r#"{"_tag":"Ping"}"#),
+        "{sent}"
+    );
+    let closed = client.call(Add { a: 1.0, b: 2.0 }).await;
+    assert_eq!(closed, Err(RpcError::Client(RpcClientError::Closed)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
