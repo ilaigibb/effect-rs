@@ -9,6 +9,8 @@ use quote::{quote, quote_spanned};
 use syn::parse::{Parse, ParseStream};
 use syn::{Ident, LitStr, Token, braced};
 
+use crate::module_name::module_name;
+
 syn::custom_keyword!(from);
 
 struct Import {
@@ -100,44 +102,13 @@ pub fn expand(input: TokenStream) -> TokenStream {
         .collect()
 }
 
-/// The module an imported RPC group brings its RPCs in: the name it is imported as, in snake_case
-/// (`AuthRpcs` is `auth_rpcs`), so two groups of one name imported under two aliases do not clash.
-/// Splits words as `rsfx_build`'s `module_name` does, so an unaliased group keeps its module name.
+/// The module an imported RPC group brings its RPCs in (see [`module_name`]).
 fn module_ident(alias: &Ident) -> Ident {
     let text = alias.to_string();
-    let chars: Vec<char> = text.trim_start_matches("r#").chars().collect();
-    let mut words = Vec::new();
-    let mut current = String::new();
-    for (index, &c) in chars.iter().enumerate() {
-        if !c.is_ascii_alphanumeric() {
-            words.extend((!current.is_empty()).then(|| std::mem::take(&mut current)));
-            continue;
-        }
-        let boundary = c.is_ascii_uppercase()
-            && index.checked_sub(1).map(|at| chars[at]).is_some_and(|p| {
-                p.is_ascii_lowercase()
-                    || p.is_ascii_digit()
-                    || (p.is_ascii_uppercase()
-                        && chars.get(index + 1).is_some_and(|n| n.is_ascii_lowercase()))
-            });
-        if boundary && !current.is_empty() {
-            words.push(std::mem::take(&mut current));
-        }
-        current.push(c.to_ascii_lowercase());
-    }
-    words.extend((!current.is_empty()).then_some(current));
-    let name = words.join("_");
-    let span = alias.span();
-    match name.as_str() {
-        "" => Ident::new("_", span),
-        "crate" | "self" | "super" => Ident::new(&format!("{name}_"), span),
-        _ if name.starts_with(|c: char| c.is_ascii_digit()) => {
-            Ident::new(&format!("_{name}"), span)
-        }
-        _ => match syn::parse_str::<Ident>(&name) {
-            Ok(_) => Ident::new(&name, span),
-            Err(_) => Ident::new_raw(&name, span),
-        },
+    let name = module_name(text.trim_start_matches("r#"));
+    match name.strip_prefix("r#") {
+        Some(raw) => Ident::new_raw(raw, alias.span()),
+        None => Ident::new(&name, alias.span()),
     }
 }
 
@@ -319,6 +290,8 @@ mod tests {
         assert_eq!(module("AuthRpcs").to_string(), "auth_rpcs");
         assert_eq!(module("HTTPRpcs").to_string(), "http_rpcs");
         assert_eq!(module("Type").to_string(), "r#type");
+        assert_eq!(module("__").to_string(), "_");
+        assert_eq!(module("Gen").to_string(), "r#gen");
     }
 
     #[test]
