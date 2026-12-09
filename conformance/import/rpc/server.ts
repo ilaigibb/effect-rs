@@ -4,13 +4,20 @@
 //   node conformance/import/rpc/server.ts <json|ndjson|jsonRpc|ndJsonRpc>
 //
 // Serves websockets at /rpc and HTTP at /http on an ephemeral port and prints `{"port":N}`.
+// `MixedRpcs`, which Rust can only partly make, is at /mixed over websockets.
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node";
 import { DateTime, Effect, Layer, Stream } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import { createServer } from "node:http";
 import { TodoId } from "../contracts/src/ids.ts";
-import { TodoAuth, TodoLocked, TodoRpcGroup, Unauthorized } from "../contracts/src/rpc.ts";
+import {
+  MixedRpcs,
+  TodoAuth,
+  TodoLocked,
+  TodoRpcGroup,
+  Unauthorized,
+} from "../contracts/src/rpc.ts";
 import { Todo, TodoNotFound } from "../contracts/src/todos.ts";
 import { LOCKED, SEEDED } from "./calls.ts";
 
@@ -80,6 +87,11 @@ const Handlers = TodoRpcGroup.toLayer({
   "tags.stored": (stored) => Effect.succeed(stored),
 });
 
+const MixedHandlers = MixedRpcs.toLayer({
+  "mixed.get": ({ id }) => (id === SEEDED ? Effect.succeed(seeded) : Effect.fail(notFound(id))),
+  "mixed.rename": () => Effect.void,
+});
+
 const Auth = Layer.succeed(TodoAuth)(
   TodoAuth.of((effect, { headers }) =>
     headers["x-user"] === undefined ? Effect.fail(new Unauthorized({ reason: "no user" })) : effect,
@@ -104,7 +116,10 @@ if (import.meta.main) {
     RpcServer.layer(TodoRpcGroup).pipe(
       Layer.provide(RpcServer.layerProtocolHttp({ path: "/http" })),
     ),
-  ).pipe(Layer.provide([Handlers, Auth, serialization]));
+    RpcServer.layer(MixedRpcs).pipe(
+      Layer.provide(RpcServer.layerProtocolWebsocket({ path: "/mixed" })),
+    ),
+  ).pipe(Layer.provide([Handlers, MixedHandlers, Auth, serialization]));
   const App = HttpRouter.serve(Rpcs, { disableListenLog: true, disableLogger: true }).pipe(
     Layer.provideMerge(NodeHttpServer.layer(createServer, { port: 0, host: "127.0.0.1" })),
   );

@@ -1,6 +1,7 @@
 // `rsfx::import!` in a user's workspace (this folder): Rust types imported from TypeScript must
-// encode and decode exactly as real Effect does, every import that cannot cross must fail at its
-// import line with a fix, and cargo must leave the cache crate alone unless TypeScript changed.
+// encode and decode exactly as real Effect does, a name Rust cannot make must import and then fail
+// where it is used with a fix, a typo must fail at its import line, and cargo must leave the cache
+// crate alone unless TypeScript changed.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -10,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { canonicalWindow, compare, runCase } from "../rpc/probe.ts";
 import { TodoId } from "./contracts/src/ids.ts";
 import { Todo, TodoEvent, TodoNotFound, TodoPriority } from "./contracts/src/todos.ts";
-import { LOCKED, runCalls, SEEDED, UNKNOWN, type Line } from "./rpc/calls.ts";
+import { LOCKED, runCalls, runMixedCalls, SEEDED, UNKNOWN, type Line } from "./rpc/calls.ts";
 
 const workspace = import.meta.dirname;
 const exe = process.platform === "win32" ? ".exe" : "";
@@ -224,6 +225,25 @@ describe("an imported RPC group serves and calls real Effect", () => {
         rust?.stop();
       });
 
+      it("a group with an RPC Rust cannot make: Rust calls the rest, and serves none", async () => {
+        const expected = await runMixedCalls(effect.port, serialization);
+        const lines = execFileSync(rustBinary, ["mixed", String(effect.port), serialization], {
+          encoding: "utf8",
+        })
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as Record<string, unknown>);
+        expect(expected.map((line) => Object.keys(line).sort().join())).toEqual([
+          "call,ok",
+          "call,failure",
+        ]);
+        expect(lines.slice(0, -1)).toEqual(expected);
+        expect(lines.at(-1)).toEqual({
+          build:
+            "RpcServer for group `MixedRpcs` cannot serve RPCs Rust cannot make: `mixed.rename` (the payload of RPC `mixed.rename` uses `NonBlank`, which uses a JavaScript filter function; Rust cannot run it. Fix: use Effect's built-in checks (Schema.isMinLength, Schema.isPattern, ...), or give the filter a `representation` annotation)",
+        });
+      });
+
       for (const transport of ["websocket", "http"] as const) {
         it(`Effect's client gets the same from the Rust server over ${transport}`, async () => {
           const expected = await runCalls(effect.port, transport, serialization);
@@ -305,43 +325,131 @@ describe("an imported RPC group serves and calls real Effect", () => {
   }
 });
 
-describe("imports that cannot cross fail at the import line", () => {
+describe("a name Rust cannot make imports, and fails where it is used", () => {
+  const source = readFileSync(join(workspace, "crates/unusable/src/lib.rs"), "utf8");
+  const lineOf = (feature: string) =>
+    source.split("\n").findIndex((line) => line.includes(`feature = "${feature}"`)) + 2;
+  const filterFix =
+    "fix: use Effect's built-in checks (Schema.isMinLength, Schema.isPattern, ...), or give the filter a `representation` annotation";
+  const clash = [
+    "cannot be used in Rust: the RPCs `todos.get` and `todos_get` both need the Rust type `TodosGet`",
+    "fix: rename one of the tags",
+  ] as const;
+  const renameRpc = [
+    "`MixedRename` from `@acme/contracts/src/rpc.ts` cannot be used in Rust: the payload of RPC `mixed.rename` uses `NonBlank`, which uses a JavaScript filter function; Rust cannot run it",
+    filterFix,
+  ] as const;
+  // Each use, the message at it, and the fix rustc notes under it.
+  const cases: ReadonlyArray<readonly [string, string, string | undefined]> = [
+    [
+      "filter",
+      "`NonBlank` from `@acme/contracts/src/todos.ts` cannot be used in Rust: it uses a JavaScript filter function; Rust cannot run it",
+      filterFix,
+    ],
+    [
+      "reference",
+      "`Rename` from `@acme/contracts/src/rpc.ts` cannot be used in Rust: it uses `NonBlank`, which uses a JavaScript filter function; Rust cannot run it",
+      filterFix,
+    ],
+    [
+      "function",
+      "`slugify` from `@acme/contracts/src/todos.ts` cannot be used in Rust: it is a function, and functions never cross to Rust",
+      "fix: write it in Rust, or import a schema or constant instead",
+    ],
+    [
+      "constant",
+      "`TODO_DEFAULTS` from `@acme/contracts/src/todos.ts` cannot be used in Rust: it is a constant Rust cannot type: `null` has no Rust constant",
+      undefined,
+    ],
+    [
+      "catch_decoding",
+      "`IssueTags` from `@acme/contracts/src/rpc.ts` cannot be used in Rust: it uses `catchDecoding` with a fallback that reads its argument",
+      "fix: write the fallback as `() => Effect.succeedSome(<value>)`, or remove catchDecoding",
+    ],
+    [
+      "decoding_default",
+      "`OpenedAt` from `@acme/contracts/src/rpc.ts` cannot be used in Rust: it uses a decoding default that runs an effect, so it may change or need services",
+      "fix: write the default as `Effect.succeed(<value>)`",
+    ],
+    [
+      "declaration",
+      "`GuardedTags` from `@acme/contracts/src/rpc.ts` cannot be used in Rust: it encodes through a custom declaration (`Schema.declare`) with no JSON form, so Rust cannot know its wire form",
+      "fix: give it a `toCodecJson` annotation, or encode it with Schema's built-in transformations",
+    ],
+    [
+      "rpc_filter",
+      "`TodosRename` from `@acme/contracts/src/rpc.ts` cannot be used in Rust: the payload of RPC `todos.rename` uses `NonBlank`, which uses a JavaScript filter function; Rust cannot run it",
+      filterFix,
+    ],
+    [
+      "rpc_client_middleware",
+      "`TodosPing` from `@acme/contracts/src/rpc.ts` cannot be used in Rust: RPC `todos.ping` uses the middleware `acme/ClientToken`, which every client must run, and a Rust client cannot run TypeScript middleware",
+      "fix: drop `requiredForClient` and send what it adds as headers",
+    ],
+    [
+      "rpc_defect",
+      "`TodosPing` from `@acme/contracts/src/rpc.ts` cannot be used in Rust: RPC `todos.ping` has a defect schema whose encoded side is not any JSON value, and a Rust defect can be any JSON value",
+      "fix: remove its `defect` option, or use `Schema.Defect()`",
+    ],
+    ["rpc_handler", ...renameRpc],
+    ["rpc_call", ...renameRpc],
+    ["group", `\`ClashingRpcs\` from \`@acme/contracts/src/rpc.ts\` ${clash[0]}`, clash[1]],
+    ["group_rpc", `\`TodosGet\` from \`@acme/contracts/src/rpc.ts\` ${clash[0]}`, clash[1]],
+  ];
+  interface Diagnostic {
+    readonly level: string;
+    readonly message: string;
+    readonly spans: ReadonlyArray<{ file_name: string; line_start: number; is_primary: boolean }>;
+    readonly children: ReadonlyArray<{ message: string }>;
+  }
+  const errors = (features: ReadonlyArray<string>) => {
+    const check = cargo([
+      "check",
+      "-p",
+      "unusable",
+      ...features.flatMap((feature) => ["--features", feature]),
+      "--message-format",
+      "json",
+    ]);
+    return {
+      status: check.status,
+      errors: check.stdout
+        .split("\n")
+        .filter((line) => line.startsWith("{"))
+        .map((line) => JSON.parse(line) as { reason: string; message?: Diagnostic })
+        .flatMap((line) => (line.reason === "compiler-message" ? [line.message!] : []))
+        .filter((message) => message.level === "error"),
+    };
+  };
+
+  it("importing every one of them compiles", () => {
+    expect(errors([])).toEqual({ status: 0, errors: [] });
+  }, 300_000);
+
+  it.each(cases)(
+    "%s",
+    (feature, message, fix) => {
+      const { status, errors: found } = errors([feature]);
+      expect(status).not.toBe(0);
+      for (const error of found) {
+        const primary = error.spans.find((span) => span.is_primary);
+        expect(primary?.file_name).toMatch(/unusable[\\/]src[\\/]lib\.rs$/);
+        expect(primary?.line_start).toBe(lineOf(feature));
+      }
+      const ours = found.find((error) => error.message === message);
+      expect(ours?.message).toBe(message);
+      expect(ours?.children.find((child) => child.message.startsWith("fix: "))?.message).toBe(fix);
+    },
+    300_000,
+  );
+});
+
+describe("a typo fails at the import line", () => {
   const source = readFileSync(join(workspace, "crates/import-errors/src/lib.rs"), "utf8");
   const lineOf = (feature: string) =>
     source.split("\n").findIndex((line) => line.includes(`feature = "${feature}"`)) + 2;
   const cases: ReadonlyArray<readonly [string, string]> = [
     ["unknown_name", "`Todos` is not exported by `@acme/contracts/todos`; its exports are"],
-    ["filter", "`NonBlank` uses a JavaScript filter function; Rust cannot run it. Fix:"],
-    ["function", "`slugify` is a function; functions never cross to Rust. Fix:"],
-    [
-      "rpc_filter",
-      "`FilteredRpcs` cannot cross to Rust: the payload of RPC `todos.rename` uses a JavaScript filter function; Rust cannot run it. Fix:",
-    ],
-    [
-      "rpc_client_middleware",
-      "`ClientMiddlewareRpcs` cannot cross to Rust: RPC `todos.ping` uses the middleware `acme/ClientToken`, which every client must run, and a Rust client cannot run TypeScript middleware. Fix:",
-    ],
-    [
-      "rpc_tag_clash",
-      "`ClashingRpcs` cannot cross to Rust: the RPCs `todos.get` and `todos_get` both need the Rust type `TodosGet`. Fix: rename one of the tags",
-    ],
-    [
-      "rpc_defect",
-      "`DefectRpcs` cannot cross to Rust: RPC `todos.ping` has a defect schema whose encoded side is not any JSON value",
-    ],
-    ["constant", "`TODO_DEFAULTS` is a constant Rust cannot type: `null` has no Rust constant"],
-    [
-      "catch_decoding",
-      "`IssueTags` uses `catchDecoding` with a fallback that reads its argument. Fix: write the fallback as `() => Effect.succeedSome(<value>)`, or remove catchDecoding",
-    ],
-    [
-      "decoding_default",
-      "`OpenedAt` uses a decoding default that runs an effect, so it may change or need services. Fix: write the default as `Effect.succeed(<value>)`",
-    ],
-    [
-      "declaration",
-      "`GuardedTags` encodes through a custom declaration (`Schema.declare`) with no JSON form, so Rust cannot know its wire form. Fix: give it a `toCodecJson` annotation, or encode it with Schema's built-in transformations",
-    ],
     [
       "unknown_subpath",
       "`@acme/contracts` has no export `./users`; its exports are ., ./ids, ./todos. Fix:",
@@ -437,11 +545,17 @@ describe("the rsfx command", () => {
     execFileSync("cargo", ["build", "-q", "-p", "rsfx-cli"], { cwd: root, env, stdio: "inherit" });
   }, 900_000);
 
-  it("check lists every import that cannot cross, without rustc", () => {
+  it("check fails on imports that do not resolve and warns of what Rust cannot make, without rustc", () => {
     const check = spawnSync(rsfx, ["check"], { cwd: workspace, env, encoding: "utf8" });
     expect(check.status).toBe(1);
-    expect(check.stdout).toMatch(/36 imported names, 16 problems/);
-    expect(check.stdout).toContain("`slugify` is a function");
+    expect(check.stdout).toMatch(/39 imported names, 6 problems, 13 cannot be used in Rust/);
+    expect(check.stdout).toMatch(/^\S*import-errors\S*: `Todos` is not exported by/m);
+    expect(check.stdout).toMatch(
+      /^warning: \S*unusable\S*: `slugify` cannot be used in Rust: it is a function/m,
+    );
+    expect(check.stdout).toMatch(
+      /^warning: \S*todo-rpc\S*: `MixedRpcs`: the payload of RPC `mixed.rename` uses `NonBlank`/m,
+    );
   }, 120_000);
 
   it("init sets a crate up, and only once", () => {

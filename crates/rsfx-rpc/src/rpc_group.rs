@@ -14,6 +14,9 @@ pub struct RpcInfo {
 pub trait RpcGroup: Send + Sync + 'static {
     const NAME: &'static str;
     const RPCS: &'static [RpcInfo];
+    /// RPCs of the TypeScript group that Rust cannot make, by tag, with why. Clients call the
+    /// rest; a server for the group never builds, so Effect's callers never meet a missing RPC.
+    const UNUSABLE: &'static [(&'static str, &'static str)] = &[];
 }
 
 /// Marks `Self` as part of group `G`, so `G`'s servers and clients accept it.
@@ -24,9 +27,14 @@ pub trait Member<G: RpcGroup>: Rpc {}
 /// ```ignore
 /// rsfx_rpc::rpc_group!(pub struct Users { GetUser, StreamUsers });
 /// ```
+///
+/// Generated groups end with `unusable { "tag" => "why", ... }` for RPCs Rust cannot make.
 #[macro_export]
 macro_rules! rpc_group {
-    ($(#[$meta:meta])* $vis:vis struct $name:ident { $($rpc:ty),* $(,)? }) => {
+    (
+        $(#[$meta:meta])* $vis:vis struct $name:ident { $($rpc:ty),* $(,)? }
+        $(unusable { $($tag:literal => $why:literal),* $(,)? })?
+    ) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, Default)]
         $vis struct $name;
@@ -39,6 +47,7 @@ macro_rules! rpc_group {
                     stream: <<$rpc as $crate::Rpc>::Kind as $crate::RpcKind>::STREAM,
                 }
             ),*];
+            const UNUSABLE: &'static [(&'static str, &'static str)] = &[$($(($tag, $why)),*)?];
         }
 
         $(impl $crate::Member<$name> for $rpc {})*

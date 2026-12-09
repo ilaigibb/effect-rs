@@ -3,6 +3,7 @@
 //!
 //!   todo-rpc serve <json|ndjson>                       prints `{"port":N}`; /rpc and /http
 //!   todo-rpc call <port> <websocket|http> <json|ndjson>  makes rpc/calls.ts's calls, one line each
+//!   todo-rpc mixed <port> <json|ndjson>                  calls `MixedRpcs`, then tries to serve it
 
 #[macro_use]
 extern crate rsfx;
@@ -20,7 +21,7 @@ use rsfx_rpc::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-import!({ TodoRpcGroup, Todo, TodoEvent, TodoFilter, TodoId, TodoLocked, TodoNotFound, TodoPriority, TodoRef, Unauthorized } from "@acme/contracts");
+import!({ MixedRpcs, TodoRpcGroup, Todo, TodoEvent, TodoFilter, TodoId, TodoLocked, TodoNotFound, TodoPriority, TodoRef, Unauthorized } from "@acme/contracts");
 
 use todo_rpc_group::*;
 
@@ -296,6 +297,29 @@ async fn call(port: u16, transport: &str, serialization: RpcSerialization) {
     }
 }
 
+/// `MixedRpcs`, of which Rust can make only `mixed.get`: calls it on Effect's server at /mixed,
+/// then prints why a Rust server for the group does not build.
+async fn mixed(port: u16, serialization: RpcSerialization) {
+    use mixed_rpcs::MixedGet;
+    let client: RpcClient<MixedRpcs> =
+        RpcClient::websocket(&format!("ws://127.0.0.1:{port}/mixed"), serialization)
+            .await
+            .expect("connects");
+    for (call, todo) in [("mixed-get", SEEDED), ("mixed-get-unknown", UNKNOWN)] {
+        let result = client.call(MixedGet(TodoRef { id: id(todo) })).await;
+        println!("{}", unary(call, result));
+    }
+    let built = RpcServer::builder::<MixedRpcs>()
+        .handle(|MixedGet(TodoRef { id }), _| async move {
+            match id.0 == SEEDED {
+                true => Ok(seeded()),
+                false => Err(TodoNotFound { id }),
+            }
+        })
+        .build();
+    println!("{}", json!({ "build": built.err().map(|error| error.to_string()) }));
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -313,8 +337,9 @@ async fn main() {
             )
             .await
         }
+        ["mixed", port, name] => mixed(port.parse().expect("a port"), serialization(name)).await,
         _ => panic!(
-            "usage: todo-rpc serve <serialization> | call <port> <transport> <serialization>"
+            "usage: todo-rpc serve <serialization> | call <port> <transport> <serialization> | mixed <port> <serialization>"
         ),
     }
 }

@@ -155,7 +155,7 @@ export const TodoRpcGroup = RpcGroup.make(
   Rpc.make(TODO_METHODS.storedTags, { payload: TagStore, success: TagStore }),
 ).middleware(TodoAuth);
 
-// Groups Rust cannot honour, each failing at its own import line.
+// RPCs Rust cannot make. Each group imports, and the RPC fails where Rust uses it.
 
 export const FilteredRpcs = RpcGroup.make(
   Rpc.make("todos.rename", { payload: { id: TodoId, title: NonBlank } }),
@@ -170,3 +170,12 @@ export const ClientMiddlewareRpcs = RpcGroup.make(Rpc.make("todos.ping")).middle
 export const ClashingRpcs = RpcGroup.make(Rpc.make("todos.get"), Rpc.make("todos_get"));
 
 export const DefectRpcs = RpcGroup.make(Rpc.make("todos.ping", { defect: Schema.String }));
+
+// Uses `NonBlank`, so Rust cannot make it either, and says `NonBlank` is why.
+export const Rename = Schema.Struct({ id: TodoId, title: NonBlank });
+
+// A Rust client calls `mixed.get`; a Rust server for the group must not build.
+export const MixedRpcs = RpcGroup.make(
+  Rpc.make("mixed.get", { payload: TodoRef, success: Todo, error: TodoNotFound }),
+  Rpc.make("mixed.rename", { payload: Rename }),
+);

@@ -44,6 +44,8 @@ pub enum Export {
     },
     Unsupported {
         name: String,
+        /// The file that defines it.
+        home: usize,
         unsupported: Unsupported,
         detail: String,
     },
@@ -62,7 +64,6 @@ impl Export {
 pub enum Unsupported {
     Schema,
     Function,
-    RpcGroup,
     HttpApi,
     Value,
 }
@@ -86,6 +87,7 @@ pub enum ItemKind {
 
 /// One RPC of a group. Each part is a representation, or `None` for a void payload or success
 /// and for an RPC that cannot fail. `error` already holds every failure Effect's `Exit` can carry.
+/// An RPC Rust cannot make has no parts, only the `problem`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RpcItem {
     pub tag: String,
@@ -93,4 +95,6 @@ pub struct RpcItem {
     pub payload: Option<usize>,
     pub success: Option<usize>,
     pub error: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }

@@ -83,14 +83,45 @@ pub struct RpcServerBuilder<G: RpcGroup> {
     group: PhantomData<G>,
 }
 
-/// A group RPC without a handler. Building a server without every handler is a bug, so it is
-/// reported before anything is served.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("RpcServer for group `{group}` has no handler for {}", missing.join(", "))]
+/// Group RPCs a server would not serve: ones without a handler, and ones Rust cannot make.
+/// Either is a bug Effect's callers would meet at runtime, so it is reported before anything is
+/// served.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissingHandlers {
     pub group: &'static str,
     pub missing: Vec<&'static str>,
+    /// [`RpcGroup::UNUSABLE`]: each tag, with why Rust cannot make it.
+    pub unusable: Vec<(&'static str, &'static str)>,
 }
+
+impl std::fmt::Display for MissingHandlers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RpcServer for group `{}`", self.group)?;
+        if !self.unusable.is_empty() {
+            let unusable: Vec<String> = self
+                .unusable
+                .iter()
+                .map(|(tag, why)| format!("`{tag}` ({why})"))
+                .collect();
+            write!(
+                f,
+                " cannot serve RPCs Rust cannot make: {}",
+                unusable.join("; ")
+            )?;
+        }
+        if !self.missing.is_empty() {
+            let and = if self.unusable.is_empty() {
+                ""
+            } else {
+                ", and"
+            };
+            write!(f, "{and} has no handler for {}", self.missing.join(", "))?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for MissingHandlers {}
 
 fn encode_success<T: serde::Serialize>(tag: &str, value: T) -> Result<Value, Failure> {
     serde_json::to_value(value).map_err(|error| {
@@ -203,10 +234,11 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
             .map(|rpc| rpc.tag)
             .filter(|tag| !self.handlers.contains_key(tag))
             .collect();
-        if !missing.is_empty() {
+        if !missing.is_empty() || !G::UNUSABLE.is_empty() {
             return Err(MissingHandlers {
                 group: G::NAME,
                 missing,
+                unusable: G::UNUSABLE.to_vec(),
             });
         }
         let semaphore = self
