@@ -271,6 +271,16 @@ impl Writer {
 
 type Member<T> = fn(Value) -> Result<T, SchemaError>;
 
+/// An untagged union `T`: the member Effect picks, the first whose schema accepts the value, checks
+/// included. Member codecs skip checks, so trying them in order could pick an earlier member whose
+/// checks fail. Falls back to [`first`] when `T`'s schema accepts no member.
+pub fn member<T: Schema + 'static>(json: Value, members: &[Member<T>]) -> Result<T, SchemaError> {
+    match super::union_member(TypeId::of::<T>(), super::document::<T>, &json) {
+        Some(index) => members[index](json),
+        None => first(json, members),
+    }
+}
+
 /// An untagged union: the first member that decodes, in order, as serde's untagged enums do.
 pub fn first<T>(json: Value, members: &[Member<T>]) -> Result<T, SchemaError> {
     if let Some((last, members)) = members.split_last() {

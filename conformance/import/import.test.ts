@@ -206,6 +206,12 @@ describe("an imported RPC group serves and calls real Effect", () => {
       request(2, "tags.stored", { tags: [] }),
       { await: { exits: [1, 2] } },
     ],
+    // Members that differ only by a check: Rust must decode the member Effect picks.
+    unionChecks: [
+      request(1, "codes.classify", { code: "ab" }),
+      request(2, "codes.classify", { code: "abcd" }),
+      { await: { exits: [1, 2] } },
+    ],
     interrupt: [
       request(1, "todos.feed", {}),
       { await: { messages: 1 } },
@@ -551,7 +557,7 @@ describe("the rsfx command", () => {
   it("check fails on imports that do not resolve and warns of what Rust cannot make, without rustc", () => {
     const check = spawnSync(rsfx, ["check"], { cwd: workspace, env, encoding: "utf8" });
     expect(check.status).toBe(1);
-    expect(check.stdout).toMatch(/39 imported names, 6 problems, 14 cannot be used in Rust/);
+    expect(check.stdout).toMatch(/40 imported names, 6 problems, 14 cannot be used in Rust/);
     expect(check.stdout).toMatch(/^\S*import-errors\S*: `Todos` is not exported by/m);
     expect(check.stdout).toMatch(
       /^warning: \S*unusable\S*: `slugify` cannot be used in Rust: it is a function/m,

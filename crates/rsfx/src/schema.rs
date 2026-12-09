@@ -340,6 +340,11 @@ pub fn encode<T: Schema + Serialize + 'static>(value: &T) -> Result<Value, Schem
     value.encode_value()
 }
 
+/// The index of the member of union `id` that Effect picks for `value`.
+fn union_member(id: TypeId, document: fn() -> Document, value: &Value) -> Option<usize> {
+    cached_parser(id, document).ok()?.union_member(value)
+}
+
 fn validated(id: TypeId, document: fn() -> Document, json: Value) -> Result<Value, SchemaError> {
     cached_parser(id, document)?.validate(&json)?;
     Ok(json)
