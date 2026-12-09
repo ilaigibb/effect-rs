@@ -1,0 +1,19 @@
+{
+  "description": "A request with no headers key has no headers, but after a transport's own headers (websocket, HTTP) Effect rejects it.",
+  "serializations": ["json", "ndjson"],
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Headers",
+        "payload": null
+      }
+    },
+    {
+      "await": {
+        "exits": [1]
+      }
+    }
+  ]
+}

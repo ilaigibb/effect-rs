@@ -578,7 +578,15 @@ impl Connection {
             ));
         };
 
-        let mut wire_headers = message.get("headers").cloned().unwrap_or(Value::Null);
+        // Effect reads an absent key as no headers, but appends it after a transport's own
+        // headers as `undefined`, which it rejects.
+        let mut wire_headers = message.get("headers").cloned().unwrap_or_else(|| {
+            if conn.options.headers.is_empty() {
+                json!([])
+            } else {
+                Value::Null
+            }
+        });
         if !conn.options.headers.is_empty() {
             let mut merged: Vec<Value> = conn
                 .options
