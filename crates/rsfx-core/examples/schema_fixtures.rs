@@ -2,6 +2,8 @@
 //!
 //! `schema_fixtures export` prints their document; `schema_fixtures roundtrip` reads
 //! `{ "name", "json" }` lines and answers with Rust's decode-then-encode of each value.
+//! `schema_fixtures parse` reads `{ "document", "json", "encode" }` lines and answers whether
+//! Rust's parser takes the value, as a decoded input or as a value Rust sends.
 
 // Users name this crate `rsfx` through the facade, and derive output does too.
 extern crate rsfx_core as rsfx;
@@ -132,6 +134,25 @@ fn main() {
                 println!("{response}");
             }
         }
-        _ => eprintln!("usage: schema_fixtures <export|roundtrip>"),
+        Some("parse") => {
+            for line in std::io::stdin().lock().lines() {
+                let request: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let document: schema::Document =
+                    serde_json::from_value(request["document"].clone()).unwrap();
+                let value: serde_json::Value =
+                    serde_json::from_str(request["json"].as_str().unwrap()).unwrap();
+                let parser = schema::Parser::new(document).unwrap();
+                let result = match request["encode"].as_bool() == Some(true) {
+                    true => parser.validate(&value),
+                    false => parser.decode(&value).map(drop),
+                };
+                let response = match result {
+                    Ok(()) => serde_json::json!({ "ok": true }),
+                    Err(error) => serde_json::json!({ "error": error.to_string() }),
+                };
+                println!("{response}");
+            }
+        }
+        _ => eprintln!("usage: schema_fixtures <export|roundtrip|parse>"),
     }
 }

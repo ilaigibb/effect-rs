@@ -8,7 +8,7 @@ rsfx ships as two packages that always share one version, the way Tauri does:
 ## Requirements
 
 - Rust 1.95 or newer, the version rsfx is tested with.
-- Node 22 or newer, on `PATH` when cargo builds.
+- Node 22.18 or newer, on `PATH` when cargo builds.
 - A JavaScript workspace (pnpm, npm, yarn or bun) that holds your TypeScript contracts.
 
 ## Install
@@ -64,7 +64,7 @@ The first build runs Node to load the contracts. Later builds run it only when a
 | `` `@acme/shared` is new to rsfx, which generates it on the next build. Fix: build again `` | The first import of a package after a build. Build again.             |
 | `rsfx crate is 0.2.0 but the npm package rsfx is 0.1.0. Fix: pnpm add -D rsfx@0.2.0`        | The two halves must be the same version. Run the command it names.    |
 | `cannot find the npm package rsfx`                                                          | Run the command it names at the root of the JavaScript workspace.     |
-| `cannot run node`                                                                           | Install Node 22 or newer. The next build retries.                     |
+| `cannot run node`                                                                           | Install Node 22.18 or newer. The next build retries.                  |
 | `cannot find the package`                                                                   | Check the name, or install the package. The install reruns the build. |
 | ``cannot find macro `import` in this scope``                                                | Add `use rsfx::import;` to the file.                                  |
 

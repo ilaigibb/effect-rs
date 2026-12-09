@@ -8,7 +8,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { build } from "esbuild";
-import { Schema, SchemaAST, SchemaRepresentation } from "effect";
+import { Predicate, Schema, SchemaAST, SchemaRepresentation } from "effect";
 import { RpcSchema, type Rpc, type RpcGroup } from "effect/rpc";
 import { isConstant, wireForm } from "./document.ts";
 import { loadModules } from "./load.ts";
@@ -21,7 +21,10 @@ export interface ImportJson {
   /** The representations schema items and RPC parts point at, sharing `references`. */
   readonly representations: ReadonlyArray<unknown>;
   readonly references: Record<string, unknown>;
-  /** Every file the load read, outside `effect`: the cache is stale when one changes. */
+  /**
+   * Every file the load read, outside `effect`, and each directory a wildcard export lists: the
+   * cache is stale when one changes.
+   */
   readonly inputs: ReadonlyArray<string>;
 }
 
@@ -77,7 +80,9 @@ const CONDITIONS = new Set(["source", "types", "import", "module", "node", "defa
 
 /** Describes the configured packages for the Rust cache crate. */
 export async function importPackages(directories: ReadonlyArray<string>): Promise<ImportJson> {
-  const packages = directories.map((directory) => readPackage(resolve(directory)));
+  // Directories a wildcard export reads: a file added to one is a new export.
+  const watched = new Set<string>();
+  const packages = directories.map((directory) => readPackage(resolve(directory), watched));
   const entries = packages.flatMap((pkg) =>
     Object.values(pkg.exports).map((file) => join(pkg.dir, file)),
   );
@@ -210,7 +215,10 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
   }
 
   const document = toDocument(schemas, parts);
-  const inputs = new Set<string>(packages.map((pkg) => join(pkg.dir, "package.json")));
+  const inputs = new Set<string>([
+    ...packages.map((pkg) => join(pkg.dir, "package.json")),
+    ...watched,
+  ]);
   for (const path of graph.keys()) {
     const modulesAt = path.lastIndexOf(`${sep}node_modules${sep}`);
     if (modulesAt === -1) inputs.add(path);
@@ -228,13 +236,19 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
 /** Exports Rust never generates, with what they are. Schemas and plain constants return nothing. */
 function classify(value: unknown): Unsupported | undefined {
   if (Schema.isSchema(value) || isRpcGroup(value)) return undefined;
-  if (isObject(value) && (isObject(value.groups) || isObject(value.endpoints)))
+  // The ids `isHttpApi` and `isHttpApiGroup` check; importing them loads `effect/http-api` each run.
+  if (
+    Predicate.hasProperty(value, "~effect/http-api/HttpApi") ||
+    Predicate.hasProperty(value, "~effect/http-api/HttpApiGroup")
+  )
     return { unsupported: "http-api", detail: "an HttpApi" };
   if (typeof value === "function") return { unsupported: "function", detail: "a function" };
   if (isConstant(value)) return undefined;
   return { unsupported: "value", detail: describe(value) };
 }
 
+// `RpcGroup`'s type id exists only in its type: at runtime a group is a bare function with
+// `requests`, and Effect exports no guard.
 function isRpcGroup(value: unknown): value is RpcGroup.Any {
   return isObject(value) && value.requests instanceof Map;
 }
@@ -491,7 +505,7 @@ async function firstPartyFiles(
   return [...files].sort();
 }
 
-function readPackage(dir: string): PackageInfo {
+function readPackage(dir: string, watched: Set<string>): PackageInfo {
   const path = join(dir, "package.json");
   if (!existsSync(path)) throw new Error(`${dir} has no package.json`);
   const json = JSON.parse(readFileSync(path, "utf8")) as {
@@ -506,7 +520,7 @@ function readPackage(dir: string): PackageInfo {
     const file = pickTarget(target);
     if (file === undefined) continue;
     if (subpath.includes("*")) {
-      for (const [match, path] of expandPattern(dir, file))
+      for (const [match, path] of expandPattern(dir, file, watched))
         exports[subpath.replace("*", match)] = path;
     } else if (SOURCE.test(file) && !NOT_SOURCE.test(file) && existsSync(join(dir, file))) {
       exports[subpath] = normalize(file);
@@ -537,14 +551,24 @@ function pickTarget(target: unknown): string | undefined {
   return fallback;
 }
 
-/** Files an export pattern such as `./src/*.ts` matches, with what `*` stands for. */
-function expandPattern(dir: string, pattern: string): Array<readonly [string, string]> {
+/**
+ * Files an export pattern such as `./src/*.ts` matches, with what `*` stands for. Adds each
+ * directory it reads to `watched`, except one holding `node_modules`, which cargo would rescan
+ * whole on every build.
+ */
+function expandPattern(
+  dir: string,
+  pattern: string,
+  watched: Set<string>,
+): Array<readonly [string, string]> {
   const [prefix, suffix] = normalize(pattern).split("*") as [string, string];
   const out: Array<readonly [string, string]> = [];
   const walk = (relativeDir: string) => {
     const absolute = join(dir, relativeDir);
     if (!existsSync(absolute)) return;
-    for (const name of readdirSync(absolute)) {
+    const names = readdirSync(absolute);
+    if (!names.includes("node_modules")) watched.add(absolute);
+    for (const name of names) {
       if (name === "node_modules") continue;
       const path = relativeDir ? `${relativeDir}/${name}` : name;
       if (statSync(join(dir, path)).isDirectory()) walk(path);

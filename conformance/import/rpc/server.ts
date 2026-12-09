@@ -90,6 +90,8 @@ const Handlers = TodoRpcGroup.toLayer({
     Effect.succeed(
       Code.members.findIndex((member) => Schema.is(member)(code)) === 0 ? "short" : "any",
     ),
+  "codes.tags": () => Effect.void,
+  "servers.raw": () => Effect.void,
 });
 
 const MixedHandlers = MixedRpcs.toLayer({

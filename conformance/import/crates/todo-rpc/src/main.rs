@@ -25,6 +25,12 @@ import!({ Code, MixedRpcs, TodoRpcGroup, Todo, TodoEvent, TodoFilter, TodoId, To
 
 use todo_rpc_group::*;
 
+// An aliased group brings its RPCs' module under the alias, so two groups of one name can meet.
+import!({ TickerRpcs as Clock } from "@acme/contracts");
+
+#[allow(dead_code)]
+fn aliased(_: Clock, _: clock::TickerDelay) {}
+
 const SEEDED: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const LOCKED: &str = "11111111-1111-4111-8111-111111111111";
 const UNKNOWN: &str = "33333333-3333-4333-8333-333333333333";
@@ -159,6 +165,8 @@ fn server() -> RpcServer {
                 Code::String2(_) => CodesClassifySuccess::Any,
             })
         })
+        .handle(|_: CodesTags, _| async { Ok(()) })
+        .handle(|_: ServersRaw, _| async { Ok(()) })
         .handle(|MathParseNumber { text }, _| async move {
             Ok(MathParseNumberSuccess(text.parse().unwrap_or(f64::NAN)))
         })

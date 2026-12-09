@@ -108,8 +108,22 @@ pub struct Parser {
 
 type Outcome = Result<(), (Vec<String>, String)>;
 
+/// Which way a value crosses: Effect's `catchDecoding` takes part only in decoding.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Decode,
+    Encode,
+}
+
 fn invalid(message: impl Into<String>) -> Outcome {
     Err((Vec::new(), message.into()))
+}
+
+fn report(outcome: Outcome) -> Result<(), SchemaError> {
+    outcome.map_err(|(path, message)| SchemaError::Invalid {
+        path: path.into_iter().rev().collect(),
+        message,
+    })
 }
 
 fn at(segment: String, outcome: Outcome) -> Outcome {
@@ -138,20 +152,17 @@ impl Parser {
         &self.document
     }
 
-    /// Checks a JSON value against the document's root representation.
+    /// Checks a JSON value Rust is about to send against the document's root representation, as
+    /// Effect's encoder checks it: `catchDecoding` only ever stands in for what arrives.
     pub fn validate(&self, value: &Value) -> Result<(), SchemaError> {
-        self.check(&self.document.representation, value)
-            .map_err(|(path, message)| SchemaError::Invalid {
-                path: path.into_iter().rev().collect(),
-                message,
-            })
+        report(self.check(&self.document.representation, value, Way::Encode))
     }
 
-    /// Effect's decoded form of an accepted value: [`Self::validate`], then keys the schema does
+    /// Effect's decoded form of an accepted value: its decoder's checks, then keys the schema does
     /// not declare are dropped, as Effect drops excess properties. Serde then sees only what Effect
     /// would have kept, so its stricter shapes (externally tagged enums) agree with Effect.
     pub fn decode(&self, value: &Value) -> Result<Value, SchemaError> {
-        self.validate(value)?;
+        report(self.check(&self.document.representation, value, Way::Decode))?;
         Ok(self.strip(&self.document.representation, value))
     }
 
@@ -178,10 +189,10 @@ impl Parser {
                         continue;
                     }
                     let key_value = Value::String(key.clone());
-                    if let Some(index) = index_signatures
-                        .iter()
-                        .find(|index| self.check(&index.parameter, &key_value).is_ok())
-                    {
+                    if let Some(index) = index_signatures.iter().find(|index| {
+                        self.check(&index.parameter, &key_value, Way::Decode)
+                            .is_ok()
+                    }) {
                         out.insert(key.clone(), self.strip(&index.ty, item));
                     }
                 }
@@ -202,7 +213,7 @@ impl Parser {
             }
             (Representation::Union { types, .. }, value) => match types
                 .iter()
-                .find(|member| self.check(member, value).is_ok())
+                .find(|member| self.check(member, value, Way::Decode).is_ok())
             {
                 Some(member) => self.strip(member, value),
                 None => value.clone(),
@@ -379,7 +390,7 @@ impl Parser {
         match self.resolve(&self.document.representation) {
             Ok(Representation::Union { types, .. }) => types
                 .iter()
-                .position(|member| self.check(member, value).is_ok()),
+                .position(|member| self.check(member, value, Way::Decode).is_ok()),
             _ => None,
         }
     }
@@ -412,20 +423,22 @@ impl Parser {
             || matches!(self.resolve(node), Ok(Representation::Union { types, .. }) if types.iter().any(absent))
     }
 
-    fn check(&self, node: &Representation, value: &Value) -> Outcome {
+    fn check(&self, node: &Representation, value: &Value, way: Way) -> Outcome {
         let node = match self.resolve(node) {
             Ok(node) => node,
             Err(message) => return invalid(message),
         };
         // `catchDecoding` with a fixed fallback: whatever fails here decodes to the fallback.
-        if let Some(Decoding::Fallback(_)) = node.decoding() {
+        if way == Way::Decode
+            && let Some(Decoding::Fallback(_)) = node.decoding()
+        {
             return Ok(());
         }
-        self.structure(node, value)?;
+        self.structure(node, value, way)?;
         self.checks(node, value)
     }
 
-    fn structure(&self, node: &Representation, value: &Value) -> Outcome {
+    fn structure(&self, node: &Representation, value: &Value, way: Way) -> Outcome {
         match node {
             Representation::Reference { .. } | Representation::Suspend { .. } => {
                 unreachable!("resolved")
@@ -478,7 +491,7 @@ impl Parser {
                 };
                 for (index, element) in elements.iter().enumerate() {
                     match items.get(index) {
-                        Some(item) => at(index.to_string(), self.check(&element.ty, item))?,
+                        Some(item) => at(index.to_string(), self.check(&element.ty, item, way))?,
                         None if element.is_optional => {}
                         None => return at(index.to_string(), invalid("Missing key")),
                     }
@@ -495,11 +508,11 @@ impl Parser {
                 }
                 let rest_end = items.len() - post.len();
                 for (index, item) in items.iter().enumerate().take(rest_end).skip(fixed) {
-                    at(index.to_string(), self.check(rest_item, item))?;
+                    at(index.to_string(), self.check(rest_item, item, way))?;
                 }
                 for (offset, post_item) in post.iter().enumerate() {
                     let index = rest_end + offset;
-                    at(index.to_string(), self.check(post_item, &items[index]))?;
+                    at(index.to_string(), self.check(post_item, &items[index], way))?;
                 }
                 Ok(())
             }
@@ -523,8 +536,9 @@ impl Parser {
                     let key = property.name.as_json_key();
                     match object.get(&key) {
                         Some(item) => {
-                            let checked = self.check(&property.ty, item);
+                            let checked = self.check(&property.ty, item, way);
                             if checked.is_err()
+                                && way == Way::Decode
                                 && property.is_optional
                                 && self.leaves_out(&property.ty)
                             {
@@ -546,10 +560,10 @@ impl Parser {
                         }
                         for index in index_signatures {
                             if self
-                                .check(&index.parameter, &Value::String(key.clone()))
+                                .check(&index.parameter, &Value::String(key.clone()), way)
                                 .is_ok()
                             {
-                                at(quote(key), self.check(&index.ty, item))?;
+                                at(quote(key), self.check(&index.ty, item, way))?;
                             }
                         }
                     }
@@ -559,7 +573,7 @@ impl Parser {
             Representation::Union { types, .. } => {
                 let mut first_error = None;
                 for member in types {
-                    match self.check(member, value) {
+                    match self.check(member, value, way) {
                         Ok(()) => return Ok(()),
                         Err(error) => {
                             first_error.get_or_insert(error);
@@ -572,11 +586,17 @@ impl Parser {
                 representation,
                 type_parameters,
                 ..
-            } => self.declaration(&representation.id, type_parameters, value),
+            } => self.declaration(&representation.id, type_parameters, value, way),
         }
     }
 
-    fn declaration(&self, id: &str, parameters: &[Representation], value: &Value) -> Outcome {
+    fn declaration(
+        &self,
+        id: &str,
+        parameters: &[Representation],
+        value: &Value,
+        way: Way,
+    ) -> Outcome {
         let parameter = |index: usize| {
             parameters
                 .get(index)
@@ -590,13 +610,13 @@ impl Parser {
                 match object.get("_tag").and_then(Value::as_str) {
                     Some("None") => Ok(()),
                     Some("Some") => match object.get("value") {
-                        Some(inner) => at(quote("value"), self.check(parameter(0)?, inner)),
+                        Some(inner) => at(quote("value"), self.check(parameter(0)?, inner, way)),
                         None => at(quote("value"), invalid("Missing key")),
                     },
                     _ => invalid("Expected Option"),
                 }
             }
-            "effect/schema/Redacted" => self.check(parameter(0)?, value),
+            "effect/schema/Redacted" => self.check(parameter(0)?, value, way),
             "effect/schema/Uint8Array" => expect(
                 value
                     .as_str()
@@ -616,7 +636,7 @@ impl Parser {
                 };
                 let item = parameter(0)?;
                 for (index, value) in items.iter().enumerate() {
-                    at(index.to_string(), self.check(item, value))?;
+                    at(index.to_string(), self.check(item, value, way))?;
                 }
                 Ok(())
             }
@@ -630,10 +650,13 @@ impl Parser {
                     let Some(pair) = pair else {
                         return at(index.to_string(), invalid("Expected [key, value]"));
                     };
-                    at(index.to_string(), at("0".into(), self.check(key, &pair[0])))?;
                     at(
                         index.to_string(),
-                        at("1".into(), self.check(item, &pair[1])),
+                        at("0".into(), self.check(key, &pair[0], way)),
+                    )?;
+                    at(
+                        index.to_string(),
+                        at("1".into(), self.check(item, &pair[1], way)),
                     )?;
                 }
                 Ok(())
@@ -716,13 +739,14 @@ impl Parser {
             ("isStartingWith", Subject::Text(s)) => s.starts_with(text("startsWith")),
             ("isEndingWith", Subject::Text(s)) => s.ends_with(text("endsWith")),
             ("isIncluding", Subject::Text(s)) => s.contains(text("includes")),
-            ("isUppercased", Subject::Text(s)) => !s.chars().any(|c| c.is_ascii_lowercase()),
-            ("isLowercased", Subject::Text(s)) => !s.chars().any(|c| c.is_ascii_uppercase()),
+            // JavaScript's `toUpperCase` and `toLowerCase`, which map all of Unicode, as Rust's do.
+            ("isUppercased", Subject::Text(s)) => s.to_uppercase() == *s,
+            ("isLowercased", Subject::Text(s)) => s.to_lowercase() == *s,
             ("isCapitalized", Subject::Text(s)) => {
-                !s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                s.chars().next().is_none_or(|c| c.to_uppercase().eq([c]))
             }
             ("isUncapitalized", Subject::Text(s)) => {
-                !s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                s.chars().next().is_none_or(|c| c.to_lowercase().eq([c]))
             }
             ("isStringFinite", Subject::Text(s)) => is_finite_string(s),
             ("isStringBigInt", Subject::Text(s)) => is_bigint_string(s),
@@ -744,10 +768,11 @@ impl Parser {
                 lower && upper
             }
             ("isMultipleOf", Subject::Number(n)) => is_multiple_of(*n, number("divisor").abs()),
-            ("isUnique", Subject::Items(items)) => items
-                .iter()
-                .enumerate()
-                .all(|(index, item)| !items[..index].contains(item)),
+            ("isUnique", Subject::Items(items)) => items.iter().enumerate().all(|(index, item)| {
+                !items[..index]
+                    .iter()
+                    .any(|earlier| same_value(earlier, item))
+            }),
             ("isMinProperties", Subject::Object(object)) => {
                 object.len() as f64 >= number("minProperties")
             }
@@ -858,6 +883,24 @@ fn literal_matches(literal: &LiteralValue, value: &Value) -> bool {
                 && compare_bigint(actual, expected) == std::cmp::Ordering::Equal
         }
         _ => false,
+    }
+}
+
+/// Effect's `Equal.equals` on decoded JSON: numbers by value, so `1` and `1.0` are one value,
+/// and arrays and objects by their contents.
+fn same_value(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(left), Value::Number(right)) => left.as_f64() == right.as_f64(),
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len() && left.iter().zip(right).all(|(l, r)| same_value(l, r))
+        }
+        (Value::Object(left), Value::Object(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .all(|(key, l)| right.get(key).is_some_and(|r| same_value(l, r)))
+        }
+        _ => left == right,
     }
 }
 
@@ -995,7 +1038,12 @@ fn is_base64_shape(text: &str, url: bool) -> bool {
                 byte == b'+' || byte == b'/'
             }
     });
-    alphabet_ok && padding <= 2 && (url || text.len().is_multiple_of(4))
+    // Base64url may leave its padding out, but never a lone character.
+    let length_ok = match (url, padding) {
+        (true, 0) => text.len() % 4 != 1,
+        _ => text.len().is_multiple_of(4),
+    };
+    alphabet_ok && padding <= 2 && length_ok
 }
 
 fn looks_like_url(text: &str) -> bool {
@@ -1007,56 +1055,85 @@ fn looks_like_url(text: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
-/// `Number.remainder(n, divisor) === 0`, computed on the shortest decimal forms like Effect does.
+/// `Number.remainder(n, divisor) === 0`. Two integers divide as floats, as in Effect; otherwise
+/// Effect scales both to integers by one power of ten from their shortest decimal forms, which
+/// this follows exactly at any size.
 fn is_multiple_of(n: f64, divisor: f64) -> bool {
     if !n.is_finite() || !divisor.is_finite() || divisor == 0.0 {
         return false;
     }
+    let (n, divisor) = (n.abs(), divisor.abs());
     if n.fract() == 0.0 && divisor.fract() == 0.0 {
         return n % divisor == 0.0;
     }
-    let scientific = |value: f64| -> (u128, i32) {
-        let text = format!("{:e}", value.abs());
-        let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
-        let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-        let exponent: i32 = exponent.parse().unwrap_or(0);
-        (
-            digits.parse().unwrap_or(0),
-            exponent - digits.len() as i32 + 1,
-        )
-    };
-    let (n_coefficient, n_exponent) = if n.fract() == 0.0 {
-        (n.abs() as u128, 0)
-    } else {
-        scientific(n)
-    };
-    let (d_coefficient, d_exponent) = if divisor.fract() == 0.0 {
-        (divisor as u128, 0)
-    } else {
-        scientific(divisor)
-    };
-    let exponent = n_exponent.min(d_exponent);
-    let scale = |coefficient: u128, power: i32| -> Option<u128> {
-        10u128
-            .checked_pow(power as u32)
-            .and_then(|factor| coefficient.checked_mul(factor))
-    };
-    match (
-        scale(n_coefficient, n_exponent - exponent),
-        scale(d_coefficient, d_exponent - exponent),
-    ) {
-        (Some(n), Some(d)) => n % d == 0,
-        // The divisor outgrew u128 while `n` is small: only zero divides evenly.
-        (Some(n), None) => n == 0,
-        (None, _) => {
-            // `n * 10^k mod d` without overflow: reduce the power step by step.
-            let mut remainder = n_coefficient % d_coefficient;
-            for _ in 0..(n_exponent - exponent) {
-                remainder = (remainder * 10) % d_coefficient;
-            }
-            remainder == 0
-        }
+    if n == 0.0 {
+        return true;
     }
+    let n_exponent = match n.fract() == 0.0 {
+        true => 0,
+        false => scientific(n).1,
+    };
+    let (d_digits, d_exponent) = match divisor.fract() == 0.0 {
+        true => (0, 0),
+        false => scientific(divisor),
+    };
+    if d_exponent <= n_exponent {
+        // The divisor is the fraction: `n * 10^k` reduces modulo its digits, below 10^17.
+        let n = match n.fract() == 0.0 {
+            true => integer_mod(n, d_digits),
+            false => scientific(n).0 % d_digits,
+        };
+        let scale = pow_mod(10, (n_exponent - d_exponent) as u32, d_digits);
+        return (n * scale).is_multiple_of(d_digits);
+    }
+    // `n` is the fraction: its digits, below 10^17, divide only by a scaled divisor no larger.
+    let (n_digits, n_exponent) = scientific(n);
+    let divisor = match divisor.fract() == 0.0 {
+        true if divisor < 1e30 => divisor as u128,
+        true => return false,
+        false => d_digits,
+    };
+    10u128
+        .checked_pow((d_exponent - n_exponent) as u32)
+        .and_then(|scale| divisor.checked_mul(scale))
+        .is_some_and(|divisor| n_digits.is_multiple_of(divisor))
+}
+
+/// A fraction's shortest decimal form as `digits * 10^exponent`, like Effect's
+/// `toScientificInteger`.
+fn scientific(value: f64) -> (u128, i32) {
+    let text = format!("{value:e}");
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    (
+        digits.parse().unwrap_or(0),
+        exponent - digits.len() as i32 + 1,
+    )
+}
+
+/// A positive integral float modulo `modulus` (below 2^57): its mantissa times a power of two.
+fn integer_mod(value: f64, modulus: u128) -> u128 {
+    let bits = value.to_bits();
+    let mantissa = u128::from((bits & ((1 << 52) - 1)) | (1 << 52));
+    let shift = ((bits >> 52) & 0x7ff) as i32 - 1075;
+    match shift < 0 {
+        true => (mantissa >> -shift) % modulus,
+        false => mantissa % modulus * pow_mod(2, shift as u32, modulus) % modulus,
+    }
+}
+
+/// `base^exponent mod modulus`, for a modulus below 2^57 so each product fits.
+fn pow_mod(base: u128, mut exponent: u32, modulus: u128) -> u128 {
+    let (mut base, mut out) = (base % modulus, 1 % modulus);
+    while exponent > 0 {
+        if exponent & 1 == 1 {
+            out = out * base % modulus;
+        }
+        base = base * base % modulus;
+        exponent >>= 1;
+    }
+    out
 }
 
 /// The JavaScript pattern a template literal's parts must match.

@@ -94,9 +94,51 @@ pub fn expand(input: TokenStream) -> TokenStream {
                     token
                 })
                 .collect();
-            quote_spanned!(name.span()=> #cache::__import!(#head #name #alias #request);)
+            let module = module_ident(alias);
+            quote_spanned!(name.span()=> #cache::__import!(#head #name #alias #module #request);)
         })
         .collect()
+}
+
+/// The module an imported RPC group brings its RPCs in: the name it is imported as, in snake_case
+/// (`AuthRpcs` is `auth_rpcs`), so two groups of one name imported under two aliases do not clash.
+/// Splits words as `rsfx_build`'s `module_name` does, so an unaliased group keeps its module name.
+fn module_ident(alias: &Ident) -> Ident {
+    let text = alias.to_string();
+    let chars: Vec<char> = text.trim_start_matches("r#").chars().collect();
+    let mut words = Vec::new();
+    let mut current = String::new();
+    for (index, &c) in chars.iter().enumerate() {
+        if !c.is_ascii_alphanumeric() {
+            words.extend((!current.is_empty()).then(|| std::mem::take(&mut current)));
+            continue;
+        }
+        let boundary = c.is_ascii_uppercase()
+            && index.checked_sub(1).map(|at| chars[at]).is_some_and(|p| {
+                p.is_ascii_lowercase()
+                    || p.is_ascii_digit()
+                    || (p.is_ascii_uppercase()
+                        && chars.get(index + 1).is_some_and(|n| n.is_ascii_lowercase()))
+            });
+        if boundary && !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+        current.push(c.to_ascii_lowercase());
+    }
+    words.extend((!current.is_empty()).then_some(current));
+    let name = words.join("_");
+    let span = alias.span();
+    match name.as_str() {
+        "" => Ident::new("_", span),
+        "crate" | "self" | "super" => Ident::new(&format!("{name}_"), span),
+        _ if name.starts_with(|c: char| c.is_ascii_digit()) => {
+            Ident::new(&format!("_{name}"), span)
+        }
+        _ => match syn::parse_str::<Ident>(&name) {
+            Ok(_) => Ident::new(&name, span),
+            Err(_) => Ident::new_raw(&name, span),
+        },
+    }
 }
 
 fn resolve(specifier: &str, crate_dir: &Path) -> Result<Target, String> {
@@ -222,15 +264,19 @@ pub fn request(input: TokenStream) -> TokenStream {
     syn::Error::new(request.span(), message).to_compile_error()
 }
 
-/// Adds `line` to the requests file unless it is there, replacing the file whole.
+/// Adds `line` to the requests file unless it is there. Crates that build at once each append
+/// their line in one write, so none is lost; a line two of them add twice is read once.
 fn record(file: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
     let old = std::fs::read_to_string(file).unwrap_or_default();
     if old.lines().any(|existing| existing == line) {
         return Ok(());
     }
-    let temporary = file.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&temporary, format!("{old}{line}\n"))?;
-    std::fs::rename(&temporary, file)
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)?
+        .write_all(format!("{line}\n").as_bytes())
 }
 
 #[cfg(test)]
@@ -242,6 +288,37 @@ mod tests {
         let json = r#"{ "author": { "name": "Ada" }, "name": "@acme/contracts", "x": "\"name\"" }"#;
         assert_eq!(package_name(json).as_deref(), Some("@acme/contracts"));
         assert_eq!(package_name(r#"{ "version": "1" }"#), None);
+    }
+
+    #[test]
+    fn crates_recording_at_once_keep_every_request() {
+        let file = std::env::temp_dir().join(format!("rsfx-requests-{}", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let threads: Vec<_> = (0..8)
+            .map(|thread| {
+                let file = file.clone();
+                std::thread::spawn(move || {
+                    for line in 0..25 {
+                        record(&file, &format!("crate{thread}\t@acme/{line}")).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        let lines: std::collections::BTreeSet<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 200);
+    }
+
+    #[test]
+    fn module_names_follow_the_alias() {
+        let module = |alias: &str| module_ident(&Ident::new(alias, proc_macro2::Span::call_site()));
+        assert_eq!(module("AuthRpcs").to_string(), "auth_rpcs");
+        assert_eq!(module("HTTPRpcs").to_string(), "http_rpcs");
+        assert_eq!(module("Type").to_string(), "r#type");
     }
 
     #[test]

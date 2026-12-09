@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use rsfx::codegen;
+use rsfx::codegen::{self, capitalize, words};
 use rsfx::schema::{MultiDocument, Representation};
 use serde_json::Value;
 
@@ -512,17 +512,21 @@ fn lib_source(
     let arm = |out: &mut String, head: String, body: String| {
         let _ = writeln!(
             out,
-            "    ({head} $alias:ident $request:literal) => {{ {body} }};"
+            "    ({head} $alias:ident $module:ident $request:literal) => {{ {body} }};"
         );
     };
     let error = |message: &str| format!("::core::compile_error!({message:?});");
-    // An RPC group brings the module of its RPCs along. A name that cannot be used in Rust
-    // imports its placeholder, which fails where it is used.
+    // An RPC group brings the module of its RPCs along, named after the alias (`$module`). A
+    // name that cannot be used in Rust imports its placeholder, which fails where it is used.
     let uses = |file: &RustFile, path: &str, export: &Exported| match &export.item {
         Some(item) => {
             let mut uses = format!("use {path}::{item} as $alias;");
             if file.groups.contains(&export.name) {
-                let _ = write!(uses, " use {path}::{};", module_name(&export.name));
+                let _ = write!(
+                    uses,
+                    " use {path}::{} as $module;",
+                    module_name(&export.name)
+                );
             }
             uses
         }
@@ -633,7 +637,7 @@ fn lib_source(
     // A package no build has seen yet: `import!` records it, which reruns the build script.
     let _ = writeln!(
         out,
-        "    ($kind:ident $package:literal $path:literal $name:ident $alias:ident $request:literal) => {{ $crate::__import_request!({:?} $request $package); }};",
+        "    ($kind:ident $package:literal $path:literal $name:ident $alias:ident $module:ident $request:literal) => {{ $crate::__import_request!({:?} $request $package); }};",
         crate::requests_file(&config.cache).display().to_string()
     );
     out.push_str("}\n");
@@ -1280,45 +1284,6 @@ fn module_name(segment: &str) -> String {
         _ if KEYWORDS.contains(&name.as_str()) => format!("r#{name}"),
         _ => name,
     }
-}
-
-/// Splits `displayName`, `HTTPServer`, `user-id` and `TODO_MAX` into words.
-fn words(text: &str) -> Vec<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut words = Vec::new();
-    let mut current = String::new();
-    for (index, &c) in chars.iter().enumerate() {
-        if !c.is_ascii_alphanumeric() {
-            if !current.is_empty() {
-                words.push(std::mem::take(&mut current));
-            }
-            continue;
-        }
-        let previous = index.checked_sub(1).map(|at| chars[at]);
-        let next = chars.get(index + 1);
-        let boundary = c.is_ascii_uppercase()
-            && previous.is_some_and(|p| {
-                p.is_ascii_lowercase()
-                    || p.is_ascii_digit()
-                    || (p.is_ascii_uppercase() && next.is_some_and(|n| n.is_ascii_lowercase()))
-            });
-        if boundary && !current.is_empty() {
-            words.push(std::mem::take(&mut current));
-        }
-        current.push(c);
-    }
-    if !current.is_empty() {
-        words.push(current);
-    }
-    words
-}
-
-fn capitalize(word: &str) -> String {
-    let mut chars = word.chars();
-    chars
-        .next()
-        .map(|first| first.to_ascii_uppercase().to_string() + chars.as_str())
-        .unwrap_or_default()
 }
 
 /// A name `import!` can spell: a plain Rust identifier.

@@ -27,6 +27,8 @@ export const TODO_METHODS = {
   serverStatus: "servers.status",
   storedTags: "tags.stored",
   classifyCode: "codes.classify",
+  tagCodes: "codes.tags",
+  rawStatus: "servers.raw",
 } as const;
 
 // Shared by several RPCs, as t3code shares `PullRequestRef`.
@@ -163,6 +165,12 @@ export const TodoRpcGroup = RpcGroup.make(
     payload: { code: Code },
     success: Schema.Literals(["short", "any"]),
   }),
+  // Parts that are no struct, holding what Effect checks: a template inside an array, and any
+  // array or object.
+  Rpc.make(TODO_METHODS.tagCodes, {
+    payload: Schema.Array(Schema.TemplateLiteral(["code-", Schema.Number])),
+  }),
+  Rpc.make(TODO_METHODS.rawStatus, { payload: Schema.ObjectKeyword }),
 ).middleware(TodoAuth);
 
 // RPCs Rust cannot make. Each group imports, and the RPC fails where Rust uses it.
