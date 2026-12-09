@@ -45,12 +45,12 @@ Roughly in this order.
 
 ## Test repos
 
-| Repo | Role | Effect |
-|---|---|---|
-| `pingdotgg/t3code` | Seen | 4.2.0 |
-| `anomalyco/opencode` | Seen | 4.1.0 |
-| `MapleTechLabs/hazel` | Seen | 4.2.0 |
-| `dxos/dxos` | Held out | 4.1.5 |
+| Repo                  | Role     | Effect |
+| --------------------- | -------- | ------ |
+| `pingdotgg/t3code`    | Seen     | 4.2.0  |
+| `anomalyco/opencode`  | Seen     | 4.1.0  |
+| `MapleTechLabs/hazel` | Seen     | 4.2.0  |
+| `dxos/dxos`           | Held out | 4.1.5  |
 
 Test repos are not reference repos. Reference repos (`.repos/`) are read to write rsfx. Test repos (`.test-repos/`) are what we run rsfx against.
 

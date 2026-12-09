@@ -35,8 +35,15 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 # Test-only: they cost about half a minute to build, so only `--all-features` runs those tests.
-quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"], optional = true }
+quinn = { version = "0.11", default-features = false, features = [
+  "runtime-tokio",
+  "rustls-ring",
+], optional = true }
+rcgen = { version = "0.14", default-features = false, features = [
+  "crypto",
+  "pem",
+  "ring",
+], optional = true }
 
 [dev-dependencies]
 # The conformance tests talk to real servers over websockets and HTTP.

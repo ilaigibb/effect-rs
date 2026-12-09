@@ -1,13 +1,13 @@
 {
-	"name": "rsfx-conformance",
-	"private": true,
-	"type": "module",
-	"scripts": {
-		"test": "vp test run"
-	},
-	"devDependencies": {
-		"@effect/platform-node": "4.2.0",
-		"rsfx": "workspace:*",
-		"effect": "4.2.0"
-	}
+  "name": "rsfx-conformance",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vp test run"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "4.2.0",
+    "effect": "4.2.0",
+    "rsfx": "workspace:*"
+  }
 }

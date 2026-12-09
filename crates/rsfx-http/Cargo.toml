@@ -11,13 +11,13 @@ description = "rsfx counterpart of effect/http: the HTTP server, router and clie
 default = ["hyper"]
 # The server, router, client and body, on hyper.
 hyper = [
-    "dep:bytes",
-    "dep:futures-core",
-    "dep:http-body",
-    "dep:http-body-util",
-    "dep:hyper",
-    "dep:hyper-util",
-    "dep:tracing",
+  "dep:bytes",
+  "dep:futures-core",
+  "dep:http-body",
+  "dep:http-body-util",
+  "dep:hyper",
+  "dep:hyper-util",
+  "dep:tracing",
 ]
 # Websocket upgrades, as `HttpServerRequest.upgrade`.
 websocket = ["hyper", "dep:rsfx-socket", "rsfx-socket/websocket"]

@@ -25,7 +25,13 @@ http = ["dep:rsfx-http", "rsfx-http/hyper", "rsfx-rpc?/http"]
 # `rsfx::http_api`, as `effect/http-api`.
 http-api = ["http", "dep:rsfx-http-api"]
 # Websockets, and RPC over them.
-websocket = ["http", "socket", "rsfx-http/websocket", "rsfx-socket/websocket", "rsfx-rpc?/websocket"]
+websocket = [
+  "http",
+  "socket",
+  "rsfx-http/websocket",
+  "rsfx-socket/websocket",
+  "rsfx-rpc?/websocket",
+]
 # Test mode for `rsfx/testing`: `rsfx::clock` follows the test's clock, and the test can wait
 # until the program is idle. Only with `RSFX_TEST=1`; otherwise `rsfx::clock` is tokio's.
 testing = ["rsfx-core/testing", "rsfx-rpc?/testing"]

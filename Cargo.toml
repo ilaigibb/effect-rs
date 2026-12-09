@@ -1,16 +1,16 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/rsfx",
-    "crates/rsfx-core",
-    "crates/rsfx-macros",
-    "crates/rsfx-rpc",
-    "crates/rsfx-socket",
-    "crates/rsfx-http",
-    "crates/rsfx-http-api",
-    "crates/rsfx-cli",
-    "crates/rsfx-build",
-    "crates/rsfx-ts",
+  "crates/rsfx",
+  "crates/rsfx-core",
+  "crates/rsfx-macros",
+  "crates/rsfx-rpc",
+  "crates/rsfx-socket",
+  "crates/rsfx-http",
+  "crates/rsfx-http-api",
+  "crates/rsfx-cli",
+  "crates/rsfx-build",
+  "crates/rsfx-ts",
 ]
 # Reference sources contain their own Cargo workspaces. Keep cargo out of them.
 exclude = [".repos", ".test-repos", "conformance/import"]
@@ -50,4 +50,9 @@ hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"] }
 # TLS clients, on ring as Amberite's are.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
+hyper-rustls = { version = "0.27", default-features = false, features = [
+  "http1",
+  "ring",
+  "tls12",
+  "webpki-tokio",
+] }

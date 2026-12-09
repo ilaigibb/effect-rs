@@ -45,7 +45,6 @@ We need to be on the same page with terminology. When communicating, use this la
 - **wire** means the messages one side sends the other, on any transport. `effect/rpc` is the first wire. `effect/httpapi` is another.
 - **contract** means a schema or an RPC group. Every contract has one **home** language. The other language's copy is generated.
 
-
 ## Documentation
 
 Most code changes do not need an internal documentation change. Agents can read the code.
@@ -61,7 +60,6 @@ Most code changes do not need an internal documentation change. Agents can read 
 - The [roadmap](docs/internals/roadmap.md) lists what we plan to build and roughly in what order. It is a list of ideas, not an implementation plan.
 - Do not commit implementation plans, research notes, or agent scratch files (keep temporary material outside the worktree).
 - Track active maintainer work in its GitHub issue or project item.
-
 
 ## Where code lives
 

@@ -20,7 +20,10 @@ futures-util = { version = "0.3", default-features = false, features = ["std", "
 thiserror = "2"
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["io"] }
-tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"], optional = true }
+tokio-tungstenite = { version = "0.28", default-features = false, features = [
+  "connect",
+  "handshake",
+], optional = true }
 rustls = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
 
