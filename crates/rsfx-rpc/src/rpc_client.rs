@@ -142,7 +142,7 @@ impl StreamState {
 #[derive(Clone, Default)]
 pub(crate) struct Dispatcher {
     entries: Arc<Mutex<HashMap<RequestId, Entry>>>,
-    /// Sends acks and interrupts on the dispatcher's own.
+    /// The client's transport, for the acks and interrupts the dispatcher sends itself.
     transport: Arc<Mutex<Option<Arc<dyn Transport>>>>,
 }
 

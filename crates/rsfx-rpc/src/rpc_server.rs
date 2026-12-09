@@ -701,7 +701,7 @@ impl Connection {
             ),
         };
         let outcome_span = tracing_span.clone();
-        let context_span = context.span.clone();
+        let span = context.span.clone();
         let semaphore = inner.semaphore.clone();
         let body = {
             let conn = Arc::clone(conn);
@@ -734,7 +734,6 @@ impl Connection {
             .instrument(tracing_span)
         };
         // Calls the handler makes continue its span, as in an Effect handler.
-        let span = context_span;
         let body = async move {
             match span {
                 Some(span) => rsfx::tracer::with_span(span, body).await,
