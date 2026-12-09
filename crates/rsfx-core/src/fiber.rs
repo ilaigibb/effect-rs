@@ -20,6 +20,8 @@ use crate::{Cause, Defect, Exit};
 pub type FiberId = u64;
 
 type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+/// A finalizer with the span its `ensuring` ran in, which the fiber restores when it runs it.
+type SpannedFinalizer = (BoxFuture, Option<Span>);
 
 static NEXT_FIBER_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -37,8 +39,7 @@ struct Control {
     interrupting: AtomicBool,
     uninterruptible: AtomicUsize,
     waker: Mutex<Option<Waker>>,
-    /// Each with the span its `ensuring` ran in, which the fiber restores when it runs it.
-    finalizers: Mutex<Vec<Option<(BoxFuture, Option<Span>)>>>,
+    finalizers: Mutex<Vec<Option<SpannedFinalizer>>>,
 }
 
 impl Control {
@@ -87,7 +88,7 @@ impl Control {
         finalizer.map(|(finalizer, _)| finalizer)
     }
 
-    fn pop_finalizer(&self) -> Option<(BoxFuture, Option<Span>)> {
+    fn pop_finalizer(&self) -> Option<SpannedFinalizer> {
         let mut finalizers = self.finalizers.lock().unwrap();
         while let Some(slot) = finalizers.pop() {
             if slot.is_some() {
