@@ -105,7 +105,7 @@ pub fn generate_types(
                 property_signatures,
                 index_signatures,
                 ..
-            } => !property_signatures.is_empty() || index_signatures.is_empty(),
+            } if !property_signatures.is_empty() || index_signatures.is_empty() => true,
             Representation::Union { .. }
             | Representation::Enum { .. }
             | Representation::TemplateLiteral { .. }
@@ -130,7 +130,8 @@ pub fn generate_types(
     }
 }
 
-/// Whether a node, not counting the named types it references, holds a check or a number.
+/// Whether a node, not counting the named types it references, holds a check or a number, or is a
+/// record whose keys not every string passes: Effect drops the others, and only a parser can.
 fn needs_own_schema(representation: &Representation) -> bool {
     if !representation.checks().is_empty() || representation.decoding().is_some() {
         return true;
@@ -156,9 +157,13 @@ fn needs_own_schema(representation: &Representation) -> bool {
             property_signatures
                 .iter()
                 .any(|property| needs_own_schema(&property.ty))
-                || index_signatures
-                    .iter()
-                    .any(|index| needs_own_schema(&index.parameter) || needs_own_schema(&index.ty))
+                || index_signatures.iter().any(|index| {
+                    let any_string = matches!(
+                        &index.parameter,
+                        Representation::String { checks, content: None, .. } if checks.is_empty()
+                    );
+                    !any_string || needs_own_schema(&index.ty)
+                })
         }
         Representation::Union { types, .. } => types.iter().any(needs_own_schema),
         _ => false,
@@ -1592,6 +1597,41 @@ mod tests {
         assert!(module.contains("pub struct CountSuccess(pub f64);"));
         assert!(module.contains("impl ::rsfx::schema::JsonCodec for CountSuccess"));
         assert!(!module.contains("ListSuccess"));
+    }
+
+    /// Effect drops a record's keys that its key schema rejects. Only a generated type's parser
+    /// does; serde's map would fail on them.
+    #[test]
+    fn an_unnamed_record_is_a_plain_map_only_when_any_string_is_a_key() {
+        let record = |key: Value| {
+            serde_json::json!({ "_tag": "Objects", "checks": [], "propertySignatures": [],
+                "indexSignatures": [{ "parameter": key, "type": { "_tag": "Reference", "$ref": "Todo" } }] })
+        };
+        let document = document(serde_json::json!({
+            "representations": [
+                record(serde_json::json!({ "_tag": "String", "checks": [] })),
+                record(serde_json::json!({ "_tag": "Reference", "$ref": "TodoId" })),
+                record(serde_json::json!({ "_tag": "Literal", "literal": { "type": "string", "value": "a" } })),
+            ],
+            "references": { "TodoId": { "_tag": "String", "checks": [{ "_tag": "Filter", "aborted": false,
+                "representation": { "id": "effect/schema/isMinLength", "payload": { "minLength": 1 } } }] } }
+        }));
+        let external = HashMap::from([
+            ("Todo".to_string(), "crate::todos::Todo".to_string()),
+            ("TodoId".to_string(), "crate::todos::TodoId".to_string()),
+        ]);
+        let names = [
+            "AllSuccess".into(),
+            "ByIdSuccess".into(),
+            "LetteredSuccess".into(),
+        ];
+        let (_, types) = generate_types(&document, &names, &external).unwrap();
+        assert!(
+            types[0].contains("BTreeMap<String, crate::todos::Todo>"),
+            "{}",
+            types[0]
+        );
+        assert_eq!(types[1..], ["ByIdSuccess", "LetteredSuccess"]);
     }
 
     #[test]
