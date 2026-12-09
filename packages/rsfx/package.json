@@ -8,20 +8,17 @@
     "url": "git+https://github.com/ilaigibb/rsfx.git",
     "directory": "packages/rsfx"
   },
-  "type": "module",
-  "engines": {
-    "node": ">=22.18"
-  },
   "bin": {
     "rsfx-codegen": "./bin/rsfx-codegen.js"
-  },
-  "exports": {
-    "./codegen": "./src/codegen/index.ts"
   },
   "files": [
     "bin",
     "dist"
   ],
+  "type": "module",
+  "exports": {
+    "./codegen": "./src/codegen/index.ts"
+  },
   "publishConfig": {
     "exports": {
       "./codegen": "./dist/codegen/index.js"
@@ -35,5 +32,8 @@
   "dependencies": {
     "effect": "4.2.0",
     "esbuild": "0.25.12"
+  },
+  "engines": {
+    "node": ">=22.18"
   }
 }

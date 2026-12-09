@@ -456,8 +456,7 @@ describe("the rsfx command", () => {
       join(crate, "Cargo.toml"),
       '[package]\nname = "init-demo"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\n',
     );
-    const body =
-      `pub fn extra_max() -> i64 {\n    import!({ EXTRA_MAX } from "@acme/${name}");\n    EXTRA_MAX\n}\n`;
+    const body = `pub fn extra_max() -> i64 {\n    import!({ EXTRA_MAX } from "@acme/${name}");\n    EXTRA_MAX\n}\n`;
     writeFileSync(join(crate, "src", "lib.rs"), body);
     try {
       const before = spawnSync(rsfx, ["check"], { cwd: workspace, env, encoding: "utf8" });
