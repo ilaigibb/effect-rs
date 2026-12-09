@@ -1,5 +1,5 @@
 {
-  "description": "Over HTTP spans are never propagated.",
+  "description": "Over HTTP the body's span is ignored: the handler continues the span the server made for the POST.",
   "transports": ["http"],
   "steps": [
     {

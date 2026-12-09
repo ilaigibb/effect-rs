@@ -204,12 +204,12 @@ async fn check_streams(client: &RpcClient<Conformance>) {
     assert_eq!(failed, vec![Ok(0), Ok(1), Err(failure)]);
 }
 
-async fn check_span(client: &RpcClient<Conformance>, propagates: bool) {
+async fn check_span(client: &RpcClient<Conformance>) {
     let parent = rsfx::tracer::Span::root();
     let options = CallOptions::default().parent(parent.clone());
     let span = client.call_with(Span, options).await.unwrap();
-    assert_eq!(span.trace_id == parent.trace_id, propagates, "{span:?}");
-    assert_eq!(span.parent_span_id.is_some(), propagates, "{span:?}");
+    assert_eq!(span.trace_id, parent.trace_id, "{span:?}");
+    assert!(span.parent_span_id.is_some(), "{span:?}");
 }
 
 /// Dropping a call interrupts it on the server, whose finalizer still runs.
@@ -355,7 +355,7 @@ async fn effect_server_over_websocket() {
         let client = websocket(&server, serialization).await;
         check_calls(&client).await;
         check_streams(&client).await;
-        check_span(&client, true).await;
+        check_span(&client).await;
         check_interrupt(&client).await;
     }
 }
@@ -367,7 +367,7 @@ async fn effect_server_over_http() {
         let client = http(&server, serialization);
         check_calls(&client).await;
         check_streams(&client).await;
-        check_span(&client, false).await;
+        check_span(&client).await;
         check_connection_headers(&server, serialization).await;
     }
 }
@@ -379,7 +379,7 @@ async fn rust_server_over_websocket() {
         let client = websocket(&server, serialization).await;
         check_calls(&client).await;
         check_streams(&client).await;
-        check_span(&client, true).await;
+        check_span(&client).await;
         check_interrupt(&client).await;
     }
 }
@@ -391,7 +391,7 @@ async fn rust_server_over_http() {
         let client = http(&server, serialization);
         check_calls(&client).await;
         check_streams(&client).await;
-        check_span(&client, false).await;
+        check_span(&client).await;
         check_connection_headers(&server, serialization).await;
     }
 }
@@ -403,7 +403,7 @@ async fn effect_server_over_socket() {
         let client = socket(&server, serialization).await;
         check_calls(&client).await;
         check_streams(&client).await;
-        check_span(&client, true).await;
+        check_span(&client).await;
         check_interrupt(&client).await;
     }
 }
@@ -415,7 +415,7 @@ async fn rust_server_over_socket() {
         let client = socket(&server, serialization).await;
         check_calls(&client).await;
         check_streams(&client).await;
-        check_span(&client, true).await;
+        check_span(&client).await;
         check_interrupt(&client).await;
     }
 }
@@ -425,6 +425,6 @@ async fn rust_server_in_memory() {
     let client = RpcClient::memory(&handlers::server(RpcServerOptions::default()));
     check_calls(&client).await;
     check_streams(&client).await;
-    check_span(&client, true).await;
+    check_span(&client).await;
     check_interrupt(&client).await;
 }

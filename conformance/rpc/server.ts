@@ -8,7 +8,7 @@
 // `{"port":N,"socketPort":M}` as its first stdout line. With RSFX_TLS_CERT and RSFX_TLS_KEY
 // (PEM file paths) set, the HTTP port serves https and wss instead.
 import { NodeHttpServer, NodeRuntime, NodeSocketServer } from "@effect/platform-node";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Logger } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import { SocketServer } from "effect/socket";
@@ -61,12 +61,17 @@ const SocketRpcs = RpcServer.layer(ConformanceRpcs, options).pipe(
   Layer.provide([HandlersLive, AuthLive, serializations[name]]),
 );
 
+// `HttpRouter.serve`'s defaults, logger included: Effect's HTTP server makes a span for a request
+// only when it runs some middleware. Its logs go nowhere, so stdout carries only the ports.
 const App = Layer.mergeAll(
-  HttpRouter.serve(Rpcs, { disableListenLog: true, disableLogger: true }).pipe(
+  HttpRouter.serve(Rpcs, { disableListenLog: true }).pipe(
     Layer.provideMerge(NodeHttpServer.layer(makeServer, { port, host: "127.0.0.1" })),
   ),
   SocketRpcs,
-).pipe(Layer.provideMerge(NodeSocketServer.layer({ port: 0, host: "127.0.0.1" })));
+).pipe(
+  Layer.provideMerge(NodeSocketServer.layer({ port: 0, host: "127.0.0.1" })),
+  Layer.provide(Logger.layer([])),
+);
 
 Effect.gen(function* () {
   const server = yield* HttpServer.HttpServer;

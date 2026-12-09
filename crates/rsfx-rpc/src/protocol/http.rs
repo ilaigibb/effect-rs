@@ -181,7 +181,8 @@ impl Transport for HttpTransport {
         let serialization = self.serialization;
         let headers = self.headers.clone();
         let dispatcher = self.dispatcher.clone();
-        // Effect's HTTP server ignores the request's span, so `traceparent` carries it instead.
+        // Effect's HTTP protocol ignores the span in the body; its server continues the POST's
+        // `traceparent` instead.
         let span = request_span(&message);
         let exchange = async move {
             let request_id = message.get("id").and_then(RequestId::from_value);

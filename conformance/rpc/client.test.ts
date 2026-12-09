@@ -136,7 +136,7 @@ for (const implementation of implementations) {
             expect(unauthorized).toBeInstanceOf(Unauthorized);
           });
 
-          it("parents the handler span on the client's, except over HTTP", async () => {
+          it("parents the handler span on the client's", async () => {
             const exit = await call((client) =>
               Effect.gen(function* () {
                 const span = yield* client.Span();
@@ -147,13 +147,8 @@ for (const implementation of implementations) {
             expect(Exit.isSuccess(exit)).toBe(true);
             if (!Exit.isSuccess(exit)) return;
             const { span, traceId } = exit.value;
-            if (transport !== "http") {
-              expect(span.traceId).toBe(traceId);
-              expect(span.parentSpanId).not.toBeNull();
-            } else {
-              expect(span.traceId).not.toBe(traceId);
-              expect(span.parentSpanId).toBeNull();
-            }
+            expect(span.traceId).toBe(traceId);
+            expect(span.parentSpanId).not.toBeNull();
           });
 
           it.runIf(transport !== "http")("interrupts a call and runs its finalizer", async () => {

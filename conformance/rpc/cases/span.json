@@ -1,5 +1,5 @@
 {
-  "description": "A sent span becomes the handler span's parent; without one the server makes a root.",
+  "description": "A sent span becomes the handler span's parent; without one the handler continues the span its connection runs in, if any.",
   "transports": ["websocket", "socket"],
   "steps": [
     {

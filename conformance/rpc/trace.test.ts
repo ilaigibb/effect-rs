@@ -101,8 +101,8 @@ describe("trace propagation", () => {
       const [effect, rust] = await Promise.all(
         implementations.map((implementation) => traceThrough(implementation, transport)),
       );
-      // Effect's HTTP protocol drops the caller's span, so its handler starts a new trace.
-      expect(effect).toEqual({ handler: transport === "websocket", rpc: true, api: true });
+      // Over HTTP the caller's span arrives as `traceparent`, which Effect's server continues.
+      expect(effect).toEqual({ handler: true, rpc: true, api: true });
       expect(rust).toEqual(effect);
     }, 60_000);
   }

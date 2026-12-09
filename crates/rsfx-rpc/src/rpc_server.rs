@@ -602,30 +602,34 @@ impl Connection {
         }
         let headers = headers_from_value(&wire_headers);
 
-        let span = if inner.options.disable_tracing {
-            None
-        } else if conn.options.supports_span_propagation {
-            match (
-                message.get("traceId").and_then(Value::as_str),
-                message.get("spanId").and_then(Value::as_str),
-            ) {
-                (Some(trace_id), Some(span_id)) if !trace_id.is_empty() && !span_id.is_empty() => {
-                    let parent = Span {
-                        trace_id: trace_id.to_owned(),
-                        span_id: span_id.to_owned(),
-                        sampled: message
-                            .get("sampled")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true),
-                        parent_span_id: None,
-                    };
-                    Some(parent.child())
-                }
-                _ => Some(Span::root()),
+        let remote = match (
+            message.get("traceId").and_then(Value::as_str),
+            message.get("spanId").and_then(Value::as_str),
+        ) {
+            (Some(trace_id), Some(span_id))
+                if conn.options.supports_span_propagation
+                    && !trace_id.is_empty()
+                    && !span_id.is_empty() =>
+            {
+                Some(Span {
+                    trace_id: trace_id.to_owned(),
+                    span_id: span_id.to_owned(),
+                    sampled: message
+                        .get("sampled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true),
+                    parent_span_id: None,
+                })
             }
-        } else {
-            Some(Span::root())
+            _ => None,
         };
+        // Without a span of its own, a request continues the one it arrived in, as Effect's
+        // `withSpan` does: over HTTP, the POST's `traceparent`.
+        let span = (!inner.options.disable_tracing).then(|| {
+            remote
+                .or_else(rsfx::tracer::current_span)
+                .map_or_else(Span::root, |parent| parent.child())
+        });
         // Effect decodes an absent payload as `undefined`, which even a void payload rejects.
         let Some(payload) = message.get("payload").cloned() else {
             return reject("Expected a payload, got undefined".into());

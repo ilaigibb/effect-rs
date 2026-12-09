@@ -427,8 +427,9 @@ const splitArray = (text: string): Array<string> => {
 export const normalize = (frame: string, sentText: string): string =>
   frame
     .replace(/(\\*"fiberId\\*":)\d+/g, "$1<fiber-id>")
-    .replace(/(\\*"(?:traceId|spanId)\\*":\\*")([0-9a-f]{16,32})/g, (match, prefix, id) =>
-      sentText.includes(id) ? match : `${prefix}<generated-id>`,
+    .replace(
+      /(\\*"(?:traceId|spanId|parentSpanId)\\*":\\*")([0-9a-f]{16,32})/g,
+      (match, prefix, id) => (sentText.includes(id) ? match : `${prefix}<generated-id>`),
     );
 
 const decodeKey = (frame: string, serialization: SerializationName): string => {
