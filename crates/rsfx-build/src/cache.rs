@@ -145,27 +145,29 @@ fn add_command(directory: &Path) -> &'static str {
     "pnpm add -D"
 }
 
-/// The generator's own files: a new version of it may describe the same files differently.
+/// The generator's own files, built or not: a new version may describe the same files differently.
 fn codegen_files(cli: &Path) -> Vec<PathBuf> {
-    let Some(directory) = cli.parent() else {
+    let Some(package) = cli
+        .ancestors()
+        .skip(1)
+        .find(|directory| directory.join("package.json").is_file())
+    else {
         return Vec::new();
     };
-    let mut files: Vec<PathBuf> = std::fs::read_dir(directory)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "ts" || extension == "js")
-        })
-        .collect();
-    files.extend(
-        directory
-            .ancestors()
-            .map(|directory| directory.join("package.json"))
-            .find(|manifest| manifest.is_file()),
-    );
+    let mut files = vec![package.join("package.json")];
+    for folder in ["src/codegen", "dist/codegen"] {
+        files.extend(
+            std::fs::read_dir(package.join(folder))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.extension()
+                        .is_some_and(|extension| extension == "ts" || extension == "js")
+                }),
+        );
+    }
     files
 }
 
@@ -279,7 +281,7 @@ mod tests {
         std::fs::write(root.join("pnpm-lock.yaml"), "").unwrap();
         let manifest = |version: &str| {
             let json = format!(
-                r#"{{ "name": "rsfx", "version": "{version}", "bin": {{ "rsfx-codegen": "./dist/codegen/cli.js" }} }}"#
+                r#"{{ "name": "rsfx", "version": "{version}", "bin": {{ "rsfx-codegen": "./bin/rsfx-codegen.js" }} }}"#
             );
             std::fs::write(installed.join("package.json"), json).unwrap();
         };
@@ -295,7 +297,7 @@ mod tests {
         manifest(version);
         assert_eq!(
             find_codegen(std::slice::from_ref(&contracts)),
-            Ok(installed.join("dist/codegen/cli.js"))
+            Ok(installed.join("bin/rsfx-codegen.js"))
         );
         let _ = std::fs::remove_dir_all(&root);
     }
