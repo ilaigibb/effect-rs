@@ -1271,8 +1271,10 @@ fn rust_file_name(file: &str) -> String {
     format!("{stem}.rs")
 }
 
-/// A snake_case module name for a path segment, valid as a Rust identifier.
-fn module_name(segment: &str) -> String {
+/// A snake_case module name for a path segment, valid as a Rust identifier. `import!` keeps its
+/// own copy for an RPC group's module, since rsfx-macros cannot depend on rsfx-core's `words`;
+/// `tests/module_names.rs` checks the two agree.
+pub fn module_name(segment: &str) -> String {
     let name = words(segment).join("_").to_ascii_lowercase();
     let name = match name.chars().next() {
         None => "_".to_string(),
@@ -1297,7 +1299,8 @@ pub fn is_ident(name: &str) -> bool {
         && name != "_"
 }
 
-const KEYWORDS: &[&str] = &[
+/// Rust's keywords, reserved ones and those of later editions included.
+pub const KEYWORDS: &[&str] = &[
     "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
     "false", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut",
     "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
@@ -1305,38 +1308,9 @@ const KEYWORDS: &[&str] = &[
     "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
 ];
 
-// `import!`'s own copy of `module_name`, which must name each group's module as this one does.
-#[cfg(test)]
-#[path = "../../rsfx-macros/src/module_name.rs"]
-mod macro_module_name;
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn import_names_group_modules_as_the_generator_does() {
-        assert_eq!(macro_module_name::KEYWORDS, KEYWORDS);
-        let names = [
-            "AuthRpcs",
-            "HTTPRpcs",
-            "orchestrationV2",
-            "my-pkg",
-            "Rpcs2Go",
-            "a_B",
-            "__",
-        ];
-        let keywords = KEYWORDS
-            .iter()
-            .flat_map(|keyword| [keyword.to_string(), capitalize(keyword)]);
-        for name in names.map(String::from).into_iter().chain(keywords) {
-            assert_eq!(
-                macro_module_name::module_name(&name),
-                module_name(&name),
-                "{name}"
-            );
-        }
-    }
 
     #[test]
     fn module_names_are_snake_case_identifiers() {

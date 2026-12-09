@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Build-time half of `rsfx::import!`: generates and caches Rust for TypeScript contracts."
+# Reaches into rsfx-macros' source, which the package does not carry.
+exclude = ["tests/module_names.rs"]
 
 [dependencies]
 # Only build scripts run this, so `codegen` lands in the host's own rsfx and never in the app's.
