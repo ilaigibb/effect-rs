@@ -514,6 +514,19 @@ impl Connection {
                     fiber.interrupt_as(Some(self.conn.interruptor));
                 }
             }
+            #[cfg(feature = "testing")]
+            Some(tag) if tag.starts_with("Rsfx") && rsfx::testing::is_enabled() => {
+                let conn = Arc::downgrade(&self.conn);
+                rsfx::testing::receive(
+                    &message,
+                    self.conn.interruptor,
+                    Arc::new(move |message| {
+                        if let Some(conn) = conn.upgrade() {
+                            conn.send(message);
+                        }
+                    }),
+                );
+            }
             _ => self
                 .conn
                 .send_defect(format!("Unknown request tag: {}", js_display(tag)).into()),
@@ -711,13 +724,21 @@ impl Connection {
             }
             .instrument(tracing_span)
         };
+        // In test mode a unary request keeps the program busy until its Exit is sent, unless it
+        // sleeps on the clock. A stream's fiber is busy only while it runs.
+        #[cfg(feature = "testing")]
+        let hold = (!handler.stream).then(rsfx::testing::Hold::new).flatten();
+        #[cfg(feature = "testing")]
+        let body = rsfx::testing::held(hold.as_ref(), body);
         let fiber = Fiber::spawn(body);
         state.fibers.insert(request_id, fiber.handle());
         drop(state);
 
         let conn = Arc::clone(conn);
         let fatal_defects = !inner.options.disable_fatal_defects;
-        self.server.tasks().spawn(async move {
+        let respond = async move {
+            #[cfg(feature = "testing")]
+            let _hold = hold;
             let exit = fiber.join().await;
             outcome_span.record("rpc.outcome", outcome(&exit));
             conn.finish(&request, exit, fatal_defects);
@@ -728,7 +749,10 @@ impl Connection {
             if state.ended && state.fibers.is_empty() {
                 conn.end_client(&mut state);
             }
-        });
+        };
+        #[cfg(feature = "testing")]
+        let respond = rsfx::testing::track(respond);
+        self.server.tasks().spawn(respond);
         ControlFlow::Continue(())
     }
 }

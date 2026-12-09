@@ -5,6 +5,7 @@
 //   rsfx-codegen ts [export.json]               print TypeScript for a document (stdin if omitted)
 //   rsfx-codegen import <package dir ...>       describe contract packages for `rsfx::import!`
 //   rsfx-codegen serve                          answer one `import` per stdin line (`rsfx watch`)
+//   rsfx-codegen roundtrip                      Effect's half of `rsfx::testing::roundtrip`, stdin to stdout
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -13,6 +14,7 @@ import { collectSchemas } from "./contracts.ts";
 import { toExport, toTypeScript, type ExportJson } from "./document.ts";
 import { importPackages } from "./import.ts";
 import { loadModule } from "./load.ts";
+import { roundtrip, type Request } from "./roundtrip.ts";
 
 const [command, ...args] = process.argv.slice(2);
 
@@ -55,8 +57,13 @@ async function main(): Promise<void> {
       }
       return;
     }
+    case "roundtrip": {
+      const request = JSON.parse(readFileSync(0, "utf8")) as Request;
+      process.stdout.write(JSON.stringify(await roundtrip(request)));
+      return;
+    }
     default:
-      throw new Error("usage: rsfx-codegen <dump|ts|import|serve> ...");
+      throw new Error("usage: rsfx-codegen <dump|ts|import|serve|roundtrip> ...");
   }
 }
 

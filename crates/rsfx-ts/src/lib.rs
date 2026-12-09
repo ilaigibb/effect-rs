@@ -20,3 +20,10 @@ include!(concat!(env!("OUT_DIR"), "/rsfx_ts.rs"));
 
 #[doc(hidden)]
 pub use rsfx_macros::__import_request;
+
+// Public for the generated table, which names its helpers.
+#[cfg(feature = "roundtrip")]
+#[doc(hidden)]
+pub mod roundtrip;
+#[cfg(feature = "roundtrip")]
+pub use roundtrip::roundtrip;

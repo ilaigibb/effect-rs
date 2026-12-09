@@ -956,6 +956,7 @@ dependencies = [
  "rsfx-macros",
  "rsfx-rpc",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

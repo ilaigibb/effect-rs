@@ -13,6 +13,11 @@ default = ["derive"]
 derive = ["dep:rsfx-macros"]
 # Rust code generation from a SchemaRepresentation document. Only the `rsfx` command needs it.
 codegen = []
+# `rsfx::arbitrary`: random values of a contract type, as `effect/Arbitrary`.
+arbitrary = []
+# Test mode for a program a TypeScript test drives through `rsfx/testing`: `rsfx::clock` follows
+# the test's clock, and the test can wait until the program is idle. Off, `rsfx::clock` is tokio.
+testing = []
 
 [dependencies]
 pin-project-lite = "0.2"

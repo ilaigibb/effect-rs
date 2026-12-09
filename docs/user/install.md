@@ -37,6 +37,9 @@ The default features import contracts and serve or call their RPC groups over an
 | `websocket` | `rsfx::socket` websockets, and RPC over them.                  |
 | `tls`       | `https://` and `wss://` clients.                               |
 | `http-api`  | `rsfx::http_api`.                                              |
+| `testing`   | A [TypeScript test](./testing.md) drives the program.          |
+| `arbitrary` | `rsfx::arbitrary`, random values of contract types.            |
+| `roundtrip` | `rsfx::testing::roundtrip`, for a test.                        |
 
 ```sh
 cargo add rsfx --features websocket

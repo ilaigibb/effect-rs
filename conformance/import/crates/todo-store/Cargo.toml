@@ -6,3 +6,6 @@ publish.workspace = true
 
 [dependencies]
 rsfx.workspace = true
+
+[dev-dependencies]
+rsfx = { workspace = true, features = ["roundtrip"] }

@@ -15,6 +15,8 @@ http = ["rsfx-http/hyper"]
 websocket = ["http", "rsfx-http/websocket", "rsfx-socket/websocket"]
 # `https://` and `wss://` clients.
 tls = ["websocket", "rsfx-http/tls", "rsfx-socket/tls"]
+# Lets an `rsfx/testing` test drive the program's clock and wait until it is idle, in test mode.
+testing = ["rsfx/testing"]
 # Runs the tests of RPC over real QUIC streams, as Amberite's `connect` carries it, and over TLS.
 transport-tests = ["tls", "dep:quinn", "dep:rcgen"]
 

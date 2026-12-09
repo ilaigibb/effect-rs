@@ -31,6 +31,15 @@ pub use rsfx_rpc as rpc;
 #[doc(inline)]
 pub use rsfx_socket as socket;
 
+/// `effect/testing` for Rust: how a program behaves while a TypeScript test drives it, and
+/// [`roundtrip`](testing::roundtrip) with the `roundtrip` feature.
+pub mod testing {
+    #[doc(inline)]
+    pub use rsfx_core::testing::*;
+    #[cfg(feature = "roundtrip")]
+    pub use rsfx_ts::roundtrip;
+}
+
 /// What generated code names, so a crate that depends on `rsfx` alone compiles it.
 #[doc(hidden)]
 pub mod __private {

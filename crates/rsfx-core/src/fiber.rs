@@ -150,7 +150,10 @@ where
         F: Future<Output = Result<A, E>> + Send + 'static,
     {
         let control = Control::new();
-        let task = tokio::spawn(run(Arc::clone(&control), future));
+        let run = run(Arc::clone(&control), future);
+        #[cfg(feature = "testing")]
+        let run = crate::testing::track(run);
+        let task = tokio::spawn(run);
         Self { control, task }
     }
 

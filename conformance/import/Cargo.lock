@@ -534,6 +534,7 @@ dependencies = [
  "rsfx-macros",
  "rsfx-rpc",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -676,6 +677,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "ticker"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "rsfx",
+ "tokio",
 ]
 
 [[package]]

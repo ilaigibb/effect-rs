@@ -31,6 +31,8 @@ pub struct RustFile {
     pub defines: Vec<String>,
     /// The exports that are RPC groups: each comes with the module of its RPCs.
     pub groups: Vec<String>,
+    /// The schemas this file defines that Rust can use, as `(export, Rust item)`.
+    pub schemas: Vec<(String, String)>,
 }
 
 /// One export of a file, as `import!` brings it in.
@@ -325,6 +327,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         let mut exports = Vec::new();
         let mut defines = Vec::new();
         let mut groups = Vec::new();
+        let mut schemas = Vec::new();
         for export in &file.exports {
             let name = export.name();
             let reason = match export {
@@ -390,6 +393,9 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     ),
                     ItemKind::Schema { .. } => Ok(String::new()),
                 };
+                if let (Ok(_), ItemKind::Schema { .. }) = (&code, &entry.kind) {
+                    schemas.push((name.clone(), local.clone()));
+                }
                 match code {
                     Ok(code) if code.is_empty() => {}
                     Ok(code) => content.push_str(&format!("\n{code}")),
@@ -439,6 +445,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             exports,
             defines,
             groups,
+            schemas,
         });
     }
 
@@ -499,6 +506,7 @@ fn lib_source(
     hidden.print(&mut out, 1);
     out.push_str("}\n");
     public.print(&mut out, 0);
+    roundtrip_table(&mut out, config, files);
 
     out.push_str("\n#[doc(hidden)]\n#[macro_export]\nmacro_rules! __import {\n");
     let arm = |out: &mut String, head: String, body: String| {
@@ -630,6 +638,32 @@ fn lib_source(
     );
     out.push_str("}\n");
     Ok(out)
+}
+
+/// What `rsfx::testing::roundtrip` sends through Effect: every schema Rust can use, and the
+/// `rsfx-codegen` to send it with. Compiled only with rsfx-ts's `roundtrip` feature.
+fn roundtrip_table(out: &mut String, config: &Config, files: &[RustFile]) {
+    let codegen = crate::find_codegen(&config.packages)
+        .ok()
+        .map(|cli| cli.display().to_string());
+    let _ = writeln!(
+        out,
+        "\n#[cfg(feature = \"roundtrip\")]\n#[doc(hidden)]\npub const __CODEGEN: ::core::option::Option<&str> = {codegen:?};"
+    );
+    out.push_str(
+        "#[cfg(feature = \"roundtrip\")]\n#[doc(hidden)]\npub static __ROUNDTRIP: &[crate::roundtrip::Entry] = &[\n",
+    );
+    for file in files {
+        let source = file.source.display().to_string();
+        for (name, item) in &file.schemas {
+            let path = format!("crate::__files::{}::{item}", file.module.join("::"));
+            let _ = writeln!(
+                out,
+                "    crate::roundtrip::Entry {{ file: {source:?}, name: {name:?}, echo: crate::roundtrip::echo::<{path}>, sample: crate::roundtrip::sample::<{path}>, undefined_keys: crate::roundtrip::undefined_keys::<{path}> }},"
+            );
+        }
+    }
+    out.push_str("];\n");
 }
 
 /// `@acme/contracts/src/todos.ts` into the package and the path inside it.

@@ -30,16 +30,24 @@ describe("RustProgram", { timeout: 30_000 }, () => {
     }),
   );
 
-  it.effect("start runs it again at a new address", () =>
+  it.effect("start runs it again at a new address, and its clients carry on", () =>
     Effect.gen(function* () {
       const echo = yield* program("serve");
-      const first = yield* Effect.flatMap(echo.client(Echo), (client) => client.pid());
+      const client = yield* echo.client(Echo);
+      const first = yield* client.pid();
       const address = yield* echo.address;
       yield* echo.stop;
       yield* echo.start;
       assert.notStrictEqual(yield* echo.address, address);
-      const again = yield* echo.client(Echo);
-      assert.notStrictEqual(yield* again.pid(), first);
+      assert.notStrictEqual(yield* client.pid(), first);
+    }),
+  );
+
+  it.effect("settle fails at once for a program built without rsfx's testing feature", () =>
+    Effect.gen(function* () {
+      const echo = yield* program("serve");
+      const message = failure(yield* Effect.exit(echo.settle));
+      assert.include(message, "node cannot settle: it is not built with rsfx's `testing` feature");
     }),
   );
 
