@@ -43,13 +43,8 @@ impl Parse for Import {
 
 /// What a specifier names, in the cache crate's terms.
 enum Target {
-    /// A package export: `@acme/contracts` and `./todos`. `found` says whether Node could resolve
-    /// the package at all, which tells "not configured" from "does not exist".
-    Export {
-        package: String,
-        subpath: String,
-        found: bool,
-    },
+    /// A package export: `@acme/contracts` and `./todos`.
+    Export { package: String, subpath: String },
     /// A file reached by a relative path: its package and its path inside it.
     File { package: String, path: String },
 }
@@ -77,9 +72,7 @@ pub fn expand(input: TokenStream) -> TokenStream {
     };
     let span = import.specifier.span();
     let head = match &target {
-        Target::Export {
-            package, subpath, ..
-        } => {
+        Target::Export { package, subpath } => {
             let (package, subpath) = (LitStr::new(package, span), LitStr::new(subpath, span));
             quote!(spec #package #subpath)
         }
@@ -88,15 +81,16 @@ pub fn expand(input: TokenStream) -> TokenStream {
             quote!(file #package #path)
         }
     };
-    let found = match target {
-        Target::Export { found: true, .. } => quote!(found),
-        _ => quote!(),
-    };
+    // What the build script resolves when the cache crate has never seen this package.
+    let request = LitStr::new(
+        &format!("{}\t{}", crate_dir.display(), import.specifier.value()),
+        span,
+    );
     import
         .names
         .iter()
         .map(|(name, alias)| {
-            quote_spanned!(name.span()=> ::rsfx_ts::__import!(#head #name #alias #found);)
+            quote_spanned!(name.span()=> ::rsfx_ts::__import!(#head #name #alias #request);)
         })
         .collect()
 }
@@ -115,18 +109,7 @@ fn resolve(specifier: &str, crate_dir: &Path) -> Result<Target, String> {
         Some(rest) => format!("./{rest}"),
         None => ".".into(),
     };
-    let found = crate_dir.ancestors().any(|directory| {
-        directory
-            .join("node_modules")
-            .join(&package)
-            .join("package.json")
-            .is_file()
-    });
-    Ok(Target::Export {
-        package,
-        subpath,
-        found,
-    })
+    Ok(Target::Export { package, subpath })
 }
 
 /// A relative specifier, from the crate's directory, with TypeScript's extension rules.
@@ -212,6 +195,40 @@ fn string_at(json: &str, start: usize) -> Option<(&str, usize)> {
     None
 }
 
+/// `__import_request!("<requests file>" "<crate dir>\t<specifier>" "<package>")`: the cache crate's
+/// answer to a package it has never seen. Records the request, which reruns its build script.
+pub fn request(input: TokenStream) -> TokenStream {
+    let parser = |input: ParseStream| -> syn::Result<(LitStr, LitStr, LitStr)> {
+        Ok((input.parse()?, input.parse()?, input.parse()?))
+    };
+    let (file, request, package) = match syn::parse::Parser::parse2(parser, input) {
+        Ok(parsed) => parsed,
+        Err(error) => return error.to_compile_error(),
+    };
+    let message = match record(Path::new(&file.value()), &request.value()) {
+        Ok(()) => format!(
+            "`{}` is new to rsfx, which generates it on the next build. Fix: build again",
+            package.value()
+        ),
+        Err(error) => format!(
+            "`{}` is new to rsfx, and recording it failed: {error}",
+            package.value()
+        ),
+    };
+    syn::Error::new(request.span(), message).to_compile_error()
+}
+
+/// Adds `line` to the requests file unless it is there, replacing the file whole.
+fn record(file: &Path, line: &str) -> std::io::Result<()> {
+    let old = std::fs::read_to_string(file).unwrap_or_default();
+    if old.lines().any(|existing| existing == line) {
+        return Ok(());
+    }
+    let temporary = file.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&temporary, format!("{old}{line}\n"))?;
+    std::fs::rename(&temporary, file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,9 +243,7 @@ mod tests {
     #[test]
     fn splits_package_specifiers() {
         let dir = Path::new(".");
-        let Ok(Target::Export {
-            package, subpath, ..
-        }) = resolve("@acme/contracts/todos/v2", dir)
+        let Ok(Target::Export { package, subpath }) = resolve("@acme/contracts/todos/v2", dir)
         else {
             panic!("a package export");
         };
@@ -236,10 +251,7 @@ mod tests {
             (package.as_str(), subpath.as_str()),
             ("@acme/contracts", "./todos/v2")
         );
-        let Ok(Target::Export {
-            package, subpath, ..
-        }) = resolve("contracts", dir)
-        else {
+        let Ok(Target::Export { package, subpath }) = resolve("contracts", dir) else {
             panic!("a package export");
         };
         assert_eq!((package.as_str(), subpath.as_str()), ("contracts", "."));

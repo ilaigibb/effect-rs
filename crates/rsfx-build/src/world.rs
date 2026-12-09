@@ -1,4 +1,4 @@
-//! What `@rsfx/codegen import` reports about the configured packages: every TypeScript file their
+//! What `@rsfx/codegen import` reports about the imported packages: every TypeScript file their
 //! exports reach, what each file exports, and one schema document for all of it. Mirrors
 //! `packages/codegen/src/import.ts`.
 
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct World {
     pub packages: Vec<Package>,
     pub files: Vec<File>,

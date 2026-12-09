@@ -4,9 +4,17 @@
 
 ## One crate holds every generated type
 
-A proc macro cannot add a dependency, and two crates that each generated their own `Todo` could not pass it to each other. So every importer depends on the one `rsfx-ts` crate, whose build script generates all configured packages (`RSFX_CONTRACTS`), and `import!` expands to a `use` of it.
+A proc macro cannot add a dependency, and two crates that each generated their own `Todo` could not pass it to each other. So every importer depends on the one `rsfx-ts` crate, whose build script generates every imported package, and `import!` expands to a `use` of it.
 
-The proc macro stays thin: it only resolves the specifier and emits `::rsfx_ts::__import!(spec "<package>" "<subpath>" Name Alias)`. The cache crate generates `__import!` as a `macro_rules!` with one arm per export, so the knowledge of what exists, and every loud error, lives next to the generated code. The macro reads no cache file and needs no path to `target/`. Spans come from the user's tokens, so `compile_error!` points at the imported name.
+The proc macro stays thin: it only splits the specifier and emits `::rsfx_ts::__import!(spec "<package>" "<subpath>" Name Alias "<request>")`. The cache crate generates `__import!` as a `macro_rules!` with one arm per export, so the knowledge of what exists, and every loud error, lives next to the generated code. The macro reads no cache file and needs no path to `target/`. Spans come from the user's tokens, so `compile_error!` points at the imported name.
+
+## Which packages, with no config
+
+Nothing lists the packages. The build script reads every `import!` in the cargo workspace's Rust files and resolves each package from its crate the way Node would: a `node_modules` link above it, else a package of the JavaScript workspace (`pnpm-workspace.yaml` or package.json `workspaces`). Cargo never tells a dependency's build script which workspace builds it, so the workspace is the folder holding the target folder.
+
+The build script must not watch those Rust files: any edit would rerun it, and cargo rebuilds `rsfx-ts` and every importer after any rerun. So an `import!` of a package the last run did not generate lands on `__import!`'s last arm, which calls `__import_request!`: it appends the crate's folder and the specifier to `target/rsfx/requests`, the one file the build script watches for this, and fails with "build again". The next build reruns, resolves it, and generates it. The same file covers a target folder outside the workspace, where the scan finds nothing. The build script creates it dated 1970, because cargo reruns a build script on every build while a watched file is missing.
+
+A package that resolves nowhere gets an arm with the fix. While one is missing, the build script also watches the lockfiles and package.json files above the workspace, so the install that adds it reruns the build.
 
 ## Cargo must not rebuild it
 
@@ -32,4 +40,4 @@ An RPC's `Error` is every failure its `Exit` can carry, as Effect's `Rpc.exitSch
 
 ## What rustc decides
 
-A bare `import!` without `#[macro_use] extern crate rsfx;` is rustc's own "cannot find macro" error, which no crate can reword. `rsfx check` reports it with the fix, and `rsfx init` adds the line.
+A bare `import!` without `use rsfx::import;` is rustc's own "cannot find macro" error, which no crate can reword. rust-analyzer offers the `use` as a quick fix, and `rsfx check` reports it with the fix. `#[macro_use] extern crate rsfx;` at the crate root also works.

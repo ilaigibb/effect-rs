@@ -41,3 +41,9 @@ mod import;
 pub fn import(input: TokenStream) -> TokenStream {
     import::expand(input.into()).into()
 }
+
+#[doc(hidden)]
+#[proc_macro]
+pub fn __import_request(input: TokenStream) -> TokenStream {
+    import::request(input.into()).into()
+}

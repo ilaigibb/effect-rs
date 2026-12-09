@@ -37,7 +37,7 @@ rsfx::import!({ GuardedTags } from "@acme/contracts");
 #[cfg(feature = "unknown_subpath")]
 rsfx::import!({ User } from "@acme/contracts/users");
 
-#[cfg(feature = "not_configured")]
+#[cfg(feature = "no_typescript")]
 rsfx::import!({ Schema } from "effect");
 
 #[cfg(feature = "unresolvable")]

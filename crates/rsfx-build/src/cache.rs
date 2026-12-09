@@ -1,4 +1,4 @@
-//! The cache under `target/rsfx/`: what Node last reported about the configured packages, keyed by
+//! The cache under `target/rsfx/`: what Node last reported about the imported packages, keyed by
 //! a hash of every file it read. Node runs only when that hash changes.
 
 use std::io::{BufRead, BufReader, Write as _};
@@ -9,72 +9,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::world::World;
 
-/// The environment variable naming the TypeScript packages to generate.
-pub const CONTRACTS: &str = "RSFX_CONTRACTS";
-
 #[derive(Clone, Debug)]
 pub struct Config {
-    /// Directories of the configured TypeScript packages.
+    /// Real directories of the imported TypeScript packages, sorted.
     pub packages: Vec<PathBuf>,
+    /// Imported package names that resolve to no package.
+    pub missing: Vec<String>,
     /// `target/rsfx`.
     pub cache: PathBuf,
-}
-
-impl Config {
-    /// From `RSFX_CONTRACTS`, as cargo passes `.cargo/config.toml`'s `[env]` to a build script.
-    pub fn from_env(cache: PathBuf) -> Option<Self> {
-        let value = std::env::var_os(CONTRACTS).filter(|value| !value.is_empty())?;
-        Some(Self {
-            packages: std::env::split_paths(&value).collect(),
-            cache,
-        })
-    }
-
-    /// For the `rsfx` command, which cargo does not start: the environment, or the
-    /// `RSFX_CONTRACTS` line of the first `.cargo/config.toml` above `dir`.
-    pub fn find(dir: &Path, cache: PathBuf) -> Option<Self> {
-        if let Some(config) = Self::from_env(cache.clone()) {
-            return Some(config);
-        }
-        for ancestor in dir.ancestors() {
-            let Ok(text) = std::fs::read_to_string(ancestor.join(".cargo/config.toml")) else {
-                continue;
-            };
-            if let Some((value, relative)) = env_line(&text, CONTRACTS) {
-                let packages = std::env::split_paths(&value)
-                    .map(|path| match relative {
-                        true => ancestor.join(path),
-                        false => path,
-                    })
-                    .collect();
-                return Some(Self { packages, cache });
-            }
-        }
-        None
-    }
-}
-
-/// `NAME = "value"` or `NAME = { value = "value", relative = true }` in a cargo config.
-fn env_line(text: &str, name: &str) -> Option<(String, bool)> {
-    let line = text.lines().find_map(|line| {
-        let rest = line.trim_start().strip_prefix(name)?;
-        rest.trim_start().strip_prefix('=').map(str::trim)
-    })?;
-    let quoted = |text: &str| -> Option<String> {
-        let start = text.find('"')? + 1;
-        let end = start + text[start..].find('"')?;
-        Some(text[start..end].to_string())
-    };
-    match line.strip_prefix('{') {
-        Some(table) => {
-            let value = quoted(&table[table.find("value")?..])?;
-            let relative = table
-                .split(',')
-                .any(|part| part.replace(' ', "").contains("relative=true"));
-            Some((value, relative))
-        }
-        None => Some((quoted(line)?, false)),
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -291,24 +233,4 @@ pub fn write_if_changed(path: &Path, contents: &str) -> std::io::Result<bool> {
         std::fs::write(path, contents)?;
     }
     Ok(true)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_the_env_line_of_a_cargo_config() {
-        let config =
-            "[env]\nRSFX_CONTRACTS = { value = \"packages/contracts\", relative = true }\n";
-        assert_eq!(
-            env_line(config, CONTRACTS),
-            Some(("packages/contracts".into(), true))
-        );
-        assert_eq!(
-            env_line("RSFX_CONTRACTS = \"/abs/contracts\"", CONTRACTS),
-            Some(("/abs/contracts".into(), false))
-        );
-        assert_eq!(env_line("OTHER = \"x\"", CONTRACTS), None);
-    }
 }

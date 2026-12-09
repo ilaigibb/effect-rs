@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rsfx_build::{Config, Generated, World};
+use rsfx_build::{Config, Generated, World, find_imports};
 
 /// The workspace as cargo sees it, from `cargo metadata` (which never runs rustc).
 pub(crate) struct Workspace {
@@ -15,7 +15,7 @@ pub(crate) struct Workspace {
 pub(crate) struct Crate {
     pub name: String,
     pub dir: PathBuf,
-    /// Root files of the library and binaries, where `#[macro_use] extern crate rsfx;` goes.
+    /// Root files of the library and binaries.
     pub roots: Vec<PathBuf>,
 }
 
@@ -70,20 +70,16 @@ pub(crate) fn workspace() -> Result<Workspace, String> {
     })
 }
 
-fn config(workspace: &Workspace) -> Result<Config, String> {
-    let here = std::env::current_dir().map_err(|error| error.to_string())?;
-    Config::find(&here, workspace.target.join("rsfx")).ok_or_else(|| {
-        format!(
-            "no TypeScript packages are configured. Fix: add to .cargo/config.toml:\n  [env]\n  {} = {{ value = \"packages/contracts\", relative = true }}",
-            rsfx_build::CONTRACTS
-        )
-    })
+/// The packages the workspace imports, as the build script finds them.
+pub(crate) fn config(workspace: &Workspace) -> Config {
+    Config::discover(Some(&workspace.root), workspace.target.join("rsfx"))
 }
 
 /// The world a build would generate from now, asking Node only if the cache is stale.
 fn current_world(config: &Config) -> Result<World, String> {
     match rsfx_build::fresh(config) {
         Some(world) => Ok(world),
+        None if config.packages.is_empty() => Ok(World::default()),
         None => rsfx_build::run_node(
             &rsfx_build::find_codegen(&config.packages)?,
             &config.packages,
@@ -95,7 +91,7 @@ fn current_world(config: &Config) -> Result<World, String> {
 pub fn check() -> Result<(), String> {
     let started = Instant::now();
     let workspace = workspace()?;
-    let config = config(&workspace)?;
+    let config = config(&workspace);
     let mut problems = Vec::new();
     match rsfx_build::changed(&config) {
         None => println!("cache: not generated yet; the next build generates it"),
@@ -108,23 +104,23 @@ pub fn check() -> Result<(), String> {
         }
     }
     let world = current_world(&config)?;
-    let generated = rsfx_build::emit::generate(&world, &config.cache)?;
+    let generated = rsfx_build::emit::generate(&world, &config)?;
     let mut imports = 0;
     for krate in &workspace.crates {
         let crate_dir = &krate.dir;
-        let set_up = krate.roots.iter().all(|root| has_macro_use(root));
+        let macro_use = krate.roots.iter().all(|root| has_macro_use(root));
         for file in rust_files(crate_dir) {
             let Ok(text) = std::fs::read_to_string(&file) else {
                 continue;
             };
+            let set_up = macro_use || uses_import(&text);
             for import in find_imports(&text) {
                 imports += import.names.len();
                 if import.bare && !set_up {
                     problems.push(format!(
-                        "{}:{}: bare `import!` needs `#[macro_use] extern crate rsfx;` at the crate root. Fix: run `rsfx init` in {}, or write `rsfx::import!`",
+                        "{}:{}: bare `import!` needs `use rsfx::import;` in this file. Fix: add it, or write `rsfx::import!`",
                         file.display(),
                         import.line,
-                        crate_dir.display()
                     ));
                 }
                 for name in &import.names {
@@ -154,9 +150,9 @@ pub fn check() -> Result<(), String> {
 /// Prints the generated Rust for a specifier, a TypeScript file, or an exported name.
 pub fn show(query: &str) -> Result<(), String> {
     let workspace = workspace()?;
-    let config = config(&workspace)?;
+    let config = config(&workspace);
     let world = current_world(&config)?;
-    let generated = rsfx_build::emit::generate(&world, &config.cache)?;
+    let generated = rsfx_build::emit::generate(&world, &config)?;
     let here = std::env::current_dir().map_err(|error| error.to_string())?;
     let canonical = std::fs::canonicalize(here.join(query)).ok();
     let by_file = generated.files.iter().position(|file| {
@@ -206,7 +202,10 @@ pub fn show(query: &str) -> Result<(), String> {
 /// build finds it up to date and never waits for Node.
 pub fn watch() -> Result<(), String> {
     let workspace = workspace()?;
-    let config = config(&workspace)?;
+    let config = config(&workspace);
+    if config.packages.is_empty() {
+        return Err("no `import!` in the workspace names a TypeScript package".into());
+    }
     let cli = rsfx_build::find_codegen(&config.packages)?;
     let mut server = rsfx_build::Server::start(&cli, &config.packages[0])?;
     println!(
@@ -302,7 +301,7 @@ fn lookup(
             .iter()
             .find(|file| std::fs::canonicalize(&file.source).ok().as_ref() == Some(&target))
             .ok_or_else(|| {
-                format!("`{specifier}` is not generated: no configured package's exports reach it")
+                format!("`{specifier}` is not generated: no imported package's exports reach it")
             })?
     } else {
         let index = generated
@@ -310,7 +309,16 @@ fn lookup(
             .iter()
             .find(|candidate| candidate.text() == specifier)
             .map(|candidate| candidate.file)
-            .ok_or_else(|| format!("`{specifier}` is not an export of a configured package"))?;
+            .ok_or_else(|| {
+                let (package, _) = rsfx_build::package_name(specifier);
+                match rsfx_build::package_dir(specifier, crate_dir) {
+                    None => format!(
+                        "cannot find the package `{package}` from {}",
+                        crate_dir.display()
+                    ),
+                    Some(_) => format!("`{specifier}` is not an export of `{package}`"),
+                }
+            })?;
         &generated.files[index]
     };
     file.exports
@@ -320,59 +328,29 @@ fn lookup(
         .unwrap_or_else(|| Err(format!("`{name}` is not exported by `{specifier}`")))
 }
 
-struct FoundImport {
-    line: usize,
-    /// Written `import!` rather than `rsfx::import!`.
-    bare: bool,
-    names: Vec<String>,
-    specifier: String,
-}
-
-/// Whether a crate root has `#[macro_use] extern crate rsfx;`, which makes bare `import!` work.
-pub(crate) fn has_macro_use(root: &Path) -> bool {
+/// Whether a crate root has `#[macro_use] extern crate rsfx;`, which makes bare `import!` work in
+/// every module.
+fn has_macro_use(root: &Path) -> bool {
     std::fs::read_to_string(root).is_ok_and(|text| {
         let flat: String = text.split_whitespace().collect();
         flat.contains("#[macro_use]externcratersfx;")
     })
 }
 
-/// `import!({ A, B as C } from "spec")` calls in Rust source, found by text.
-fn find_imports(text: &str) -> Vec<FoundImport> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("import!") {
-        let offset = text.len() - rest.len() + at;
-        let bare = !text[..offset].ends_with("::");
-        rest = &rest[at + "import!".len()..];
-        let line_start = text[..offset].rfind('\n').map_or(0, |at| at + 1);
-        if text[line_start..offset].trim_start().starts_with("//") {
-            continue;
-        }
-        let Some(open) = rest.find('{') else { break };
-        let Some(close) = rest.find('}') else { break };
-        let Some(from) = rest[close..].find("from") else {
-            continue;
-        };
-        let after = &rest[close + from + 4..];
-        let Some(start) = after.find('"') else {
-            continue;
-        };
-        let Some(end) = after[start + 1..].find('"') else {
-            continue;
-        };
-        let names = rest[open + 1..close]
-            .split(',')
-            .filter_map(|part| part.split_whitespace().next())
-            .map(str::to_string)
-            .collect();
-        found.push(FoundImport {
-            line: text[..offset].matches('\n').count() + 1,
-            bare,
-            names,
-            specifier: after[start + 1..start + 1 + end].to_string(),
-        });
-    }
-    found
+/// Whether a file brings `import!` into scope: `use rsfx::import;`, a `use rsfx::{..}` naming it,
+/// or `use rsfx::*;`.
+fn uses_import(text: &str) -> bool {
+    let flat: String = text.split_whitespace().collect();
+    flat.match_indices("usersfx::").any(|(at, prefix)| {
+        let rest = &flat[at + prefix.len()..];
+        rest.starts_with("import;")
+            || rest.starts_with("*;")
+            || rest.strip_prefix('{').is_some_and(|group| {
+                group[..group.find('}').unwrap_or(group.len())]
+                    .split(',')
+                    .any(|name| name == "import" || name == "*")
+            })
+    })
 }
 
 fn rust_files(crate_dir: &Path) -> Vec<PathBuf> {
@@ -403,23 +381,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_import_calls_in_source() {
-        let text = "//! import!({ Doc } from \"x\");\nuse x;\n\nimport!({ Todo, TodoId as Id } from \"@acme/contracts\");\nrsfx::import!({ A }\n  from \"../a.ts\");";
-        let found = find_imports(text);
-        assert_eq!(found.len(), 2);
-        assert_eq!(
-            (
-                found[0].line,
-                found[0].names.clone(),
-                found[0].specifier.as_str()
-            ),
-            (
-                4,
-                vec!["Todo".to_string(), "TodoId".to_string()],
-                "@acme/contracts"
-            )
-        );
-        assert_eq!((found[1].line, found[1].specifier.as_str()), (5, "../a.ts"));
-        assert!(found[0].bare && !found[1].bare);
+    fn sees_import_brought_into_scope() {
+        assert!(uses_import("use rsfx::import;\n"));
+        assert!(uses_import("use rsfx::{\n    Exit,\n    import,\n};"));
+        assert!(uses_import("use rsfx::*;"));
+        assert!(!uses_import("use rsfx::{Exit, importer};\nrsfx::import!"));
     }
 }

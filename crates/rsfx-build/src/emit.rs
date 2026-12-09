@@ -6,12 +6,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use rsfx::codegen;
 use rsfx::schema::{MultiDocument, Representation};
 use serde_json::Value;
 
+use crate::Config;
 use crate::world::{Export, ItemKind, RpcItem, Unsupported, World};
 
 /// The generated Rust for one TypeScript file.
@@ -55,7 +56,8 @@ pub struct Generated {
     pub lib: String,
 }
 
-pub fn generate(world: &World, cache: &Path) -> Result<Generated, String> {
+pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
+    let cache = &config.cache;
     let representations = world
         .representations
         .iter()
@@ -312,7 +314,7 @@ pub fn generate(world: &World, cache: &Path) -> Result<Generated, String> {
             }
         }
     }
-    let lib = lib_source(world, &files, &specifiers)?;
+    let lib = lib_source(world, config, &files, &specifiers)?;
     Ok(Generated {
         files,
         specifiers,
@@ -329,6 +331,7 @@ pub fn failed_lib(message: &str) -> String {
 
 fn lib_source(
     world: &World,
+    config: &Config,
     files: &[RustFile],
     specifiers: &[Specifier],
 ) -> Result<String, String> {
@@ -357,7 +360,7 @@ fn lib_source(
     let arm = |out: &mut String, head: String, body: String| {
         let _ = writeln!(
             out,
-            "    ({head} $alias:ident $($found:ident)?) => {{ {body} }};"
+            "    ({head} $alias:ident $request:literal) => {{ {body} }};"
         );
     };
     let error = |message: &str| format!("::core::compile_error!({message:?});");
@@ -435,13 +438,18 @@ fn lib_source(
             ),
         );
     }
-    let configured: Vec<String> = world
-        .packages
-        .iter()
-        .map(|package| format!("`{}` ({})", package.name, package.dir.display()))
-        .collect();
-    let configured = configured.join(", ");
     for package in &world.packages {
+        if package.exports.is_empty() {
+            let message = format!(
+                "`{}` exports no TypeScript source, so it holds no contracts to import. Fix: import from the package that defines the schema in TypeScript",
+                package.name
+            );
+            arm(
+                &mut out,
+                format!("spec {:?} $subpath:literal $name:ident", package.name),
+                error(&message),
+            );
+        }
         let subpaths: Vec<&str> = package.exports.keys().map(String::as_str).collect();
         let before = format!("`{}` has no export `", package.name);
         let after = format!(
@@ -464,20 +472,21 @@ fn lib_source(
             format!("::core::compile_error!(::core::concat!(\"`\", $path, {after:?}));"),
         );
     }
-    let not_configured = format!(
-        "is not configured for generation; rsfx generates {configured}. Fix: add its directory to RSFX_CONTRACTS in .cargo/config.toml"
-    );
+    for name in &config.missing {
+        let message = format!(
+            "cannot find the package `{name}`: no `node_modules` above the importing crate links it, and no workspace package has that name. Fix: check the name, or install the package"
+        );
+        arm(
+            &mut out,
+            format!("spec {name:?} $subpath:literal $name:ident"),
+            error(&message),
+        );
+    }
+    // A package no build has seen yet: `import!` records it, which reruns the build script.
     let _ = writeln!(
         out,
-        "    (spec $package:literal $subpath:literal $name:ident $alias:ident found) => {{ ::core::compile_error!(::core::concat!(\"`\", $package, \"` \", {not_configured:?})); }};"
-    );
-    let _ = writeln!(
-        out,
-        "    (spec $package:literal $subpath:literal $name:ident $alias:ident $($found:ident)?) => {{ ::core::compile_error!(::core::concat!(\"cannot resolve `\", $package, \"`: no such package is installed or configured. Fix: check the name, or add its directory to RSFX_CONTRACTS in .cargo/config.toml\")); }};"
-    );
-    let _ = writeln!(
-        out,
-        "    (file $package:literal $path:literal $name:ident $alias:ident $($found:ident)?) => {{ ::core::compile_error!(::core::concat!(\"`\", $path, \"` belongs to `\", $package, \"`, which \", {not_configured:?})); }};"
+        "    ($kind:ident $package:literal $path:literal $name:ident $alias:ident $request:literal) => {{ $crate::__import_request!({:?} $request $package); }};",
+        crate::requests_file(&config.cache).display().to_string()
     );
     out.push_str("}\n");
     Ok(out)

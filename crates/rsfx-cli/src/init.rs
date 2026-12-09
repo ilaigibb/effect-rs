@@ -2,14 +2,10 @@
 
 use std::path::Path;
 
-use rsfx_build::Config;
+use crate::import::{Crate, config, workspace};
 
-use crate::import::{Crate, has_macro_use, workspace};
-
-/// Adds what a crate needs and prints each change: the `rsfx` and `rsfx-ts` dependencies,
-/// `#[macro_use] extern crate rsfx;` in each library and binary root, and, given `contracts`, the
-/// workspace's `RSFX_CONTRACTS` line.
-pub fn init(package: Option<&str>, contracts: Option<&str>) -> Result<(), String> {
+/// Adds what a crate needs and prints each change: the `rsfx` and `rsfx-ts` dependencies.
+pub fn init(package: Option<&str>) -> Result<(), String> {
     let workspace = workspace()?;
     let here = std::env::current_dir().map_err(|error| error.to_string())?;
     let krate = pick(&workspace.crates, package, &here)?;
@@ -36,61 +32,14 @@ pub fn init(package: Option<&str>, contracts: Option<&str>) -> Result<(), String
         std::fs::write(&manifest, edited).map_err(|error| error.to_string())?;
     }
 
-    for root in &krate.roots {
-        if has_macro_use(root) {
-            continue;
-        }
-        let source = std::fs::read_to_string(root).map_err(|error| error.to_string())?;
-        std::fs::write(root, with_macro_use(&source)).map_err(|error| error.to_string())?;
-        println!(
-            "rsfx: added `#[macro_use] extern crate rsfx;` to {}",
-            root.display()
-        );
-    }
-
-    let cache = workspace.target.join("rsfx");
-    let config = match (Config::find(&here, cache.clone()), contracts) {
-        (Some(config), _) => config,
-        (None, Some(contracts)) => {
-            let directory = std::fs::canonicalize(here.join(contracts))
-                .map_err(|_| format!("cannot find the TypeScript package `{contracts}`"))?;
-            let root = std::fs::canonicalize(&workspace.root).map_err(|error| error.to_string())?;
-            let relative = directory.strip_prefix(&root).map_err(|_| {
-                format!("`{contracts}` is outside the workspace {}", root.display())
-            })?;
-            let value = relative
-                .components()
-                .map(|component| component.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
-            let path = workspace.root.join(".cargo/config.toml");
-            let old = std::fs::read_to_string(&path).unwrap_or_default();
-            let line = format!(
-                "{} = {{ value = \"{value}\", relative = true }}",
-                rsfx_build::CONTRACTS
-            );
-            std::fs::create_dir_all(workspace.root.join(".cargo"))
-                .map_err(|error| error.to_string())?;
-            std::fs::write(&path, with_line_in_table(&old, "[env]", &line))
-                .map_err(|error| error.to_string())?;
-            println!("rsfx: added `{line}` to {}", path.display());
-            Config {
-                packages: vec![directory],
-                cache,
-            }
-        }
-        (None, None) => {
-            return Err(format!(
-                "no TypeScript packages are configured. Fix: run `rsfx init --contracts <dir of your contracts package>`, or add to .cargo/config.toml:\n  [env]\n  {} = {{ value = \"packages/contracts\", relative = true }}",
-                rsfx_build::CONTRACTS
-            ));
-        }
-    };
-    if let Err(message) = rsfx_build::find_codegen(&config.packages) {
+    let config = config(&workspace);
+    if !config.packages.is_empty()
+        && let Err(message) = rsfx_build::find_codegen(&config.packages)
+    {
         println!("rsfx: {message}");
     }
     println!(
-        "rsfx: {} is set up; write `import!({{ Name }} from \"<package>/<subpath>\")`",
+        "rsfx: {} is set up; write `use rsfx::import;`, then `import!({{ Name }} from \"<package>/<subpath>\")`",
         krate.name
     );
     Ok(())
@@ -121,53 +70,6 @@ fn has_dependency(manifest: &str, name: &str) -> bool {
             .is_some_and(|rest| rest.trim_start().starts_with(['=', '.']))
             || line == format!("[dependencies.{name}]")
     })
-}
-
-/// `source` with `#[macro_use] extern crate rsfx;` after its inner doc comments and attributes,
-/// which must stay first.
-fn with_macro_use(source: &str) -> String {
-    let lines: Vec<&str> = source.lines().collect();
-    let mut at = 0;
-    let mut depth = 0i32;
-    while at < lines.len() {
-        let line = lines[at].trim_start();
-        if depth > 0 {
-            depth += brackets(line);
-        } else if line.starts_with("//!") || line.is_empty() {
-        } else if line.starts_with("#![") {
-            depth = brackets(line);
-        } else {
-            break;
-        }
-        at += 1;
-    }
-    // Keep the blank lines that followed the header after the new lines.
-    while at > 0 && lines[at - 1].trim().is_empty() {
-        at -= 1;
-    }
-    let mut out: Vec<String> = lines[..at].iter().map(|line| line.to_string()).collect();
-    if at > 0 {
-        out.push(String::new());
-    }
-    out.push("#[macro_use]".into());
-    out.push("extern crate rsfx;".into());
-    if lines.get(at).is_some_and(|line| !line.trim().is_empty()) {
-        out.push(String::new());
-    }
-    out.extend(lines[at..].iter().map(|line| line.to_string()));
-    let mut text = out.join("\n");
-    text.push('\n');
-    text
-}
-
-fn brackets(line: &str) -> i32 {
-    line.chars()
-        .map(|c| match c {
-            '[' => 1,
-            ']' => -1,
-            _ => 0,
-        })
-        .sum()
 }
 
 /// A TOML file with `line` at the top of `table`, which is created if missing.
@@ -208,18 +110,6 @@ fn workspace_dependencies(manifest: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn macro_use_goes_after_the_crate_header() {
-        assert_eq!(
-            with_macro_use("//! Docs.\n#![allow(\n    dead_code,\n)]\n\nuse std::fs;\n"),
-            "//! Docs.\n#![allow(\n    dead_code,\n)]\n\n#[macro_use]\nextern crate rsfx;\n\nuse std::fs;\n"
-        );
-        assert_eq!(
-            with_macro_use("fn main() {}\n"),
-            "#[macro_use]\nextern crate rsfx;\n\nfn main() {}\n"
-        );
-    }
 
     #[test]
     fn lines_join_an_existing_table() {

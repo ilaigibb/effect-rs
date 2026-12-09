@@ -4,12 +4,9 @@
 //! Run as a filter: each stdin line is `{"type": "Todo", "value": <encoded>}`; each stdout line is
 //! `{"ok": <decoded and encoded again>}` or `{"error": "..."}`.
 
-#[macro_use]
-extern crate rsfx;
-
 use std::io::BufRead;
 
-use rsfx::schema;
+use rsfx::{import, schema};
 use serde_json::{Value, json};
 
 import!({ Todo, TodoId, TodoEvent, TodoNotFound, TodoLimits, TODO_TITLE_MAX } from "@acme/contracts");

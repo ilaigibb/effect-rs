@@ -27,9 +27,11 @@ pub use fiber::{
     uninterruptible,
 };
 pub use redacted::Redacted;
-/// Imports TypeScript contracts: `import!({ Todo } from "@acme/contracts/todos")`. Put
-/// `#[macro_use] extern crate rsfx;` at the crate root to write `import!` in every module.
-/// See the `rsfx-ts` crate.
+#[cfg(feature = "derive")]
+#[doc(hidden)]
+pub use rsfx_macros::__import_request;
+/// Imports TypeScript contracts: `use rsfx::import;`, then
+/// `import!({ Todo } from "@acme/contracts/todos")`. See the `rsfx-ts` crate.
 #[cfg(feature = "derive")]
 pub use rsfx_macros::import;
 pub use scope::Scope;
