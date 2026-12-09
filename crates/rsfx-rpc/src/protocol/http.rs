@@ -12,7 +12,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use rsfx_http::http::request::Parts;
-use rsfx_http::http::{HeaderMap, Request, Response, StatusCode, Uri};
+use rsfx_http::http::{Extensions, HeaderMap, Request, Response, StatusCode, Uri};
 use rsfx_http::{Body, Bytes, Handler, HttpClient, empty_response};
 use serde_json::{Value, json};
 
@@ -91,7 +91,7 @@ fn http_handler(connect: Connect, serialization: RpcSerialization) -> impl Handl
                 return empty_response(StatusCode::BAD_REQUEST);
             };
             let body = String::from_utf8_lossy(&body).into_owned();
-            serve_post(server, serialization, headers, body).await
+            serve_post(server, serialization, headers, parts.extensions, body).await
         }
     }
 }
@@ -101,12 +101,14 @@ async fn serve_post(
     server: RpcServer,
     serialization: RpcSerialization,
     headers: Vec<(String, String)>,
+    annotations: Extensions,
     body: String,
 ) -> Response<Body> {
     let options = ConnectionOptions {
         supports_ack: false,
         supports_span_propagation: false,
         headers,
+        annotations,
     };
     let (connection, mut outbox) = server.connect(options);
     let mut parser = serialization.parser();

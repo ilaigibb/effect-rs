@@ -32,7 +32,7 @@ impl<G: RpcGroup> RpcClient<G> {
         let options = ConnectionOptions {
             supports_ack: true,
             supports_span_propagation: true,
-            headers: Vec::new(),
+            ..ConnectionOptions::default()
         };
         let (connection, mut outbox) = server.connect(options);
         let dispatcher = Dispatcher::default();

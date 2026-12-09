@@ -6,6 +6,7 @@ use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt;
+use rsfx_http::http::Extensions;
 use rsfx_socket::{CloseEvent, Frame, Socket};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -23,7 +24,19 @@ use crate::{RpcClient, RpcClientError, RpcGroup, RpcSerialization, RpcServer};
 /// A byte stream has no message boundaries, so use a serialization that frames its messages
 /// (`ndjson` or `ndJsonRpc`); websockets work with any.
 pub async fn serve_socket(server: RpcServer, socket: Socket, serialization: RpcSerialization) {
-    serve_socket_with_headers(server, socket, serialization, Vec::new()).await
+    serve_socket_annotated(server, socket, serialization, Extensions::new()).await
+}
+
+/// [`serve_socket`] for a client the transport knows something about, such as the address or
+/// certificate of the peer that opened a QUIC stream. Handlers read `annotations` through
+/// [`RpcContext::client`](crate::RpcContext::client).
+pub async fn serve_socket_annotated(
+    server: RpcServer,
+    socket: Socket,
+    serialization: RpcSerialization,
+    annotations: Extensions,
+) {
+    serve_socket_with_headers(server, socket, serialization, Vec::new(), annotations).await
 }
 
 #[cfg(feature = "websocket")]
@@ -75,7 +88,13 @@ mod websocket {
                     Err(code) => return empty_response(code),
                 };
                 upgrade.accept(move |socket| {
-                    serve_socket_with_headers(server, socket, serialization, headers)
+                    serve_socket_with_headers(
+                        server,
+                        socket,
+                        serialization,
+                        headers,
+                        parts.extensions,
+                    )
                 })
             }
         }
@@ -89,12 +108,14 @@ async fn serve_socket_with_headers(
     socket: Socket,
     serialization: RpcSerialization,
     headers: Vec<(String, String)>,
+    annotations: Extensions,
 ) {
     let (reader, mut writer) = socket.split();
     let options = ConnectionOptions {
         supports_ack: true,
         supports_span_propagation: true,
         headers,
+        annotations,
     };
     let (connection, mut outbox) = server.connect(options);
     // One parser per connection: JSON-RPC answers a batch with one frame, so encoding needs to
