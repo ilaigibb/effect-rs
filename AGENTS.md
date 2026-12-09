@@ -75,7 +75,9 @@ Each crate mirrors one Effect package or subpath (principle 4):
 - `crates/rsfx-cli` - ours. The `rsfx` command.
 - `crates/rsfx-build` - ours. Generates the Rust copy of imported TypeScript contracts into `target/rsfx/`.
 - `crates/rsfx-ts` - ours. The one shared crate that holds that copy, so every crate imports the same types. Users reach it through `rsfx`.
+- `crates/rsfx-platform-tauri` - `@effect/platform-node`'s place for a Tauri window: a Tauri plugin that serves the app's RPC group and Effect's platform services over Tauri's IPC. Its own Cargo workspace, with the sample app, so building rsfx never builds Tauri.
 - `packages/rsfx` - the npm package `rsfx`, released with the crates at one version. Its subpaths hold the TypeScript halves, such as `rsfx/codegen`, which `import!` runs.
+- `packages/platform-tauri` - `@rsfx/platform-tauri`, the TypeScript half of `rsfx-platform-tauri`, and its sample app in `sample/`.
 - `conformance/` - TypeScript. The tests against real `effect@4.2.0`.
 - `scripts/` - TypeScript run with plain `node`. Repo tooling.
 - `.repos/` - vendored read-only references: `effect`, `tokio`, and Rust's standard library. Never edit or import from them (`vp run sync:repos` updates them; if sparse-checked-out, read via `git show origin/main:.repos/<path>`).

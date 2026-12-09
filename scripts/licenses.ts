@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Every published package ships the license texts, so each crate and `packages/rsfx` holds a copy
+// Every published package ships the license texts, so each crate and npm package holds a copy
 // of the root files. Copies, not symlinks, which Windows checkouts break.
 //
 //   node scripts/licenses.ts           fail if a copy differs from the root file
@@ -13,6 +13,7 @@ const FILES = ["LICENSE-MIT", "LICENSE-APACHE"];
 const packages = [
   ...readdirSync(join(root, "crates")).map((crate) => join(root, "crates", crate)),
   join(root, "packages", "rsfx"),
+  join(root, "packages", "platform-tauri"),
 ];
 const write = process.argv.includes("--write");
 

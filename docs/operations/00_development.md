@@ -30,6 +30,19 @@ The conformance steps run real `effect@4.2.0` against rsfx. `diff.ts` and `probe
 
 `cargo test` starts Effect servers with Node, so run `pnpm install` first.
 
+## The Tauri workspace
+
+`crates/rsfx-platform-tauri` is its own Cargo workspace with the sample app, so the commands above never build Tauri. Its green set, from that folder:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace
+cd ../../packages/platform-tauri && npx vp test run
+```
+
+The TypeScript tests build a mock Tauri app (`examples/tauri_conformance.rs`) and drive it with real Effect. To run the sample, start `npx vp dev` in `packages/platform-tauri/sample`, then `cargo run -p rsfx-platform-tauri-sample` here; open http://localhost:1420 in a browser to use it from a tab too. On Linux, Tauri needs the WebKitGTK packages that CI installs.
+
 ## Where the import pipeline lives
 
 `conformance/import` is a small user workspace: a pnpm workspace of contracts and the crates that import them. It keeps its own `target/`, and its tests build it with cargo. [Importing TypeScript contracts](../internals/import.md) explains the pipeline.

@@ -1,0 +1,17 @@
+[package]
+name = "rsfx-platform-tauri-sample"
+version = "0.0.0"
+edition = "2024"
+publish = false
+# Built in the plugin's workspace, so it shares the plugin's target.
+workspace = "../../../../crates/rsfx-platform-tauri"
+
+[dependencies]
+futures-util = "0.3"
+rsfx = { path = "../../../../crates/rsfx" }
+rsfx-platform-tauri = { path = "../../../../crates/rsfx-platform-tauri" }
+tauri = "2.11"
+tokio = { version = "1", features = ["time"] }
+
+[build-dependencies]
+tauri-build = "2.5"

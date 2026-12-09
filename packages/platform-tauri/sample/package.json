@@ -1,0 +1,20 @@
+{
+  "name": "@rsfx/platform-tauri-sample",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./contract": "./src/contract.ts"
+  },
+  "scripts": {
+    "dev": "vp dev",
+    "app": "cargo run --manifest-path src-tauri/Cargo.toml"
+  },
+  "dependencies": {
+    "@rsfx/platform-tauri": "workspace:*",
+    "@tauri-apps/api": "2.11.1",
+    "effect": "4.2.0"
+  },
+  "devDependencies": {
+    "vite-plus": "1.9.0"
+  }
+}

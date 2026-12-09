@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Every crate and the npm package `rsfx` share one version, released from one tag. The build fails
+// Every crate and npm package share one version, released from one tag. The build fails
 // when the installed npm package differs from the crate, so the two must never drift.
 //
 //   node scripts/version.ts            print the version, or fail if the places disagree
@@ -10,25 +10,28 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = join(import.meta.dirname, "..");
-const cargoPath = join(root, "Cargo.toml");
-const npmPath = join(root, "packages", "rsfx", "package.json");
 
-// `version = "x"` in [workspace.package], and on each `rsfx*` line of [workspace.dependencies].
+// `version = "x"` in [workspace.package] or [package], and on each `rsfx*` dependency line.
 const CARGO = /^((?:version|rsfx[\w-]* = \{[^}\n]*version) = ")([^"]+)(")/gm;
-const NPM = /^(  "version": ")([^"]+)(")/m;
+const NPM = /^(  "version": ")([^"]+)(")/gm;
+const FILES = [
+  { path: "Cargo.toml", pattern: CARGO },
+  // Its own workspace, so building rsfx never builds Tauri.
+  { path: "crates/rsfx-platform-tauri/Cargo.toml", pattern: CARGO },
+  { path: "packages/rsfx/package.json", pattern: NPM },
+  { path: "packages/platform-tauri/package.json", pattern: NPM },
+].map(({ path, pattern }) => ({ path, pattern, text: readFileSync(join(root, path), "utf8") }));
 
-const cargo = readFileSync(cargoPath, "utf8");
-const npm = readFileSync(npmPath, "utf8");
-const versions = [
-  ...[...cargo.matchAll(CARGO)].map((match) => match[2]!),
-  NPM.exec(npm)?.[2] ?? "missing",
-];
+const versions = FILES.flatMap(({ path, pattern, text }) => {
+  const found = [...text.matchAll(pattern)].map((match) => match[2]!);
+  return found.length > 0 ? found : [`missing in ${path}`];
+});
 const [argument] = process.argv.slice(2);
 
 if (argument && !argument.startsWith("v")) {
-  writeFileSync(cargoPath, cargo.replace(CARGO, `$1${argument}$3`));
-  writeFileSync(npmPath, npm.replace(NPM, `$1${argument}$3`));
-  console.log(`rsfx is ${argument} in Cargo.toml and packages/rsfx/package.json`);
+  for (const { path, pattern, text } of FILES)
+    writeFileSync(join(root, path), text.replace(pattern, `$1${argument}$3`));
+  console.log(`rsfx is ${argument} in ${FILES.map(({ path }) => path).join(", ")}`);
 } else {
   const distinct = [...new Set(versions)];
   if (distinct.length !== 1)

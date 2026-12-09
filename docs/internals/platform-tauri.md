@@ -1,0 +1,23 @@
+# Tauri
+
+`rsfx-platform-tauri` (Rust) and `@rsfx/platform-tauri` (TypeScript) make the Tauri window an Effect platform. These are the decisions that span both halves.
+
+## One command, two servers
+
+Everything between the page and Rust is Effect RPC: the `connect`, `send` and `disconnect` commands of the plugin, with replies on one Tauri `Channel` per connection. The plugin hosts two `RpcServer`s, because a server serves one group: `app` (the user's) and `platform` (the services behind `FileSystem`, `HttpClient` and the rest). A connection names its server.
+
+A connection belongs to the webview that opened it, and only the app's own pages connect. Without these, a page could drive another window's connection, and a window showing an outside site, such as a sign-in page, would reach the app's Rust.
+
+## The platform RPCs are a wire, written twice
+
+The platform's RPC group is TypeScript in [`internal/tauriRpcs.ts`](../../packages/platform-tauri/src/internal/tauriRpcs.ts) and Rust by hand in [`tauri_rpcs.rs`](../../crates/rsfx-platform-tauri/src/tauri_rpcs.rs). `import!` can't generate it: rsfx generates only the imports of the app's own workspace, and the plugin is a dependency. So it is treated like `rsfx-rpc`'s messages: internal on both sides, never seen by users, and held together by tests that run Effect's `NodeFileSystem` and `FetchHttpClient` and the window's on the same programs. Once rsfx can ship a library's imports, it should be imported instead.
+
+## The dev carrier
+
+In debug builds, a localhost websocket serves the same two servers to a browser tab of the dev URL. Browsers don't apply CORS to websockets, so anything on the machine or any site the user visits could otherwise drive the app's Rust. The carrier listens on `127.0.0.1` only, and takes a socket only with this run's random secret and the dev URL's exact `Origin`. The secret reaches the tab through a file named by the dev server's port, which `rsfxTauri()` puts in each page it serves. File URLs for tabs carry the secret in their path. The module is `#[cfg(debug_assertions)]`.
+
+`TauriServices` picks the carrier once at startup: Tauri's IPC when the page runs in a Tauri webview, else the dev socket, else it fails with a message naming the Vite plugin.
+
+## Tauri's plugins
+
+The services use the official dialog, opener, deep-link and single-instance plugins through their Rust APIs only; no capability grants their commands. Tauri holds its plugin store while a plugin sets up, so the `rsfx` plugin can't register others then without deadlocking. It wraps them instead and runs their setup and events itself, so the app still adds one plugin.

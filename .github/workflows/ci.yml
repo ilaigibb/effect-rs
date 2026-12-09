@@ -41,3 +41,27 @@ jobs:
         working-directory: conformance
       - run: node conformance/rpc/diff.ts
       - run: node conformance/http-api/probe.ts
+
+  # The Tauri plugin is its own Cargo workspace, so `check` never builds Tauri.
+  tauri:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/rsfx-platform-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev librsvg2-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/rsfx-platform-tauri -> target
+      - run: cargo fmt --all --check
+      - run: pnpm install --frozen-lockfile
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --workspace
+      - run: npx vp test run
+        working-directory: packages/platform-tauri
