@@ -169,13 +169,7 @@ impl Socket {
         #[cfg(feature = "tls")]
         return Self::connect_websocket_tls(url, headers, crate::tls::web_roots()).await;
         #[cfg(not(feature = "tls"))]
-        {
-            let request = websocket_request(url, headers)?;
-            let (socket, _) = tokio_tungstenite::connect_async(request)
-                .await
-                .map_err(|e| SocketError::Open(e.to_string()))?;
-            Ok(Self::from_websocket(socket))
-        }
+        connect_websocket(websocket_request(url, headers)?, ()).await
     }
 
     /// [`connect_websocket`](Self::connect_websocket), trusting what `config` trusts, such as a
@@ -186,13 +180,8 @@ impl Socket {
         headers: impl IntoIterator<Item = (&'a str, &'a str)>,
         config: std::sync::Arc<rustls::ClientConfig>,
     ) -> Result<Self, SocketError> {
-        let request = websocket_request(url, headers)?;
         let connector = tokio_tungstenite::Connector::Rustls(config);
-        let (socket, _) =
-            tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector))
-                .await
-                .map_err(|e| SocketError::Open(e.to_string()))?;
-        Ok(Self::from_websocket(socket))
+        connect_websocket(websocket_request(url, headers)?, connector).await
     }
 
     /// The server side of a websocket over a connection an HTTP server just upgraded. The
@@ -263,6 +252,100 @@ impl Socket {
 }
 
 /// The `sec-websocket-accept` header that answers an upgrade request's `sec-websocket-key`.
+#[cfg(feature = "tls")]
+type Tls = tokio_tungstenite::Connector;
+#[cfg(all(feature = "websocket", not(feature = "tls")))]
+type Tls = ();
+
+/// Connects as `tokio_tungstenite::connect_async` does, but opens the TCP connection itself.
+#[cfg(feature = "websocket")]
+async fn connect_websocket(
+    request: tokio_tungstenite::tungstenite::handshake::client::Request,
+    tls: Tls,
+) -> Result<Socket, SocketError> {
+    let open = |error: &dyn std::fmt::Display| SocketError::Open(error.to_string());
+    let uri = request.uri();
+    let port = match uri.scheme_str() {
+        Some("ws") => 80,
+        Some("wss") if cfg!(feature = "tls") => 443,
+        Some("wss") => return Err(open(&"wss:// needs rsfx-socket's tls feature")),
+        _ => return Err(open(&"the URL scheme is not ws or wss")),
+    };
+    let port = uri.port_u16().unwrap_or(port);
+    let host = uri.host().ok_or_else(|| open(&"the URL has no host"))?;
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
+    let mut refused = None;
+    for address in tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| open(&e))?
+    {
+        let socket = match address {
+            std::net::SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4(),
+            std::net::SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6(),
+        };
+        let socket = socket.map_err(|e| open(&e))?;
+        #[cfg(windows)]
+        if address.ip().is_loopback() {
+            refuse_loopback_at_once(&socket);
+        }
+        match socket.connect(address).await {
+            Ok(stream) => {
+                #[cfg(feature = "tls")]
+                let handshake = tokio_tungstenite::client_async_tls_with_config(
+                    request,
+                    stream,
+                    None,
+                    Some(tls),
+                );
+                #[cfg(not(feature = "tls"))]
+                let handshake = {
+                    let () = tls;
+                    tokio_tungstenite::client_async_with_config(request, stream, None)
+                };
+                let (socket, _) = handshake.await.map_err(|e| open(&e))?;
+                return Ok(Socket::from_websocket(socket));
+            }
+            Err(error) => refused = Some(error),
+        }
+    }
+    Err(refused.map_or_else(|| open(&"the host has no address"), |e| open(&e)))
+}
+
+/// Windows retries a refused connection for 2 s, even to a closed loopback port. Node's libuv
+/// turns that off for loopback, so a local server that is down fails at once; so do we.
+#[cfg(all(feature = "websocket", windows))]
+fn refuse_loopback_at_once(socket: &tokio::net::TcpSocket) {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        SIO_TCP_INITIAL_RTO, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS, TCP_INITIAL_RTO_PARAMETERS,
+        WSAIoctl,
+    };
+    // libuv sets both fields to this value; the second keeps its low byte.
+    let parameters = TCP_INITIAL_RTO_PARAMETERS {
+        Rtt: TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS,
+        MaxSynRetransmissions: TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS as u8,
+    };
+    let mut returned = 0;
+    // SAFETY: the socket is open, and the ioctl only reads `parameters` for the call. Like
+    // libuv, ignore a failure: older Windows lacks the ioctl and keeps its 2 s retries.
+    unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as usize,
+            SIO_TCP_INITIAL_RTO,
+            std::ptr::from_ref(&parameters).cast(),
+            size_of::<TCP_INITIAL_RTO_PARAMETERS>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+            None,
+        );
+    }
+}
+
 #[cfg(feature = "websocket")]
 fn websocket_request<'a>(
     url: &str,

@@ -24,5 +24,9 @@ tokio-tungstenite = { version = "0.28", default-features = false, features = ["c
 rustls = { workspace = true, optional = true }
 webpki-roots = { workspace = true, optional = true }
 
+# Already built for mio; only the websocket client's connect calls into it.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }

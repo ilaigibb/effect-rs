@@ -1,9 +1,10 @@
 // A real Effect RpcServer for the conformance group.
 //
-//   node conformance/rpc/server.ts <json|ndjson|jsonRpc|ndJsonRpc> [--no-fatal-defects]
+//   node conformance/rpc/server.ts <json|ndjson|jsonRpc|ndJsonRpc> [--no-fatal-defects] [--port=N]
 //
 // Serves the websocket protocol at /rpc and the HTTP protocol at /http on one
-// ephemeral port and the raw socket protocol on another, then prints
+// port (ephemeral unless given, so a restarted server can come back on it) and the raw socket
+// protocol on another, then prints
 // `{"port":N,"socketPort":M}` as its first stdout line. With RSFX_TLS_CERT and RSFX_TLS_KEY
 // (PEM file paths) set, the HTTP port serves https and wss instead.
 import { NodeHttpServer, NodeRuntime, NodeSocketServer } from "@effect/platform-node";
@@ -37,6 +38,7 @@ if (!isSerialization(name)) {
   process.exit(2);
 }
 const options = { disableFatalDefects: process.argv.includes("--no-fatal-defects") };
+const port = Number(process.argv.find((arg) => arg.startsWith("--port="))?.slice(7) ?? 0);
 
 const { RSFX_TLS_CERT: cert, RSFX_TLS_KEY: key } = process.env;
 const makeServer = () =>
@@ -61,7 +63,7 @@ const SocketRpcs = RpcServer.layer(ConformanceRpcs, options).pipe(
 
 const App = Layer.mergeAll(
   HttpRouter.serve(Rpcs, { disableListenLog: true, disableLogger: true }).pipe(
-    Layer.provideMerge(NodeHttpServer.layer(makeServer, { port: 0, host: "127.0.0.1" })),
+    Layer.provideMerge(NodeHttpServer.layer(makeServer, { port, host: "127.0.0.1" })),
   ),
   SocketRpcs,
 ).pipe(Layer.provideMerge(NodeSocketServer.layer({ port: 0, host: "127.0.0.1" })));
