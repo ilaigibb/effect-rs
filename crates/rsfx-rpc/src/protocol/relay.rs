@@ -59,8 +59,11 @@ pub async fn relay(
                 }
             };
             for mut message in messages {
+                // Effect's server reads a missing `headers` as none, so `rewrite` sees it so too.
                 if message.get("_tag").and_then(Value::as_str) == Some("Request")
-                    && let Some(mut headers) = message.get("headers").and_then(headers_from_value)
+                    && let Some(mut headers) = message
+                        .get("headers")
+                        .map_or_else(|| Some(Headers::default()), headers_from_value)
                 {
                     rewrite(&mut headers);
                     message["headers"] = headers_to_value(&headers);
@@ -107,5 +110,35 @@ pub async fn relay(
     tokio::select! {
         _ = to_server => {}
         _ = to_client => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Effect's server reads a request without `headers` as one with none, so `rewrite` still
+    /// decides what it carries.
+    #[tokio::test]
+    async fn a_request_without_headers_is_rewritten() {
+        let (client, client_end) = tokio::io::duplex(4096);
+        let (server, server_end) = tokio::io::duplex(4096);
+        tokio::spawn(relay(
+            Socket::from_stream(client_end),
+            RpcSerialization::Ndjson,
+            Socket::from_stream(server_end),
+            RpcSerialization::Ndjson,
+            |headers| headers.set("x-user", "relayed"),
+        ));
+        let (_reader, mut writer) = Socket::from_stream(client).split();
+        let request = r#"{"_tag":"Request","id":"1","tag":"echo","payload":{}}"#;
+        writer
+            .write(Frame::Text(format!("{request}\n")))
+            .await
+            .unwrap();
+        let (reader, _writer) = Socket::from_stream(server).split();
+        let text = reader.text().next().await.unwrap().unwrap();
+        let relayed: Value = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(relayed["headers"], json!([["x-user", "relayed"]]));
     }
 }
