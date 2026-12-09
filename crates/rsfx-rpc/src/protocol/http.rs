@@ -11,10 +11,10 @@ use std::future::Future;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
+use rsfx::tracer::{self, Span};
 use rsfx_http::http::request::Parts;
 use rsfx_http::http::{Extensions, HeaderMap, Request, Response, StatusCode, Uri};
 use rsfx_http::{Body, Bytes, Handler, HttpClient, empty_response};
-use rsfx::tracer::{self, Span};
 use serde_json::{Value, json};
 
 use crate::rpc_client::{Dispatcher, Transport};
@@ -214,7 +214,10 @@ fn request_span(request: &Value) -> Option<Span> {
     Some(Span {
         trace_id: field("traceId")?,
         span_id: field("spanId")?,
-        sampled: request.get("sampled").and_then(Value::as_bool).unwrap_or(true),
+        sampled: request
+            .get("sampled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
         parent_span_id: None,
     })
 }

@@ -6,7 +6,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use futures_util::stream::{self, StreamExt};
 use rsfx_rpc::http::http::Request;
 use rsfx_rpc::http::{Body, HttpClient};
-use rsfx_rpc::{RpcClient, RpcContext, RpcMiddleware, RpcSerialization, RpcServer, RpcServerOptions};
+use rsfx_rpc::{
+    RpcClient, RpcContext, RpcMiddleware, RpcSerialization, RpcServer, RpcServerOptions,
+};
 use tokio::sync::{Notify, mpsc};
 
 use super::contract::*;
@@ -201,15 +203,26 @@ pub fn server(options: RpcServerOptions) -> RpcServer {
         })
         .handle(|Propagate { rpc, api }, _| async move {
             let handler = rsfx::tracer::current_span().map(|span| span.trace_id);
-            let client =
-                RpcClient::<Conformance>::websocket(&format!("ws://{rpc}/rpc"), RpcSerialization::Ndjson)
-                    .await
-                    .expect("the downstream RPC server is up");
+            let client = RpcClient::<Conformance>::websocket(
+                &format!("ws://{rpc}/rpc"),
+                RpcSerialization::Ndjson,
+            )
+            .await
+            .expect("the downstream RPC server is up");
             let downstream = client.call(Span).await.expect("downstream Span succeeds");
-            let request = Request::get(api).body(Body::empty()).expect("valid request");
-            let response = HttpClient::new().execute(request).await.expect("downstream API answers");
+            let request = Request::get(api)
+                .body(Body::empty())
+                .expect("valid request");
+            let response = HttpClient::new()
+                .execute(request)
+                .await
+                .expect("downstream API answers");
             let status = response.status();
-            let body = response.into_body().bytes().await.expect("downstream API body");
+            let body = response
+                .into_body()
+                .bytes()
+                .await
+                .expect("downstream API body");
             assert!(status.is_success(), "downstream API answered {status}");
             let body: serde_json::Value = serde_json::from_slice(&body).expect("JSON body");
             Ok(TraceReport {

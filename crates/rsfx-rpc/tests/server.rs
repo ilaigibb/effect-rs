@@ -104,7 +104,9 @@ async fn an_http_call_sends_its_parent_as_traceparent() {
     let parent = Span::root();
     let options = CallOptions::default().parent(parent.clone());
     let traceparent = client.call_with(Traceparent {}, options).await.unwrap();
-    let trace_id = traceparent.as_deref().and_then(|value| value.split('-').nth(1));
+    let trace_id = traceparent
+        .as_deref()
+        .and_then(|value| value.split('-').nth(1));
     assert_eq!(trace_id, Some(parent.trace_id.as_str()));
 }
 
@@ -284,7 +286,8 @@ async fn a_post_after_shutdown_gets_503() {
     let address = http.local_addr().unwrap();
     tokio::spawn(http.serve(router));
     server.shutdown().await;
-    let body = r#"[{"_tag":"Request","id":"1","tag":"notes.get","payload":{"id":"a"},"headers":[]}]"#;
+    let body =
+        r#"[{"_tag":"Request","id":"1","tag":"notes.get","payload":{"id":"a"},"headers":[]}]"#;
     let post = Request::post(format!("http://{address}/"))
         .body(Body::from(body.to_owned()))
         .unwrap();

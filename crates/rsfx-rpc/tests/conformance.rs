@@ -237,6 +237,52 @@ async fn check_interrupt(client: &RpcClient<Conformance>) {
     panic!("the finalizer never ran");
 }
 
+mod mistyped {
+    use rsfx_rpc::{rpc, rpc_group};
+    use serde::{Deserialize, Serialize};
+
+    /// `StreamNever` expecting values its server never sends.
+    #[rpc(tag = "StreamNever", stream, success = String)]
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct StreamNever {
+        pub key: String,
+    }
+
+    rpc_group!(pub struct Mistyped { StreamNever });
+}
+
+/// A chunk the client cannot decode ends its stream with a defect and interrupts the request,
+/// as in Effect's client, so the server's finalizer runs while the stream is still held.
+async fn check_undecodable_chunk(server: &Server, serialization: RpcSerialization) {
+    let url = format!("ws://127.0.0.1:{}/rpc", server.port);
+    let client = websocket(server, serialization).await;
+    let mistyped = RpcClient::<mistyped::Mistyped>::websocket(&url, serialization)
+        .await
+        .unwrap();
+    let key = key("undecodable");
+    let mut stream = mistyped.stream(mistyped::StreamNever { key: key.clone() });
+    let wait = Duration::from_secs(5);
+    let first = tokio::time::timeout(wait, stream.next()).await.unwrap();
+    assert!(matches!(first, Some(Err(RpcError::Defect(_)))), "{first:?}");
+    let ended = tokio::time::timeout(wait, stream.next()).await;
+    assert!(matches!(ended, Ok(None)), "{ended:?}");
+    for _ in 0..1000 {
+        let log = client.call(GetLog { key: key.clone() }).await.unwrap();
+        if log.contains(&"finalized".to_owned()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("the server never saw an interrupt");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undecodable_chunk_ends_the_stream() {
+    let serialization = RpcSerialization::Ndjson;
+    check_undecodable_chunk(&effect_server(serialization).await, serialization).await;
+    check_undecodable_chunk(&rust_server(serialization).await, serialization).await;
+}
+
 const FAST_PINGS: PingOptions = PingOptions {
     interval: Duration::from_millis(25),
     timeout: Some(Duration::from_millis(250)),

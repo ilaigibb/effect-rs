@@ -2,6 +2,7 @@
 //! as [`RpcError`], and dropping a call or a stream interrupts it on the server, as interrupting
 //! an Effect client call does.
 
+use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::marker::PhantomData;
@@ -107,15 +108,28 @@ enum Entry {
     Stream(Arc<Mutex<StreamState>>),
 }
 
-#[derive(Default)]
+/// A stream value, decoded as the stream's type when its chunk arrives.
+type Decoded = Box<dyn Any + Send>;
+
 struct StreamState {
-    values: VecDeque<Value>,
+    decode: fn(Value) -> Result<Decoded, serde_json::Error>,
+    values: VecDeque<Decoded>,
     end: Option<Reply>,
     waker: Option<Waker>,
     ack_owed: bool,
 }
 
 impl StreamState {
+    fn new<A: serde::de::DeserializeOwned + Send + 'static>() -> Self {
+        Self {
+            decode: |value| Ok(Box::new(serde_json::from_value::<A>(value)?)),
+            values: VecDeque::new(),
+            end: None,
+            waker: None,
+            ack_owed: false,
+        }
+    }
+
     fn finish(&mut self, end: Reply) {
         self.end = Some(end);
         if let Some(waker) = self.waker.take() {
@@ -128,7 +142,8 @@ impl StreamState {
 #[derive(Clone, Default)]
 pub(crate) struct Dispatcher {
     entries: Arc<Mutex<HashMap<RequestId, Entry>>>,
-    acker: Arc<Mutex<Option<Arc<dyn Transport>>>>,
+    /// Sends acks and interrupts on the dispatcher's own.
+    transport: Arc<Mutex<Option<Arc<dyn Transport>>>>,
 }
 
 impl Dispatcher {
@@ -150,7 +165,27 @@ impl Dispatcher {
                 let stream = Arc::clone(stream);
                 drop(entries);
                 let mut state = stream.lock().unwrap();
-                state.values.extend(values.iter().cloned());
+                match values
+                    .iter()
+                    .cloned()
+                    .map(state.decode)
+                    .collect::<Result<Vec<_>, _>>()
+                {
+                    Ok(values) => state.values.extend(values),
+                    // Effect drops the chunk unacknowledged, fails the stream and interrupts
+                    // the request.
+                    Err(error) => {
+                        let defect = format!("Invalid stream value from server: {error}");
+                        state.finish(Reply::Exit(Exit::die(defect)));
+                        drop(state);
+                        if self.entries.lock().unwrap().remove(&request_id).is_some() {
+                            self.send(
+                                json!({ "_tag": "Interrupt", "requestId": request_id.to_value() }),
+                            );
+                        }
+                        return;
+                    }
+                }
                 let ack = state.values.len() <= STREAM_BUFFER;
                 state.ack_owed = !ack;
                 // Wake after deciding the ack: the consumer may owe it next.
@@ -220,14 +255,21 @@ impl Dispatcher {
         }
     }
 
+    fn send(&self, message: Value) {
+        if let Some(transport) = self.transport.lock().unwrap().clone() {
+            tokio::spawn(transport.send(message));
+        }
+    }
+
     fn ack(&self, request_id: RequestId) {
-        let Some(transport) = self.acker.lock().unwrap().clone() else {
-            return;
-        };
-        if transport.supports_ack() {
-            tokio::spawn(
-                transport.send(json!({ "_tag": "Ack", "requestId": request_id.to_value() })),
-            );
+        let supports_ack = self
+            .transport
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|transport| transport.supports_ack());
+        if supports_ack {
+            self.send(json!({ "_tag": "Ack", "requestId": request_id.to_value() }));
         }
     }
 }
@@ -255,8 +297,8 @@ struct ClientInner {
 
 impl Drop for ClientInner {
     fn drop(&mut self) {
-        // Break the cycle through the acker so the transport can shut down.
-        self.dispatcher.acker.lock().unwrap().take();
+        // Break the cycle through the dispatcher so the transport can shut down.
+        self.dispatcher.transport.lock().unwrap().take();
     }
 }
 
@@ -298,7 +340,7 @@ fn decode_cause<E: serde::de::DeserializeOwned>(cause: Cause<Value>) -> Cause<E>
 
 impl<G: RpcGroup> RpcClient<G> {
     pub(crate) fn from_transport(transport: Arc<dyn Transport>, dispatcher: Dispatcher) -> Self {
-        *dispatcher.acker.lock().unwrap() = Some(Arc::clone(&transport));
+        *dispatcher.transport.lock().unwrap() = Some(Arc::clone(&transport));
         Self {
             inner: Arc::new(ClientInner {
                 transport,
@@ -392,7 +434,7 @@ impl<G: RpcGroup> RpcClient<G> {
         };
         RpcStream {
             inner: Arc::clone(&self.inner),
-            state: Arc::new(Mutex::new(StreamState::default())),
+            state: Arc::new(Mutex::new(StreamState::new::<R::Success>())),
             request,
             sending: None,
             guard: None,
@@ -504,7 +546,7 @@ impl<A, E> RpcStream<A, E> {
 
 impl<A, E> Stream for RpcStream<A, E>
 where
-    A: serde::de::DeserializeOwned,
+    A: 'static,
     E: serde::de::DeserializeOwned,
 {
     type Item = Result<A, RpcError<E>>;
@@ -552,11 +594,8 @@ where
             if ack && let Some(id) = self.guard.as_ref().and_then(|guard| guard.id.clone()) {
                 self.inner.dispatcher.ack(id);
             }
-            return Poll::Ready(Some(serde_json::from_value(value).map_err(|error| {
-                RpcError::Defect(Defect::message(format!(
-                    "Invalid stream value from server: {error}"
-                )))
-            })));
+            let value = value.downcast().expect("decoded as the stream's values");
+            return Poll::Ready(Some(Ok(*value)));
         }
         match state.end.take() {
             Some(end) => {
