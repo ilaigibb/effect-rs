@@ -1,6 +1,6 @@
-//! What `@rsfx/codegen import` reports about the imported packages: every TypeScript file their
+//! What `rsfx-codegen import` reports about the imported packages: every TypeScript file their
 //! exports reach, what each file exports, and one schema document for all of it. Mirrors
-//! `packages/codegen/src/import.ts`.
+//! `packages/rsfx/src/codegen/import.ts`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

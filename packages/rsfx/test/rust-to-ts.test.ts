@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Arbitrary, Effect, Exit, Schema, SchemaRepresentation } from "effect";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
-import { fromExport, toExport, toTypeScript, type ExportJson } from "../src/document.ts";
+import { fromExport, toExport, toTypeScript, type ExportJson } from "../src/codegen/document.ts";
 import {
   canonical,
   deepEqual,

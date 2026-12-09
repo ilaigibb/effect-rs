@@ -24,7 +24,7 @@ import {
 import { cpus } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { Exit, Schema, SchemaRepresentation } from "effect";
-import { revivers, toTypeScript, type ExportJson } from "../src/document.ts";
+import { revivers, toTypeScript, type ExportJson } from "../src/codegen/document.ts";
 import { canonical, deepEqual, firstDifference, hasLoneSurrogate, type Json } from "./values.ts";
 
 const root = resolve(import.meta.dirname, "../../..");

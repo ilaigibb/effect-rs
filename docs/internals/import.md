@@ -1,6 +1,6 @@
 # Importing TypeScript contracts
 
-`import!({ Todo } from "@acme/contracts/todos")` gives Rust the TypeScript home's contract. The pieces: the [`import!` macro](../../crates/rsfx-macros/src/import.rs), the [`rsfx-ts` cache crate](../../crates/rsfx-ts/src/lib.rs) and its build logic in [`rsfx-build`](../../crates/rsfx-build/src/lib.rs), and the Node half in [`@rsfx/codegen import`](../../packages/codegen/src/import.ts).
+`import!({ Todo } from "@acme/contracts/todos")` gives Rust the TypeScript home's contract. The pieces: the [`import!` macro](../../crates/rsfx-macros/src/import.rs), the [`rsfx-ts` cache crate](../../crates/rsfx-ts/src/lib.rs) and its build logic in [`rsfx-build`](../../crates/rsfx-build/src/lib.rs), and the Node half in [`rsfx-codegen import`](../../packages/rsfx/src/codegen/import.ts).
 
 ## One crate holds every generated type
 

@@ -12,11 +12,11 @@
 //! ```
 //!
 //! A Rust crate exposes its contracts with a small example program that prints an
-//! `rsfx::schema::Export`; `rsfx ts` runs it and hands the document to `@rsfx/codegen`, which
+//! `rsfx::schema::Export`; `rsfx ts` runs it and hands the document to the npm package `rsfx`, which
 //! generates TypeScript with Effect's own `Codegen`. TypeScript contracts come the other way through
-//! `@rsfx/codegen dump`.
+//! `rsfx-codegen dump`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 
 use rsfx::schema::MultiDocument;
@@ -33,7 +33,7 @@ const USAGE: &str = "usage:
   rsfx watch                         regenerate the `import!` cache on every save
 
 options:
-  --codegen <cli.ts>   path to @rsfx/codegen's cli.ts (default: found in node_modules or packages/codegen)";
+  --codegen <cli>      path to the rsfx-codegen script (default: the npm package rsfx in node_modules)";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -212,23 +212,11 @@ fn node_codegen(args: &Args, arguments: &[String], stdin: Option<&str>) -> Resul
             arguments.join(" ")
         ));
     }
-    String::from_utf8(output.stdout).map_err(|_| "@rsfx/codegen printed non-UTF-8 output".into())
+    String::from_utf8(output.stdout).map_err(|_| "rsfx-codegen printed non-UTF-8 output".into())
 }
 
-/// `@rsfx/codegen`'s CLI, looked up from the current directory upward.
+/// The npm package `rsfx`'s `rsfx-codegen` bin, in the nearest `node_modules` above here.
 fn find_codegen() -> Result<PathBuf, String> {
-    let start = std::env::current_dir().map_err(|error| error.to_string())?;
-    let candidates = [
-        Path::new("node_modules/@rsfx/codegen/src/cli.ts"),
-        Path::new("packages/codegen/src/cli.ts"),
-    ];
-    for directory in start.ancestors() {
-        for candidate in candidates {
-            let path = directory.join(candidate);
-            if path.is_file() {
-                return Ok(path);
-            }
-        }
-    }
-    Err("cannot find @rsfx/codegen; install it or pass `--codegen <path to cli.ts>`".into())
+    let here = std::env::current_dir().map_err(|error| error.to_string())?;
+    rsfx_build::find_codegen(&[here])
 }

@@ -1,0 +1,41 @@
+{
+  "name": "rsfx",
+  "version": "0.1.0",
+  "description": "The TypeScript half of rsfx, the bridge between Rust and Effect: the codegen behind `rsfx::import!`.",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ilaigibb/rsfx.git",
+    "directory": "packages/rsfx"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "rsfx-codegen": "./src/codegen/cli.ts"
+  },
+  "exports": {
+    "./codegen": "./src/codegen/index.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "bin": {
+      "rsfx-codegen": "./dist/codegen/cli.js"
+    },
+    "exports": {
+      "./codegen": "./dist/codegen/index.js"
+    }
+  },
+  "scripts": {
+    "build": "node build.ts",
+    "prepack": "node build.ts",
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "effect": "4.2.0",
+    "esbuild": "0.25.12"
+  }
+}

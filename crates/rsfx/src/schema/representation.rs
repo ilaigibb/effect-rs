@@ -12,11 +12,11 @@ use serde_json::{Map, Value};
 /// Free-form annotations (`identifier`, `description`, `expected`, ...).
 pub type Annotations = Map<String, Value>;
 
-/// The annotation @rsfx/codegen writes for an Effect `catchDecoding` whose fallback is fixed:
+/// The annotation rsfx's codegen writes for an Effect `catchDecoding` whose fallback is fixed:
 /// `{ "value": <encoded fallback> }`, or `{}` when the fallback leaves an optional key out.
 pub const CATCH_DECODING: &str = "rsfx/catchDecoding";
 
-/// The annotation @rsfx/codegen writes for an Effect `withDecodingDefault` or
+/// The annotation rsfx's codegen writes for an Effect `withDecodingDefault` or
 /// `withDecodingDefaultKey` whose default is fixed: the encoded default.
 pub const DECODING_DEFAULT: &str = "rsfx/decodingDefault";
 

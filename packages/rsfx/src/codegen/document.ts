@@ -104,7 +104,7 @@ const DECODING_DEFAULT = "rsfx/decodingDefault";
 
 const DEFAULT_FIX = "Fix: write the default as `Effect.succeed(<value>)`";
 
-// Effect 4.2.0 keeps these out of its published types; @rsfx/codegen pins that version.
+// Effect 4.2.0 keeps these out of its published types; rsfx pins that version.
 const Internal = SchemaAST as typeof SchemaAST & {
   replaceEncoding<A extends SchemaAST.AST>(ast: A, encoding: ReadonlyArray<SchemaAST.Link>): A;
 };

@@ -93,51 +93,83 @@ fn file_hash(path: &Path) -> String {
     format!("{state:016x}")
 }
 
-/// `@rsfx/codegen`'s CLI: installed in `node_modules` above a package, or this repo's own copy.
+/// The `rsfx-codegen` bin of the npm package `rsfx`, which loads TypeScript contracts: the copy
+/// installed in the nearest `node_modules` above a package. It must be the crate's version.
 pub fn find_codegen(packages: &[PathBuf]) -> Result<PathBuf, String> {
     if let Some(cli) = std::env::var_os("RSFX_CODEGEN") {
         return Ok(PathBuf::from(cli));
     }
+    let version = env!("CARGO_PKG_VERSION");
     for package in packages {
         for directory in package.ancestors() {
-            let installed = directory.join("node_modules/@rsfx/codegen/src/cli.ts");
-            if installed.is_file() {
-                return Ok(installed);
+            let installed = directory.join("node_modules").join("rsfx");
+            let Ok(text) = std::fs::read_to_string(installed.join("package.json")) else {
+                continue;
+            };
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            let found = json["version"].as_str().unwrap_or("unknown");
+            if found != version {
+                return Err(format!(
+                    "rsfx crate is {version} but the npm package rsfx is {found}. Fix: {} rsfx@{version}",
+                    add_command(directory)
+                ));
             }
-            let local = directory.join("packages/codegen");
-            let is_codegen = std::fs::read_to_string(local.join("package.json"))
-                .is_ok_and(|text| text.contains("\"@rsfx/codegen\""));
-            // Only an installed copy can run: it needs its own `effect` and `esbuild`.
-            if is_codegen
-                && local.join("node_modules").is_dir()
-                && local.join("src/cli.ts").is_file()
-            {
-                return Ok(local.join("src/cli.ts"));
+            let bin = json["bin"]["rsfx-codegen"]
+                .as_str()
+                .ok_or_else(|| format!("{} has no `rsfx-codegen` bin", installed.display()))?;
+            return Ok(installed.join(bin.trim_start_matches("./")));
+        }
+    }
+    let at = packages.first().map_or(Path::new("."), PathBuf::as_path);
+    Err(format!(
+        "cannot find the npm package rsfx, which loads TypeScript contracts. Fix: {} rsfx@{version}",
+        add_command(at)
+    ))
+}
+
+/// How the JavaScript workspace around `directory` adds a dev dependency, from its lockfile.
+fn add_command(directory: &Path) -> &'static str {
+    for directory in directory.ancestors() {
+        for (lockfile, command) in [
+            ("pnpm-lock.yaml", "pnpm add -D"),
+            ("package-lock.json", "npm install -D"),
+            ("yarn.lock", "yarn add -D"),
+            ("bun.lock", "bun add -d"),
+            ("bun.lockb", "bun add -d"),
+        ] {
+            if directory.join(lockfile).is_file() {
+                return command;
             }
         }
     }
-    Err("cannot find @rsfx/codegen, which loads TypeScript contracts. Fix: add it to your JavaScript workspace (`pnpm add -D @rsfx/codegen`)".into())
+    "pnpm add -D"
 }
 
-/// The generator's own sources: a new version of it may describe the same files differently.
+/// The generator's own files: a new version of it may describe the same files differently.
 fn codegen_files(cli: &Path) -> Vec<PathBuf> {
-    let Some(src) = cli.parent() else {
+    let Some(directory) = cli.parent() else {
         return Vec::new();
     };
-    let mut files: Vec<PathBuf> = std::fs::read_dir(src)
+    let mut files: Vec<PathBuf> = std::fs::read_dir(directory)
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "ts"))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "ts" || extension == "js")
+        })
         .collect();
-    if let Some(package) = src.parent() {
-        files.push(package.join("package.json"));
-    }
+    files.extend(
+        directory
+            .ancestors()
+            .map(|directory| directory.join("package.json"))
+            .find(|manifest| manifest.is_file()),
+    );
     files
 }
 
-/// Runs `@rsfx/codegen import` once.
+/// Runs `rsfx-codegen import` once.
 pub fn run_node(cli: &Path, packages: &[PathBuf]) -> Result<World, String> {
     let output = Command::new("node")
         .arg(cli)
@@ -154,10 +186,10 @@ pub fn run_node(cli: &Path, packages: &[PathBuf]) -> Result<World, String> {
         ));
     }
     serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("@rsfx/codegen printed something rsfx cannot read: {error}"))
+        .map_err(|error| format!("rsfx-codegen printed something rsfx cannot read: {error}"))
 }
 
-/// A warm `@rsfx/codegen serve` process, for `rsfx watch`.
+/// A warm `rsfx-codegen serve` process, for `rsfx watch`.
 pub struct Server {
     child: Child,
     stdin: ChildStdin,
@@ -203,7 +235,7 @@ impl Server {
                 "loading the TypeScript contracts failed: {message}"
             )),
             Err(error) => Err(format!(
-                "@rsfx/codegen serve answered `{}`: {error}",
+                "rsfx-codegen serve answered `{}`: {error}",
                 line.trim()
             )),
         }
@@ -233,4 +265,38 @@ pub fn write_if_changed(path: &Path, contents: &str) -> std::io::Result<bool> {
         std::fs::write(path, contents)?;
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_npm_package_must_be_the_crate_version() {
+        let root = std::env::temp_dir().join(format!("rsfx-codegen-{}", std::process::id()));
+        let installed = root.join("node_modules/rsfx");
+        std::fs::create_dir_all(&installed).unwrap();
+        std::fs::write(root.join("pnpm-lock.yaml"), "").unwrap();
+        let manifest = |version: &str| {
+            let json = format!(
+                r#"{{ "name": "rsfx", "version": "{version}", "bin": {{ "rsfx-codegen": "./dist/codegen/cli.js" }} }}"#
+            );
+            std::fs::write(installed.join("package.json"), json).unwrap();
+        };
+        let contracts = root.join("packages/contracts");
+        manifest("0.0.1");
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            find_codegen(std::slice::from_ref(&contracts)),
+            Err(format!(
+                "rsfx crate is {version} but the npm package rsfx is 0.0.1. Fix: pnpm add -D rsfx@{version}"
+            ))
+        );
+        manifest(version);
+        assert_eq!(
+            find_codegen(std::slice::from_ref(&contracts)),
+            Ok(installed.join("dist/codegen/cli.js"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

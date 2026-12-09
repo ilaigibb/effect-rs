@@ -241,7 +241,7 @@ fn document_of(describe: fn(&mut DocumentBuilder) -> Representation) -> Document
 }
 
 /// Named schemas exported together, sharing one reference table: a `MultiDocument` plus the name
-/// of each representation. This is what crosses between the `rsfx` command and `@rsfx/codegen`.
+/// of each representation. This is what crosses between the `rsfx` command and the npm package `rsfx`.
 #[derive(Debug, Default)]
 pub struct Export {
     builder: DocumentBuilder,

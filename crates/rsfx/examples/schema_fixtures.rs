@@ -1,4 +1,4 @@
-//! Rust types whose schemas the `@rsfx/codegen` tests check against real Effect.
+//! Rust types whose schemas the npm package `rsfx`'s codegen tests check against real Effect.
 //!
 //! `schema_fixtures export` prints their document; `schema_fixtures roundtrip` reads
 //! `{ "name", "json" }` lines and answers with Rust's decode-then-encode of each value.
