@@ -6,12 +6,13 @@
 // Serves websockets at /rpc and HTTP at /http on an ephemeral port and prints `{"port":N}`.
 // `MixedRpcs`, which Rust can only partly make, is at /mixed over websockets.
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node";
-import { DateTime, Effect, Layer, Stream } from "effect";
+import { DateTime, Effect, Layer, Schema, Stream } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import { createServer } from "node:http";
 import { TodoId } from "../contracts/src/ids.ts";
 import {
+  Code,
   MixedRpcs,
   TodoAuth,
   TodoLocked,
@@ -85,6 +86,10 @@ const Handlers = TodoRpcGroup.toLayer({
   "accounts.never": () => Effect.void,
   "servers.status": (status) => Effect.succeed(status),
   "tags.stored": (stored) => Effect.succeed(stored),
+  "codes.classify": ({ code }) =>
+    Effect.succeed(
+      Code.members.findIndex((member) => Schema.is(member)(code)) === 0 ? "short" : "any",
+    ),
 });
 
 const MixedHandlers = MixedRpcs.toLayer({

@@ -46,6 +46,10 @@ tokio = { workspace = true, features = ["full"] }
 name = "conformance_server"
 required-features = ["websocket"]
 
+[[example]]
+name = "conformance_client"
+required-features = ["websocket"]
+
 [[test]]
 name = "quic"
 required-features = ["transport-tests"]

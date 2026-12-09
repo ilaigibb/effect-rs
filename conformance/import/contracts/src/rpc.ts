@@ -26,6 +26,7 @@ export const TODO_METHODS = {
   never: "accounts.never",
   serverStatus: "servers.status",
   storedTags: "tags.stored",
+  classifyCode: "codes.classify",
 } as const;
 
 // Shared by several RPCs, as t3code shares `PullRequestRef`.
@@ -100,6 +101,10 @@ export const TodoFilter = Schema.Union([
   Schema.Struct({ type: Schema.Literal("tagged"), tag: Schema.String }),
 ]);
 
+// Members that differ only by a check, so both are a plain `String` in Rust. Effect picks the
+// first member whose checks pass: "abcd" is the second.
+export const Code = Schema.Union([Schema.String.check(Schema.isMaxLength(3)), Schema.String]);
+
 export class TodoLocked extends Schema.TaggedError<TodoLocked>()("TodoLocked", {
   id: TodoId,
   until: Schema.String,
@@ -153,6 +158,11 @@ export const TodoRpcGroup = RpcGroup.make(
   Rpc.make(TODO_METHODS.never, { payload: Schema.Never }),
   Rpc.make(TODO_METHODS.serverStatus, { payload: ServerStatus, success: ServerStatus }),
   Rpc.make(TODO_METHODS.storedTags, { payload: TagStore, success: TagStore }),
+  // Answers which member of `Code` the server decoded.
+  Rpc.make(TODO_METHODS.classifyCode, {
+    payload: { code: Code },
+    success: Schema.Literals(["short", "any"]),
+  }),
 ).middleware(TodoAuth);
 
 // RPCs Rust cannot make. Each group imports, and the RPC fails where Rust uses it.

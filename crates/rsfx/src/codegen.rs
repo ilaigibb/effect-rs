@@ -648,7 +648,7 @@ impl<'a> Generator<'a> {
                 "            Self::{variant}(value) => ::rsfx::schema::JsonCodec::to_json(value),"
             );
         }
-        let decode = format!("        {CODEC}::first(json, &[\n{members}        ])\n");
+        let decode = format!("        {CODEC}::member(json, &[\n{members}        ])\n");
         let encode = format!("        match self {{\n{encode}        }}\n");
         self.items.push(format!(
             "{DERIVES}\npub enum {name} {{\n{variants}}}\n\n{}",

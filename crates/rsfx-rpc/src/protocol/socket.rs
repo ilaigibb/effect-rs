@@ -2,13 +2,14 @@
 //! and `layerProtocolWebsocket` on the server, `RpcClient.layerProtocolSocket` on the client.
 //! One encoded message per write, acks supported.
 
+use std::future::Future;
 use std::ops::ControlFlow;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use futures_util::StreamExt;
 use rsfx_http::http::Extensions;
-use rsfx_socket::{CloseEvent, Frame, Socket};
+use rsfx_socket::{CloseEvent, Frame, Socket, SocketError};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -16,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::rpc_client::{Dispatcher, Transport};
 use crate::rpc_middleware::BoxFuture;
-use crate::rpc_serialization::DecodeError;
+use crate::rpc_serialization::{DecodeError, Parser};
 use crate::rpc_server::{ConnectionOptions, Outgoing};
 use crate::{RpcClient, RpcClientError, RpcGroup, RpcSerialization, RpcServer};
 
@@ -182,16 +183,44 @@ async fn serve_socket_with_headers(
     let _ = write.await;
 }
 
+/// Where a socket client's requests go: the open connection, or why there is none, as Effect's
+/// `currentError`.
+enum Link {
+    Open {
+        frames: mpsc::UnboundedSender<String>,
+        parser: Parser,
+    },
+    Failed(RpcClientError),
+}
+
 struct SocketTransport {
-    frames: mpsc::UnboundedSender<String>,
-    parser: Mutex<crate::rpc_serialization::Parser>,
+    link: Mutex<Link>,
+}
+
+impl SocketTransport {
+    /// Points the client at a new connection, with a fresh parser as Effect makes per connection.
+    fn open(&self, serialization: RpcSerialization) -> mpsc::UnboundedReceiver<String> {
+        let (frames, outgoing) = mpsc::unbounded_channel();
+        let parser = serialization.parser();
+        *self.link.lock().unwrap() = Link::Open { frames, parser };
+        outgoing
+    }
+
+    fn send_frame(&self, frame: String) {
+        if let Link::Open { frames, .. } = &*self.link.lock().unwrap() {
+            let _ = frames.send(frame);
+        }
+    }
 }
 
 impl Transport for SocketTransport {
     fn send(&self, message: Value) -> BoxFuture<'static, Result<(), RpcClientError>> {
-        let sent = match self.parser.lock().unwrap().encode(&message) {
-            Some(frame) => self.frames.send(frame).map_err(|_| RpcClientError::Closed),
-            None => Ok(()),
+        let sent = match &mut *self.link.lock().unwrap() {
+            Link::Open { frames, parser } => match parser.encode(&message) {
+                Some(frame) => frames.send(frame).map_err(|_| RpcClientError::Closed),
+                None => Ok(()),
+            },
+            Link::Failed(error) => Err(error.clone()),
         };
         Box::pin(std::future::ready(sent))
     }
@@ -203,7 +232,7 @@ impl Transport for SocketTransport {
 
 /// How a socket client checks the server is still there, as the options of Effect's
 /// `RpcClient.makeProtocolSocket`. It pings every `interval`; when nothing has come back for
-/// `timeout` (the interval when `None`) at a ping, it fails its calls and closes.
+/// `timeout` (the interval when `None`) at a ping, it drops the connection.
 #[derive(Debug, Clone, Copy)]
 pub struct PingOptions {
     pub interval: Duration,
@@ -219,23 +248,161 @@ impl Default for PingOptions {
     }
 }
 
+type Connect = Box<dyn Fn() -> BoxFuture<'static, Result<Socket, SocketError>> + Send + Sync>;
+
 impl<G: RpcGroup> RpcClient<G> {
     /// A client over `socket`, as Effect's `RpcClient.layerProtocolSocket`. Over a byte
-    /// stream, use a serialization that frames its messages.
+    /// stream, use a serialization that frames its messages. One socket cannot be reopened, so
+    /// once it drops every call fails; [`reconnecting`](Self::reconnecting) reopens.
     pub fn socket(socket: Socket, serialization: RpcSerialization) -> Self {
         Self::socket_with_ping(socket, serialization, PingOptions::default())
     }
 
-    /// [`socket`](Self::socket), pinging as `ping` says. It never reconnects.
+    /// [`socket`](Self::socket), pinging as `ping` says.
     pub fn socket_with_ping(
         socket: Socket,
         serialization: RpcSerialization,
         ping: PingOptions,
     ) -> Self {
+        Self::spawn(socket, serialization, ping, None)
+    }
+
+    /// A socket client that opens each connection with `connect`, as Effect's
+    /// `RpcClient.layerProtocolSocket` over a socket that reopens, such as
+    /// `Socket.layerWebSocket`. When a connection drops, its calls and streams fail and new calls
+    /// fail at once until `connect` succeeds again. It retries after 500 ms, growing 1.5 times
+    /// per failure over the client's life up to 5 s, as Effect's default `retryPolicy`. Nothing
+    /// is sent again. Unlike Effect's lazy layer, the first `connect` must succeed.
+    pub async fn reconnecting<F, Fut>(
+        connect: F,
+        serialization: RpcSerialization,
+        ping: PingOptions,
+    ) -> Result<Self, RpcClientError>
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Socket, SocketError>> + Send + 'static,
+    {
+        let socket = connect().await.map_err(open_error)?;
+        let connect: Connect = Box::new(move || Box::pin(connect()));
+        Ok(Self::spawn(socket, serialization, ping, Some(connect)))
+    }
+
+    fn spawn(
+        socket: Socket,
+        serialization: RpcSerialization,
+        ping: PingOptions,
+        connect: Option<Connect>,
+    ) -> Self {
+        let transport = Arc::new(SocketTransport {
+            link: Mutex::new(Link::Failed(RpcClientError::Closed)),
+        });
+        let outgoing = transport.open(serialization);
+        let dispatcher = Dispatcher::default();
+        let connection = ClientConnection {
+            // Weak, so dropping the client ends the connection and closes the socket.
+            transport: Arc::downgrade(&transport),
+            dispatcher: dispatcher.clone(),
+            serialization,
+            ping,
+        };
+        tokio::spawn(connection.run(socket, outgoing, connect));
+        Self::from_transport(transport, dispatcher)
+    }
+
+    /// Connects to a websocket RPC server such as Effect's `RpcServer.layerProtocolWebsocket`,
+    /// reconnecting as [`reconnecting`](Self::reconnecting) does.
+    #[cfg(feature = "websocket")]
+    pub async fn websocket(
+        url: &str,
+        serialization: RpcSerialization,
+    ) -> Result<Self, RpcClientError> {
+        Self::websocket_with_headers(url, serialization, &crate::Headers::default()).await
+    }
+
+    /// [`websocket`](Self::websocket), sending `headers` with each upgrade request, such as the
+    /// `authorization` a server checks before it accepts the socket.
+    #[cfg(feature = "websocket")]
+    pub async fn websocket_with_headers(
+        url: &str,
+        serialization: RpcSerialization,
+        headers: &crate::Headers,
+    ) -> Result<Self, RpcClientError> {
+        let (url, headers) = (url.to_owned(), headers.clone());
+        let connect = move || {
+            let (url, headers) = (url.clone(), headers.clone());
+            async move { Socket::connect_websocket(&url, headers.iter()).await }
+        };
+        Self::reconnecting(connect, serialization, PingOptions::default()).await
+    }
+}
+
+fn open_error(error: SocketError) -> RpcClientError {
+    RpcClientError::Connect {
+        message: error.to_string(),
+    }
+}
+
+/// The delay before the `failures`th reconnect: Effect's default `retryPolicy`,
+/// `Schedule.min([Schedule.exponential(500, 1.5), Schedule.spaced(5000)])`. Its count never
+/// resets, because the read loop it retries never succeeds.
+fn retry_delay(failures: u32) -> Duration {
+    let millis = 500.0 * 1.5_f64.powi(failures.saturating_sub(1).min(64) as i32);
+    Duration::from_millis(millis.min(5000.0) as u64)
+}
+
+struct ClientConnection {
+    transport: Weak<SocketTransport>,
+    dispatcher: Dispatcher,
+    serialization: RpcSerialization,
+    ping: PingOptions,
+}
+
+impl ClientConnection {
+    async fn run(
+        self,
+        mut socket: Socket,
+        mut outgoing: mpsc::UnboundedReceiver<String>,
+        connect: Option<Connect>,
+    ) {
+        let mut failures = 0;
+        loop {
+            let mut error = self.serve(socket, outgoing).await;
+            (socket, outgoing) = loop {
+                let Some(transport) = self.transport.upgrade() else {
+                    return;
+                };
+                // Fail the link before the calls, so a call they start fails too.
+                *transport.link.lock().unwrap() = Link::Failed(error.clone());
+                drop(transport);
+                self.dispatcher.fail_all_client(error.clone());
+                let Some(connect) = &connect else { return };
+                failures += 1;
+                tokio::time::sleep(retry_delay(failures)).await;
+                if self.transport.strong_count() == 0 {
+                    return;
+                }
+                match connect().await {
+                    Ok(socket) => {
+                        let Some(transport) = self.transport.upgrade() else {
+                            return;
+                        };
+                        break (socket, transport.open(self.serialization));
+                    }
+                    Err(open) => error = open_error(open),
+                }
+            };
+        }
+    }
+
+    /// Runs one connection until it drops, and returns why.
+    async fn serve(
+        &self,
+        socket: Socket,
+        mut outgoing: mpsc::UnboundedReceiver<String>,
+    ) -> RpcClientError {
         let (reader, mut writer) = socket.split();
-        let (frames, mut outgoing) = mpsc::unbounded_channel::<String>();
-        let silent = CancellationToken::new();
-        let close = silent.clone();
+        let stop = CancellationToken::new();
+        let close = stop.clone();
         tokio::spawn(async move {
             loop {
                 let frame = tokio::select! {
@@ -249,81 +416,50 @@ impl<G: RpcGroup> RpcClient<G> {
             }
             let _ = writer.close(CloseEvent::default()).await;
         });
-        let dispatcher = Dispatcher::default();
-        let dispatch = dispatcher.clone();
-        // Weak, so dropping the client still ends the writer and closes the socket.
-        let pings = frames.downgrade();
-        tokio::spawn(async move {
-            let mut parser = serialization.parser();
-            let ping_frame = serialization.parser().encode(&json!({ "_tag": "Ping" }));
-            let timeout = ping.timeout.unwrap_or(ping.interval);
-            let mut ticks = tokio::time::interval_at(Instant::now() + ping.interval, ping.interval);
-            ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
-            let (mut last_seen, mut awaiting) = (Instant::now(), false);
-            let mut reader = reader.text();
-            loop {
-                let text = tokio::select! {
-                    text = reader.next() => text,
-                    _ = ticks.tick() => {
-                        if awaiting && last_seen.elapsed() > timeout {
-                            tracing::warn!("no frame from the RPC server in {timeout:?}, closing");
-                            silent.cancel();
-                            break;
-                        }
-                        awaiting = true;
-                        if let (Some(frame), Some(pings)) = (&ping_frame, pings.upgrade()) {
-                            let _ = pings.send(frame.clone());
-                        }
-                        continue;
+        let _stop = stop.drop_guard();
+        let mut parser = self.serialization.parser();
+        let ping_frame = self
+            .serialization
+            .parser()
+            .encode(&json!({ "_tag": "Ping" }));
+        let interval = self.ping.interval;
+        let timeout = self.ping.timeout.unwrap_or(interval);
+        let mut ticks = tokio::time::interval_at(Instant::now() + interval, interval);
+        ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let (mut last_seen, mut awaiting) = (Instant::now(), false);
+        let mut reader = reader.text();
+        loop {
+            let text = tokio::select! {
+                text = reader.next() => text,
+                _ = ticks.tick() => {
+                    if awaiting && last_seen.elapsed() > timeout {
+                        tracing::warn!("no frame from the RPC server in {timeout:?}, dropping it");
+                        return RpcClientError::Closed;
                     }
-                };
-                let Some(Ok(text)) = text else { break };
-                match parser.decode(&text) {
-                    Ok(messages) => {
-                        // Any message the server sends, not only a Pong, shows it is there.
-                        if !messages.is_empty() {
-                            (last_seen, awaiting) = (Instant::now(), false);
-                        }
-                        messages
-                            .into_iter()
-                            .for_each(|message| dispatch.dispatch(message));
+                    awaiting = true;
+                    if let (Some(frame), Some(transport)) = (&ping_frame, self.transport.upgrade()) {
+                        transport.send_frame(frame.clone());
                     }
-                    Err(error) => dispatch.fail_all_client(RpcClientError::Protocol {
-                        message: format!("Error decoding message: {error}"),
-                    }),
+                    continue;
                 }
+            };
+            let Some(Ok(text)) = text else {
+                return RpcClientError::Closed;
+            };
+            match parser.decode(&text) {
+                Ok(messages) => {
+                    // Any message the server sends, not only a Pong, shows it is there.
+                    if !messages.is_empty() {
+                        (last_seen, awaiting) = (Instant::now(), false);
+                    }
+                    messages
+                        .into_iter()
+                        .for_each(|message| self.dispatcher.dispatch(message));
+                }
+                Err(error) => self.dispatcher.fail_all_client(RpcClientError::Protocol {
+                    message: format!("Error decoding message: {error}"),
+                }),
             }
-            dispatch.fail_all_client(RpcClientError::Closed);
-        });
-        let transport = SocketTransport {
-            frames,
-            parser: Mutex::new(serialization.parser()),
-        };
-        Self::from_transport(Arc::new(transport), dispatcher)
-    }
-
-    /// Connects to a websocket RPC server such as Effect's `RpcServer.layerProtocolWebsocket`.
-    #[cfg(feature = "websocket")]
-    pub async fn websocket(
-        url: &str,
-        serialization: RpcSerialization,
-    ) -> Result<Self, RpcClientError> {
-        Self::websocket_with_headers(url, serialization, &crate::Headers::default()).await
-    }
-
-    /// [`websocket`](Self::websocket), sending `headers` with the upgrade request, such as the
-    /// `authorization` a server checks before it accepts the socket.
-    #[cfg(feature = "websocket")]
-    pub async fn websocket_with_headers(
-        url: &str,
-        serialization: RpcSerialization,
-        headers: &crate::Headers,
-    ) -> Result<Self, RpcClientError> {
-        let socket = Socket::connect_websocket(url, headers.iter())
-            .await
-            .map_err(|error| RpcClientError::Connect {
-                message: error.to_string(),
-            })?;
-        Ok(Self::socket(socket, serialization))
+        }
     }
 }

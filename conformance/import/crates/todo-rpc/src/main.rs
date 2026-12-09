@@ -21,7 +21,7 @@ use rsfx_rpc::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-import!({ MixedRpcs, TodoRpcGroup, Todo, TodoEvent, TodoFilter, TodoId, TodoLocked, TodoNotFound, TodoPriority, TodoRef, Unauthorized } from "@acme/contracts");
+import!({ Code, MixedRpcs, TodoRpcGroup, Todo, TodoEvent, TodoFilter, TodoId, TodoLocked, TodoNotFound, TodoPriority, TodoRef, Unauthorized } from "@acme/contracts");
 
 use todo_rpc_group::*;
 
@@ -153,6 +153,12 @@ fn server() -> RpcServer {
         .handle(|AccountsNever(never), _| async move { match never {} })
         .handle(|ServersStatus(status), _| async move { Ok(status) })
         .handle(|TagsStored(stored), _| async move { Ok(stored) })
+        .handle(|CodesClassify { code }, _| async move {
+            Ok(match code {
+                Code::String(_) => CodesClassifySuccess::Short,
+                Code::String2(_) => CodesClassifySuccess::Any,
+            })
+        })
         .handle(|MathParseNumber { text }, _| async move {
             Ok(MathParseNumberSuccess(text.parse().unwrap_or(f64::NAN)))
         })

@@ -373,6 +373,17 @@ impl Parser {
         }
     }
 
+    /// The member of the root union that Effect picks for `value`: the first whose schema, checks
+    /// included, accepts it. `None` when the root is no union or no member accepts.
+    pub fn union_member(&self, value: &Value) -> Option<usize> {
+        match self.resolve(&self.document.representation) {
+            Ok(Representation::Union { types, .. }) => types
+                .iter()
+                .position(|member| self.check(member, value).is_ok()),
+            _ => None,
+        }
+    }
+
     fn resolve<'a>(&'a self, node: &'a Representation) -> Result<&'a Representation, String> {
         let mut node = node;
         loop {
