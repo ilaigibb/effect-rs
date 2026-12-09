@@ -122,8 +122,10 @@ async fn serve_post(
             ControlFlow::Continue(())
         }
     };
-    if received.is_continue() {
-        let _ = connection.receive(json!({ "_tag": "Eof" }));
+    // Only a server that has shut down stops reading a POST. Effect interrupts the request then,
+    // which its HTTP server answers with an empty 503.
+    if received.is_break() || connection.receive(json!({ "_tag": "Eof" })).is_break() {
+        return empty_response(StatusCode::SERVICE_UNAVAILABLE);
     }
     let response = Response::builder().header("content-type", serialization.content_type());
 

@@ -269,3 +269,31 @@ async fn an_http_reply_split_inside_a_character_decodes_whole() {
     let note = client.call(GetNote { id: "a".into() }).await;
     assert_eq!(note, Ok("é".to_owned()));
 }
+
+/// Once its server has shut down, Effect interrupts an RPC POST, and its HTTP server answers 503.
+#[tokio::test]
+async fn a_post_after_shutdown_gets_503() {
+    use rsfx_rpc::RpcSerialization;
+    use rsfx_rpc::http::http::{Method, Request, StatusCode};
+    use rsfx_rpc::http::{Body, HttpClient, HttpRouter, HttpServer};
+
+    let server = server(RpcServerOptions::default());
+    let handler = server.http_handler(RpcSerialization::Json);
+    let router = HttpRouter::new().add(Method::POST, "/", handler).unwrap();
+    let http = HttpServer::bind("127.0.0.1:0").await.unwrap();
+    let address = http.local_addr().unwrap();
+    tokio::spawn(http.serve(router));
+    server.shutdown().await;
+    let body = r#"[{"_tag":"Request","id":"1","tag":"notes.get","payload":{"id":"a"},"headers":[]}]"#;
+    let post = Request::post(format!("http://{address}/"))
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        HttpClient::new().execute(post),
+    )
+    .await
+    .expect("the server answers")
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
