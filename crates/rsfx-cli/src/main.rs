@@ -5,7 +5,6 @@
 //! rsfx rust --doc export.json --out src/contracts.rs
 //! rsfx ts --example contracts [--package my-crate] --out src/contracts.ts
 //! rsfx ts --doc export.json --out src/contracts.ts
-//! rsfx init                     set a crate up for `import!` (the only command that edits files)
 //! rsfx check                    can every `import!` cross, and is the cache stale
 //! rsfx show <specifier|file|name>
 //! rsfx watch                    regenerate the `import!` cache on every save
@@ -22,12 +21,10 @@ use std::process::{Command, ExitCode, Stdio};
 use rsfx::schema::MultiDocument;
 
 mod import;
-mod init;
 
 const USAGE: &str = "usage:
   rsfx rust (--from <module.ts> [--names A,B] | --doc <export.json>) [--out <file.rs>]
   rsfx ts (--example <name> [--package <crate>] | --doc <export.json>) [--out <file.ts>]
-  rsfx init [--package <crate>]      set a crate up for `import!`
   rsfx check                         can every `import!` cross; is the cache stale
   rsfx show <specifier|file|name>    print a generated file of the `import!` cache
   rsfx watch                         regenerate the `import!` cache on every save
@@ -89,7 +86,6 @@ fn run(raw: Vec<String>) -> Result<(), String> {
     }
     let output = match args.command.as_str() {
         "check" => return import::check(),
-        "init" => return init::init(args.get("package")),
         "watch" => return import::watch(),
         "show" => {
             let query = args

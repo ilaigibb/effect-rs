@@ -3,7 +3,7 @@
 rsfx ships as two packages that always share one version, the way Tauri does:
 
 - the `rsfx` crates on crates.io, for Rust;
-- the `rsfx` package on npm, for TypeScript. It holds the codegen that `import!` runs.
+- the `rsfx` package on npm, for TypeScript. It holds the codegen that `import!` runs, and `rsfx/testing`, which runs your Rust program in a TypeScript test.
 
 ## Requirements
 

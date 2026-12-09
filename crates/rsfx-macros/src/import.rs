@@ -62,7 +62,7 @@ pub fn expand(input: TokenStream) -> TokenStream {
     let manifest = crate_dir.join("Cargo.toml");
     if !std::fs::read_to_string(&manifest).is_ok_and(|text| text.contains("rsfx-ts")) {
         return fail(format!(
-            "`import!` needs the `rsfx-ts` crate, which holds the generated types. Fix: run `rsfx init` in this crate, or add `rsfx-ts = \"0.1\"` to [dependencies] in {}",
+            "`import!` needs the `rsfx-ts` crate, which holds the generated types. Fix: run `cargo add rsfx-ts` for {}",
             manifest.display()
         ));
     }

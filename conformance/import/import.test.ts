@@ -561,8 +561,8 @@ describe("the rsfx command", () => {
     );
   }, 120_000);
 
-  it("init sets a crate up, and a package imported after a build generates on the next", () => {
-    const crate = join(workspace, "crates", "init-demo");
+  it("a package imported after a build generates on the next", () => {
+    const crate = join(workspace, "crates", "late-import");
     // A name no earlier run asked for: a package installed without a lockfile change is found
     // only by a request.
     const name = `extra-${Date.now()}`;
@@ -571,22 +571,16 @@ describe("the rsfx command", () => {
     mkdirSync(join(crate, "src"), { recursive: true });
     writeFileSync(
       join(crate, "Cargo.toml"),
-      '[package]\nname = "init-demo"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\n',
+      '[package]\nname = "late-import"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\nrsfx.workspace = true\nrsfx-ts.workspace = true\n',
     );
     const body = `pub fn extra_max() -> i64 {\n    import!({ EXTRA_MAX } from "@acme/${name}");\n    EXTRA_MAX\n}\n`;
     writeFileSync(join(crate, "src", "lib.rs"), body);
     try {
       const before = spawnSync(rsfx, ["check"], { cwd: workspace, env, encoding: "utf8" });
       expect(before.stdout).toContain("bare `import!` needs `use rsfx::import;` in this file");
-      expect(spawnSync(rsfx, ["init"], { cwd: crate, env, encoding: "utf8" }).status).toBe(0);
-      const manifest = readFileSync(join(crate, "Cargo.toml"), "utf8");
-      expect(manifest).toContain(
-        "[dependencies]\nrsfx.workspace = true\nrsfx-ts.workspace = true\n",
-      );
-      expect(readFileSync(join(crate, "src", "lib.rs"), "utf8")).toBe(body);
       // Built once without the import; then the package is installed and imported.
       writeFileSync(join(crate, "src", "lib.rs"), "");
-      expect(cargo(["check", "-p", "init-demo"]).status).toBe(0);
+      expect(cargo(["check", "-p", "late-import"]).status).toBe(0);
       mkdirSync(join(extra, "src"), { recursive: true });
       writeFileSync(
         join(extra, "package.json"),
@@ -594,16 +588,14 @@ describe("the rsfx command", () => {
       );
       writeFileSync(join(extra, "src", "index.ts"), "export const EXTRA_MAX = 5;\n");
       writeFileSync(join(crate, "src", "lib.rs"), `use rsfx::import;\n\n${body}`);
-      const first = cargo(["check", "-p", "init-demo", "--message-format", "short"]);
+      const first = cargo(["check", "-p", "late-import", "--message-format", "short"]);
       expect(first.status).not.toBe(0);
       expect(first.stderr).toContain(
         `\`@acme/${name}\` is new to rsfx, which generates it on the next build. Fix: build again`,
       );
-      const second = cargo(["check", "-p", "init-demo"]);
+      const second = cargo(["check", "-p", "late-import"]);
       expect(second.stderr).not.toContain("error");
       expect(second.status).toBe(0);
-      const again = spawnSync(rsfx, ["init"], { cwd: crate, env, encoding: "utf8" });
-      expect(again.stdout).not.toContain("added");
     } finally {
       rmSync(crate, { recursive: true, force: true });
       rmSync(join(workspace, "node_modules"), { recursive: true, force: true });

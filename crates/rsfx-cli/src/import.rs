@@ -6,20 +6,19 @@ use std::time::{Duration, Instant};
 use rsfx_build::{Config, Generated, World, find_imports};
 
 /// The workspace as cargo sees it, from `cargo metadata` (which never runs rustc).
-pub(crate) struct Workspace {
-    pub root: PathBuf,
-    pub target: PathBuf,
-    pub crates: Vec<Crate>,
+struct Workspace {
+    root: PathBuf,
+    target: PathBuf,
+    crates: Vec<Crate>,
 }
 
-pub(crate) struct Crate {
-    pub name: String,
-    pub dir: PathBuf,
+struct Crate {
+    dir: PathBuf,
     /// Root files of the library and binaries.
-    pub roots: Vec<PathBuf>,
+    roots: Vec<PathBuf>,
 }
 
-pub(crate) fn workspace() -> Result<Workspace, String> {
+fn workspace() -> Result<Workspace, String> {
     let output = std::process::Command::new("cargo")
         .args(["metadata", "--format-version", "1", "--no-deps"])
         .output()
@@ -56,11 +55,7 @@ pub(crate) fn workspace() -> Result<Workspace, String> {
                 })
                 .filter_map(|target| target["src_path"].as_str().map(PathBuf::from))
                 .collect();
-            Some(Crate {
-                name: package["name"].as_str()?.to_string(),
-                dir,
-                roots,
-            })
+            Some(Crate { dir, roots })
         })
         .collect();
     Ok(Workspace {
@@ -71,7 +66,7 @@ pub(crate) fn workspace() -> Result<Workspace, String> {
 }
 
 /// The packages the workspace imports, as the build script finds them.
-pub(crate) fn config(workspace: &Workspace) -> Config {
+fn config(workspace: &Workspace) -> Config {
     Config::discover(Some(&workspace.root), workspace.target.join("rsfx"))
 }
 
