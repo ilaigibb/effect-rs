@@ -41,7 +41,7 @@ The repository needs two secrets:
 
   ```sh
   rm -rf ~/.cargo/registry/src/*/rsfx*-0.2.0
-  cargo clean -p rsfx -p rsfx-macros -p rsfx-build -p rsfx-socket -p rsfx-http -p rsfx-rpc
+  cargo clean -p rsfx -p rsfx-core -p rsfx-macros -p rsfx-build -p rsfx-socket -p rsfx-http -p rsfx-rpc -p rsfx-ts -p rsfx-http-api
   ```
 
 - A crate version on crates.io can be yanked but never replaced. If the crates publish and npm fails, fix npm and publish only it: `pnpm publish --filter rsfx`.
