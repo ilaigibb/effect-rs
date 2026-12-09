@@ -808,8 +808,15 @@ impl Parser {
                 compare_bigint(n, text("maximum")) != std::cmp::Ordering::Greater
             }
             ("isBetweenBigInt", Subject::BigInt(n)) => {
-                compare_bigint(n, text("minimum")) != std::cmp::Ordering::Less
-                    && compare_bigint(n, text("maximum")) != std::cmp::Ordering::Greater
+                let lower = match payload["exclusiveMinimum"].as_bool() == Some(true) {
+                    true => compare_bigint(n, text("minimum")) == std::cmp::Ordering::Greater,
+                    false => compare_bigint(n, text("minimum")) != std::cmp::Ordering::Less,
+                };
+                let upper = match payload["exclusiveMaximum"].as_bool() == Some(true) {
+                    true => compare_bigint(n, text("maximum")) == std::cmp::Ordering::Less,
+                    false => compare_bigint(n, text("maximum")) != std::cmp::Ordering::Greater,
+                };
+                lower && upper
             }
             _ => false,
         }

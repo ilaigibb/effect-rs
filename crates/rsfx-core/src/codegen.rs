@@ -1135,6 +1135,7 @@ fn bigint_type(checks: &[Check]) -> String {
     ] = checks
         && representation.id == "effect/schema/isBetweenBigInt"
         && representation.payload.get("exclusiveMinimum").is_none()
+        && representation.payload.get("exclusiveMaximum").is_none()
     {
         let bounds = (
             representation.payload["minimum"].as_str(),
@@ -1591,5 +1592,30 @@ mod tests {
         assert!(module.contains("pub struct CountSuccess(pub f64);"));
         assert!(module.contains("impl ::rsfx::schema::JsonCodec for CountSuccess"));
         assert!(!module.contains("ListSuccess"));
+    }
+
+    #[test]
+    fn only_a_closed_bigint_range_is_a_rust_integer() {
+        let between = |extra: Value| {
+            let mut payload =
+                serde_json::json!({ "minimum": "0", "maximum": u64::MAX.to_string() });
+            payload
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let check = serde_json::json!({ "_tag": "Filter", "aborted": false,
+                "representation": { "id": "effect/schema/isBetweenBigInt", "payload": payload } });
+            bigint_type(&[serde_json::from_value(check).unwrap()])
+        };
+        assert_eq!(
+            between(serde_json::json!({})),
+            "::rsfx::schema::StringInt<u64>"
+        );
+        for exclusive in ["exclusiveMinimum", "exclusiveMaximum"] {
+            assert_eq!(
+                between(serde_json::json!({ exclusive: true })),
+                "::rsfx::schema::BigInt"
+            );
+        }
     }
 }

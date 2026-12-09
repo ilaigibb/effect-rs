@@ -59,6 +59,17 @@ const cases: Record<string, ReadonlyArray<Case>> = {
     schema: Schema.Number.check(Schema.isMultipleOf(0.7)),
     json,
   })),
+  isBetweenBigInt: ['"0"', '"1"', '"9"', '"10"'].map((json) => ({
+    schema: Schema.BigInt.check(
+      Schema.isBetweenBigInt({
+        minimum: 0n,
+        maximum: 10n,
+        exclusiveMinimum: true,
+        exclusiveMaximum: true,
+      }),
+    ),
+    json,
+  })),
   // `catchDecoding` stands in for a value that fails to decode; what Rust sends is still checked.
   catchDecoding: [
     { schema: StoredTags, json: '[""]', encode: true },
