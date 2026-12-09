@@ -85,13 +85,11 @@ const cases: Record<string, ReadonlyArray<Case>> = {
     { schema: LenientOpens, json: '{"openedAt": "NaN"}' },
   ],
   // A length check on bytes counts bytes, not base64 characters.
-  Uint8Array: [
-    ...['"AAAA"', '"AAAAAA=="'].flatMap((json) => [
-      { schema: Schema.Uint8Array.check(Schema.isMaxLength(3)), json },
-      { schema: Schema.Uint8Array.check(Schema.isMinLength(4)), json },
-      { schema: Schema.Uint8Array.check(Schema.isBetweenLength(3, 3)), json },
-    ]),
-  ],
+  Uint8Array: ['"AAAA"', '"AAAAAA=="'].flatMap((json) => [
+    { schema: Schema.Uint8Array.check(Schema.isMaxLength(3)), json },
+    { schema: Schema.Uint8Array.check(Schema.isMinLength(4)), json },
+    { schema: Schema.Uint8Array.check(Schema.isBetweenLength(3, 3)), json },
+  ]),
   // A node's checks see its decoded value: excess and unmatched keys dropped, fallbacks and
   // defaults applied.
   decodedChecks: [
@@ -106,9 +104,7 @@ const cases: Record<string, ReadonlyArray<Case>> = {
     {
       schema: Schema.Struct({
         a: Schema.String,
-        b: Schema.optionalKey(
-          Schema.Number.pipe(Schema.catchDecoding(() => Effect.succeedNone)),
-        ),
+        b: Schema.optionalKey(Schema.Number.pipe(Schema.catchDecoding(() => Effect.succeedNone))),
       }).check(Schema.isMaxProperties(1)),
       json: '{"a": "ok", "b": "x"}',
     },
