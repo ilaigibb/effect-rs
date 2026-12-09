@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use rsfx::tracer::{self, Span};
 use rsfx::{Cause, Defect, Exit, Fiber, Never, Reason, Scope, die, ensuring, uninterruptible};
 use tokio::sync::{Notify, oneshot};
 
@@ -187,12 +188,14 @@ async fn interrupt_leaves_no_task_or_finalizer_behind() {
 
 #[tokio::test]
 async fn ensuring_outside_a_fiber_still_finalizes_when_dropped() {
+    let span = Span::root();
     let (done_tx, done) = oneshot::channel();
-    let future = ensuring(never(), async move { done_tx.send(()).unwrap() });
-    tokio::time::timeout(Duration::from_millis(1), future)
-        .await
-        .unwrap_err();
-    done.await.unwrap();
+    let future = ensuring(never(), async move {
+        done_tx.send(tracer::current_span()).unwrap()
+    });
+    let dropped = tokio::time::timeout(Duration::from_millis(1), future);
+    tracer::with_span(span.clone(), dropped).await.unwrap_err();
+    assert_eq!(done.await.unwrap(), Some(span));
 }
 
 #[tokio::test]
@@ -209,6 +212,19 @@ async fn scope_closes_last_first_and_only_once() {
     assert!(scope.is_closed());
 }
 
+#[tokio::test]
+async fn a_finalizer_added_to_a_closed_scope_runs_in_the_callers_span() {
+    let span = Span::root();
+    let scope = Scope::new();
+    scope.close().await;
+    let (done_tx, done) = oneshot::channel();
+    tracer::with_span(span.clone(), async {
+        scope.add_finalizer(async move { done_tx.send(tracer::current_span()).unwrap() })
+    })
+    .await;
+    assert_eq!(done.await.unwrap(), Some(span));
+}
+
 #[test]
 fn squash_prefers_failures_then_defects() {
     let cause = Cause::interrupt(None)
@@ -221,4 +237,15 @@ fn squash_prefers_failures_then_defects() {
             .squash(),
         Reason::Die { defect: "d".into() }
     );
+}
+
+/// As Effect's `fork`, a fiber runs in the span of the code that started it.
+#[tokio::test]
+async fn a_fiber_runs_in_the_span_it_was_started_in() {
+    let span = Span::root();
+    let fiber = tracer::with_span(span.clone(), async {
+        Fiber::<_, Never>::spawn(async { Ok(tracer::current_span()) })
+    })
+    .await;
+    assert_eq!(fiber.join().await, Exit::succeed(Some(span)));
 }

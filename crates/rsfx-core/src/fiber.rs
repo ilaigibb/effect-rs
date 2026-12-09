@@ -144,7 +144,8 @@ where
     A: Send + 'static,
     E: Send + 'static,
 {
-    /// Runs `future` as a new fiber on the current tokio runtime.
+    /// Runs `future` as a new fiber on the current tokio runtime, in the caller's span as
+    /// Effect's fork is.
     pub fn spawn<F>(future: F) -> Self
     where
         F: Future<Output = Result<A, E>> + Send + 'static,
@@ -153,7 +154,7 @@ where
         let run = run(Arc::clone(&control), future);
         #[cfg(feature = "testing")]
         let run = crate::testing::track(run);
-        let task = tokio::spawn(run);
+        let task = crate::tracer::spawn(&tokio::runtime::Handle::current(), run);
         Self { control, task }
     }
 
@@ -378,7 +379,7 @@ pin_project_lite::pin_project! {
                 (None, None) => None,
             };
             if let (Some(finalizer), Ok(runtime)) = (leftover, tokio::runtime::Handle::try_current()) {
-                runtime.spawn(finalizer);
+                crate::tracer::spawn(&runtime, finalizer);
             }
         }
     }

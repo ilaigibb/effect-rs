@@ -300,3 +300,37 @@ async fn a_post_after_shutdown_gets_503() {
     .unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
+
+#[rpc(tag = "scoped.run", success = ())]
+#[derive(Debug, Serialize, Deserialize)]
+struct Scoped {}
+
+rpc_group!(struct ScopedRpcs { Scoped });
+
+/// Effect closes a request's scope inside the handler's span, so its finalizers trace there too.
+#[tokio::test]
+async fn the_request_scope_closes_in_the_handlers_span() {
+    use rsfx::tracer::current_span;
+    use std::sync::{Arc, Mutex};
+
+    let (sent, finalized) = tokio::sync::oneshot::channel();
+    let sent = Arc::new(Mutex::new(Some(sent)));
+    let server = RpcServer::builder::<ScopedRpcs>()
+        .handle(move |Scoped {}, context| {
+            let sent = sent.lock().unwrap().take();
+            async move {
+                let handler = context.span().cloned();
+                context.scope().add_finalizer(async move {
+                    let _ = sent.unwrap().send((handler, current_span()));
+                });
+                Ok(())
+            }
+        })
+        .build()
+        .unwrap();
+    let client = RpcClient::<ScopedRpcs>::memory(&server);
+    client.call(Scoped {}).await.unwrap();
+    let (handler, finalizer) = finalized.await.unwrap();
+    assert!(handler.is_some());
+    assert_eq!(finalizer, handler);
+}

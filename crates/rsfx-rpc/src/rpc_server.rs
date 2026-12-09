@@ -701,7 +701,9 @@ impl Connection {
             ),
         };
         let outcome_span = tracing_span.clone();
-        let span = context.span.clone();
+        // The handler's span, or the caller's when tracing is off: Effect then runs the handler
+        // in the context the request arrived in.
+        let span = context.span.clone().or_else(rsfx::tracer::current_span);
         let semaphore = inner.semaphore.clone();
         let body = {
             let conn = Arc::clone(conn);
@@ -734,10 +736,13 @@ impl Connection {
             .instrument(tracing_span)
         };
         // Calls the handler makes continue its span, as in an Effect handler.
-        let body = async move {
-            match span {
-                Some(span) => rsfx::tracer::with_span(span, body).await,
-                None => body.await,
+        let body = {
+            let span = span.clone();
+            async move {
+                match span {
+                    Some(span) => rsfx::tracer::with_span(span, body).await,
+                    None => body.await,
+                }
             }
         };
         // In test mode a unary request keeps the program busy until its Exit is sent, unless it
@@ -758,7 +763,11 @@ impl Connection {
             let exit = fiber.join().await;
             outcome_span.record("rpc.outcome", outcome(&exit));
             conn.finish(&request, exit, fatal_defects);
-            scope.close().await;
+            // Effect closes the request's scope inside the handler's span.
+            match span {
+                Some(span) => rsfx::tracer::with_span(span, scope.close()).await,
+                None => scope.close().await,
+            }
             let mut state = conn.state.lock().unwrap();
             state.fibers.remove(&request.id);
             state.latches.remove(&request.id);

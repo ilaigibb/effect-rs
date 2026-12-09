@@ -64,3 +64,32 @@ async fn the_trace_context_crosses_the_wire() {
     let body = response.into_body().bytes().await.unwrap();
     assert_eq!(body, parent.trace_id.as_bytes());
 }
+
+/// Effect serves an upgraded socket inside the request that asked for it, so in its span.
+#[cfg(feature = "websocket")]
+#[tokio::test]
+async fn an_upgraded_socket_runs_in_the_requests_span() {
+    use rsfx_http::WebSocketUpgrade;
+    use rsfx_socket::Socket;
+
+    let server = HttpServer::bind("127.0.0.1:0").await.unwrap();
+    let addr = server.local_addr().unwrap();
+    let (spans_tx, mut spans) = mpsc::unbounded_channel();
+    tokio::spawn(server.serve(move |mut request: Request<Body>| {
+        let spans = spans_tx.clone();
+        async move {
+            let upgrade = WebSocketUpgrade::from_request(&mut request).unwrap();
+            spans.send(tracer::current_span()).unwrap();
+            upgrade.accept(move |_socket| async move {
+                spans.send(tracer::current_span()).unwrap();
+            })
+        }
+    }));
+
+    let _socket = Socket::connect_websocket(&format!("ws://{addr}/"), [])
+        .await
+        .unwrap();
+    let request = spans.recv().await.unwrap();
+    assert!(request.is_some());
+    assert_eq!(spans.recv().await.unwrap(), request);
+}

@@ -42,7 +42,7 @@ impl Scope {
             None => Some(finalizer),
         };
         if let Some(finalizer) = rejected {
-            tokio::spawn(finalizer);
+            crate::tracer::spawn(&tokio::runtime::Handle::current(), finalizer);
         }
     }
 

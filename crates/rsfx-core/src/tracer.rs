@@ -53,6 +53,21 @@ pub fn with_span<F: Future>(span: Span, future: F) -> impl Future<Output = F::Ou
     CURRENT.scope(span, future)
 }
 
+/// Spawns `future` on `runtime` in the caller's span, as an Effect fork inherits its parent's.
+pub(crate) fn spawn<F>(
+    runtime: &tokio::runtime::Handle,
+    future: F,
+) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    match current_span() {
+        Some(span) => runtime.spawn(with_span(span, future)),
+        None => runtime.spawn(future),
+    }
+}
+
 /// Random lowercase hex. Ids only need to be unlikely to collide, so std's hasher seeding is enough.
 fn random_hex(len: usize) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);

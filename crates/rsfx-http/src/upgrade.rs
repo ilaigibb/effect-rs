@@ -26,19 +26,23 @@ impl WebSocketUpgrade {
     }
 
     /// Answers `101 Switching Protocols` and, once the client has switched, runs `serve` with
-    /// the socket.
+    /// the socket, in the request's span as Effect serves it inside the request.
     pub fn accept<F, Fut>(self, serve: F) -> Response<Body>
     where
         F: FnOnce(Socket) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         let on_upgrade = self.on_upgrade;
-        tokio::spawn(async move {
+        let run = async move {
             let Ok(upgraded) = on_upgrade.await else {
                 return;
             };
             serve(Socket::accept_websocket(TokioIo::new(upgraded)).await).await;
-        });
+        };
+        match rsfx::tracer::current_span() {
+            Some(span) => tokio::spawn(rsfx::tracer::with_span(span, run)),
+            None => tokio::spawn(run),
+        };
         Response::builder()
             .status(StatusCode::SWITCHING_PROTOCOLS)
             .header("connection", "Upgrade")
