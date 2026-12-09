@@ -32,6 +32,7 @@ jobs:
             . -> target
             conformance/import -> target
       - run: node scripts/version.ts
+      - run: node scripts/licenses.ts
       - run: cargo fmt --check
       - run: pnpm install --frozen-lockfile
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings

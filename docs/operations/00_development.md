@@ -17,6 +17,7 @@ CI ([`ci.yml`](../../.github/workflows/ci.yml)) runs these, and a change keeps t
 
 ```sh
 node scripts/version.ts
+node scripts/licenses.ts
 cargo fmt --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features

@@ -13,7 +13,9 @@
   },
   "files": [
     "bin",
-    "dist"
+    "dist",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
   ],
   "type": "module",
   "exports": {
