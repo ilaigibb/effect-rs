@@ -1,6 +1,6 @@
 // Builds what the npm package ships: Node strips TypeScript types, but never inside `node_modules`,
 // so the published entry points are JavaScript, with declarations for the subpaths users import.
-// `effect` and `esbuild` stay dependencies.
+// `effect` (a peer dependency) and `esbuild` stay imports.
 
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

@@ -1,15 +1,15 @@
-// Loads a TypeScript module the way its own toolchain would, with `effect` resolved to the copy
-// this package runs, so its schemas are live values our Effect can read.
+// Loads a TypeScript module the way its own toolchain would, with `effect` left out of the bundle
+// and imported from the one copy this package runs (the app's, as a peer dependency), so its
+// schemas are values of the very Effect that reads them.
 
 import { build, type BuildOptions } from "esbuild";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.url);
-const effectRoot = dirname(require.resolve("effect/package.json"));
 
 export interface LoadOptions {
   /** Packages that cannot be resolved are replaced by inert stubs instead of failing the load. */
@@ -82,16 +82,15 @@ function buildOptions(options: LoadOptions, stubbed: Set<string>) {
     target: "node22",
     logLevel: "silent",
     conditions: ["source", "bun", "import", "module", "default"],
-    alias: { effect: effectRoot },
     nodePaths: [...(options.nodePaths ?? [])],
     plugins: [
       {
         name: "rsfx-resolve",
         setup(builder) {
-          builder.onResolve({ filter: /^effect(\/.*)?$/ }, (args) => {
-            const subpath = args.path.slice("effect".length);
-            return { path: require.resolve(`effect${subpath}`) };
-          });
+          builder.onResolve({ filter: /^effect(\/.*)?$/ }, (args) => ({
+            path: pathToFileURL(require.resolve(args.path)).href,
+            external: true,
+          }));
           if (!options.stubUnresolved) return;
           builder.onResolve({ filter: /^[^./]/ }, async (args) => {
             if (args.path.startsWith("node:") || args.pluginData === "stub-probe") return undefined;

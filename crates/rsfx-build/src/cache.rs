@@ -80,10 +80,22 @@ pub fn store(config: &Config, mut world: World, codegen: &Path) -> Result<World,
     Ok(stored.world)
 }
 
-/// FNV-1a of a file's bytes; a missing file hashes as empty text that no file has.
+/// FNV-1a of a file's bytes, or of a directory's sorted entry names, so a file added to it
+/// changes the hash; a missing file hashes as empty text that no file has.
 fn file_hash(path: &Path) -> String {
-    let Ok(bytes) = std::fs::read(path) else {
-        return "missing".into();
+    let bytes = match std::fs::read_dir(path) {
+        Ok(entries) => {
+            let mut names: Vec<String> = entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names.join("\n").into_bytes()
+        }
+        Err(_) => match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(_) => return "missing".into(),
+        },
     };
     let mut state: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in bytes {
@@ -272,6 +284,18 @@ pub fn write_if_changed(path: &Path, contents: &str) -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_added_to_a_watched_directory_makes_the_cache_stale() {
+        let directory = std::env::temp_dir().join(format!("rsfx-watched-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("todos.ts"), "").unwrap();
+        let before = file_hash(&directory);
+        std::fs::write(directory.join("users.ts"), "").unwrap();
+        let after = file_hash(&directory);
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_ne!(before, after);
+    }
 
     #[test]
     fn the_npm_package_must_be_the_crate_version() {

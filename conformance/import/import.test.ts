@@ -307,7 +307,10 @@ describe("an imported RPC group serves and calls real Effect", () => {
             // The declared JSON form of a custom declaration decides what it takes.
             request(14, "tags.stored", { tags: [1] }),
             request(15, "tags.stored", { tags: "a" }),
-            { await: { exits: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] } },
+            // A part that is no struct still checks what it holds.
+            request(16, "codes.tags", ["code-x"]),
+            request(17, "servers.raw", "text"),
+            { await: { exits: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17] } },
           ];
           const options = { transport, serialization, autoAck: true } as const;
           const [fromEffect, fromRust] = await Promise.all([
@@ -322,7 +325,7 @@ describe("an imported RPC group serves and calls real Effect", () => {
                 frame.replace(/("defect":)("(?:[^"\\]|\\.)*"|\{[^}]*\})/g, '$1"<issue>"'),
               )
               .sort();
-          expect(exits(fromEffect)).toHaveLength(15);
+          expect(exits(fromEffect)).toHaveLength(17);
           expect(exits(fromEffect).every((exit) => exit.includes('"Die"'))).toBe(true);
           expect(exits(fromRust)).toEqual(exits(fromEffect));
           // Refused as a payload, before the handler runs: a handler that echoes the bad id would
@@ -557,7 +560,7 @@ describe("the rsfx command", () => {
   it("check fails on imports that do not resolve and warns of what Rust cannot make, without rustc", () => {
     const check = spawnSync(rsfx, ["check"], { cwd: workspace, env, encoding: "utf8" });
     expect(check.status).toBe(1);
-    expect(check.stdout).toMatch(/43 imported names, 6 problems, 14 cannot be used in Rust/);
+    expect(check.stdout).toMatch(/44 imported names, 6 problems, 14 cannot be used in Rust/);
     expect(check.stdout).toMatch(/^\S*import-errors\S*: `Todos` is not exported by/m);
     expect(check.stdout).toMatch(
       /^warning: \S*unusable\S*: `slugify` cannot be used in Rust: it is a function/m,

@@ -174,11 +174,8 @@ function declaredLink(ast: SchemaAST.AST): SchemaAST.Link | undefined {
   const parameters = ast.typeParameters.map((parameter) =>
     Schema.make(SchemaAST.toEncoded(parameter)),
   );
-  // By shape: the schema may come from another copy of effect than ours.
-  const link = hook(parameters) as Partial<SchemaAST.Link> | undefined;
-  return link?.to !== undefined && link.transformation !== undefined
-    ? (link as SchemaAST.Link)
-    : undefined;
+  const link: unknown = hook(parameters);
+  return link instanceof SchemaAST.Link ? link : undefined;
 }
 
 function annotateEnd(ast: SchemaAST.AST, annotations: Record<string, unknown>): SchemaAST.AST {
@@ -277,8 +274,7 @@ function defaultOf(link: SchemaAST.Link): { value: unknown } | undefined {
     Option.getOrUndefined(present.value) !== kept
   )
     return fail("in a transformation that also changes present values");
-  // By tag: the schema may come from another copy of effect than ours.
-  if ((transformation.encode as { readonly _tag?: string })._tag !== "Passthrough")
+  if (transformation.encode._tag !== "Passthrough")
     throw new Error(
       'uses a decoding default that the encoding leaves out. Fix: remove `encodingStrategy: "omit"`',
     );

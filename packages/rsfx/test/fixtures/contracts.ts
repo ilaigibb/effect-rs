@@ -1,6 +1,6 @@
 // TypeScript contracts the TS -> Rust test generates Rust for. One of each schema form we support.
 
-import { Schema } from "effect";
+import { type Option, type Redacted, Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 
 export const UserId = Schema.String.check(Schema.isUUID())
@@ -124,3 +124,30 @@ export const RpcResponse = Schema.Union([
   Schema.Struct({ id: Schema.Number, result: Schema.NullOr(Schema.String) }),
   Schema.Struct({ id: Schema.Number, error: Schema.Struct({ code: Schema.Number }) }),
 ]);
+
+// Recursive through a container Rust holds inline, Option, Redacted or a union member, so the
+// recursion needs a box to have a size.
+interface Chain {
+  readonly label: string;
+  readonly next: Option.Option<Chain>;
+}
+export const Chain = Schema.Struct({
+  label: Schema.String,
+  next: Schema.Option(Schema.suspend((): Schema.Codec<Chain> => Chain)),
+});
+interface Vault {
+  readonly name: string;
+  readonly inner: Redacted.Redacted<Vault> | null;
+}
+export const Vault = Schema.Struct({
+  name: Schema.String,
+  inner: Schema.NullOr(Schema.Redacted(Schema.suspend((): Schema.Codec<Vault> => Vault))),
+});
+interface Branch {
+  readonly value: number;
+  readonly child: string | Branch;
+}
+export const Branch = Schema.Struct({
+  value: Schema.Number,
+  child: Schema.Union([Schema.String, Schema.suspend((): Schema.Codec<Branch> => Branch)]),
+});

@@ -4,5 +4,5 @@
 import { existsSync } from "node:fs";
 
 const source = new URL("../src/codegen/cli.ts", import.meta.url);
-const installed = import.meta.filename.split(/[\/]/).includes("node_modules");
+const installed = import.meta.filename.split(/[\\/]/).includes("node_modules");
 await import(installed || !existsSync(source) ? "../dist/codegen/cli.js" : source.href);
