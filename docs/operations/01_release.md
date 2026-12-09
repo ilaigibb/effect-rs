@@ -37,7 +37,6 @@ The repository needs two secrets:
 
 ## Traps
 
-- Publish the npm package with pnpm, never npm. Both run `prepack`, which builds `dist/`, but only pnpm swaps in `publishConfig`'s `exports`; npm's package would point `rsfx/codegen` at `src/`, which it does not ship.
 - A second `cargo publish --dry-run` at the same version can verify against the first run's code: cargo never unpacks or rebuilds a registry crate version it already has, and the dry run's stand-in registry counts. Clear both first:
 
   ```sh

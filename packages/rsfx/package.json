@@ -17,13 +17,14 @@
   ],
   "type": "module",
   "exports": {
-    "./codegen": "./src/codegen/index.ts",
-    "./testing": "./src/testing/index.ts"
-  },
-  "publishConfig": {
-    "exports": {
-      "./codegen": "./dist/codegen/index.js",
-      "./testing": "./dist/testing/index.js"
+    "./codegen": {
+      "rsfx-source": "./src/codegen/index.ts",
+      "default": "./dist/codegen/index.js"
+    },
+    "./testing": {
+      "rsfx-source": "./src/testing/index.ts",
+      "types": "./dist/testing/index.d.ts",
+      "default": "./dist/testing/index.js"
     }
   },
   "scripts": {
@@ -38,6 +39,7 @@
   "devDependencies": {
     "@effect/platform-node": "4.2.0",
     "@effect/vitest": "4.2.0",
+    "typescript": "7.0.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
     "vitest": "5.1.2"
   },

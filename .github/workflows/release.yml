@@ -29,7 +29,6 @@ jobs:
       - run: cargo publish --workspace
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-      # pnpm, not npm: its pack builds dist/ and swaps in publishConfig's entry points.
       - run: pnpm publish --filter rsfx --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
