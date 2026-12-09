@@ -117,6 +117,20 @@ pub fn build_script() {
             for package in &config.packages {
                 println!("cargo:rerun-if-changed={}", package.display());
             }
+            // Installing Node, or the npm package, changes one of these.
+            println!("cargo:rerun-if-env-changed=PATH");
+            for directory in config
+                .packages
+                .iter()
+                .flat_map(|package| package.ancestors())
+            {
+                for manifest in ["package.json", "node_modules/rsfx/package.json"] {
+                    let manifest = directory.join(manifest);
+                    if manifest.is_file() {
+                        println!("cargo:rerun-if-changed={}", manifest.display());
+                    }
+                }
+            }
             println!("cargo:warning=rsfx: {}", message.replace(['\r', '\n'], " "));
             emit::failed_lib(&message)
         }
