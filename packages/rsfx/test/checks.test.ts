@@ -84,6 +84,56 @@ const cases: Record<string, ReadonlyArray<Case>> = {
     { schema: Note, json: '{"note": "xy"}' },
     { schema: LenientOpens, json: '{"openedAt": "NaN"}' },
   ],
+  // A length check on bytes counts bytes, not base64 characters.
+  Uint8Array: [
+    ...['"AAAA"', '"AAAAAA=="'].flatMap((json) => [
+      { schema: Schema.Uint8Array.check(Schema.isMaxLength(3)), json },
+      { schema: Schema.Uint8Array.check(Schema.isMinLength(4)), json },
+      { schema: Schema.Uint8Array.check(Schema.isBetweenLength(3, 3)), json },
+    ]),
+  ],
+  // A node's checks see its decoded value: excess and unmatched keys dropped, fallbacks and
+  // defaults applied.
+  decodedChecks: [
+    {
+      schema: Schema.Struct({ a: Schema.String }).check(Schema.isMaxProperties(1)),
+      json: '{"a": "ok", "extra": 1}',
+    },
+    {
+      schema: Schema.Record(Schema.Literal("a"), Schema.String).check(Schema.isMaxProperties(1)),
+      json: '{"a": "ok", "b": "x"}',
+    },
+    {
+      schema: Schema.Struct({
+        a: Schema.String,
+        b: Schema.optionalKey(
+          Schema.Number.pipe(Schema.catchDecoding(() => Effect.succeedNone)),
+        ),
+      }).check(Schema.isMaxProperties(1)),
+      json: '{"a": "ok", "b": "x"}',
+    },
+    {
+      schema: Schema.Struct({
+        a: Schema.String.pipe(Schema.withDecodingDefaultKey(Effect.succeed("d"))),
+      }).check(Schema.isMinProperties(1)),
+      json: "{}",
+    },
+    {
+      schema: Schema.Struct({
+        a: Schema.String,
+        b: Schema.String.pipe(Schema.withDecodingDefaultKey(Effect.succeed("d"))),
+      }).check(Schema.isMaxProperties(2)),
+      json: '{"a": "ok", "extra": 1}',
+    },
+    {
+      schema: Schema.Array(
+        Schema.String.check(Schema.isMinLength(1)).pipe(
+          Schema.catchDecoding(() => Effect.succeedSome("x")),
+        ),
+      ).check(Schema.isUnique()),
+      json: '["", "x"]',
+    },
+  ],
 };
 
 /** What a codec makes of a value: `undefined` when it rejects it, else the JSON text it hands on. */
