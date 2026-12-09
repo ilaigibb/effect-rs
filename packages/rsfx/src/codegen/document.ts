@@ -137,7 +137,9 @@ export function wireForm(): (ast: SchemaAST.AST) => SchemaAST.AST {
       const last = links[links.length - 1]!;
       for (const link of links.slice(0, -1)) {
         if (fallbackOf(ast, link) !== undefined)
-          throw new Error(`uses \`catchDecoding\` inside a transformation chain. ${CATCH_FIX}`);
+          throw new Error(
+            "uses `catchDecoding` before another transformation. Fix: put `catchDecoding` after `withDecodingDefault` and any other transformation",
+          );
         if (defaultOf(link) !== undefined)
           throw new Error(
             "uses a decoding default inside a transformation chain, as `withDecodingDefaultType` does. Fix: use `withDecodingDefault` or `withDecodingDefaultKey`",
@@ -200,8 +202,10 @@ function defaulted(
   );
   // `withDecodingDefault` reads `optional(...)`, a union ending in `Undefined`, and
   // `withDecodingDefaultKey` reads `optionalKey(...)`.
+  // The default annotates the node we return, so `optionalKey` wraps `self` in a union of one:
+  // annotating a named `self` itself would export a second copy of it.
   const optional = link.to._tag === "Union" && link.to.types.at(-1)?._tag === "Undefined";
-  const to = optional ? Schema.optional(self).ast : Schema.optionalKey(self).ast;
+  const to = optional ? Schema.optional(self).ast : Schema.optionalKey(Schema.Union([self])).ast;
   return Internal.replaceContext(to, link.to.context);
 }
 
@@ -283,8 +287,8 @@ function fallbackOf(ast: SchemaAST.AST, link: SchemaAST.Link): { value?: unknown
     return fail("in a middleware that also changes values that decode");
   if (Option.isNone(option)) return {};
   const encoded = Schema.encodeUnknownExit(Schema.toCodecJson(Schema.make(ast)))(option.value);
-  if (Exit.isFailure(encoded) || !isConstant(encoded.value))
-    return fail("whose value has no JSON form");
+  if (Exit.isFailure(encoded)) return fail("whose value fails the schema's checks");
+  if (!isConstant(encoded.value)) return fail("whose value has no JSON form");
   return { value: encoded.value };
 }
 
@@ -333,7 +337,7 @@ function defaultOf(link: SchemaAST.Link): { value: unknown } | undefined {
     );
   // Effect takes the default in encoded form, so only its JSON form is left to make.
   const encoded = Schema.encodeUnknownExit(Schema.toCodecJson(Schema.make(link.to)))(option.value);
-  if (Exit.isFailure(encoded) || !isConstant(encoded.value))
-    return fail("whose value has no JSON form");
+  if (Exit.isFailure(encoded)) return fail("whose value fails the schema's checks");
+  if (!isConstant(encoded.value)) return fail("whose value has no JSON form");
   return { value: encoded.value };
 }
