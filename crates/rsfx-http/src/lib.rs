@@ -32,5 +32,7 @@ pub use http_client::HttpClient;
 pub use http_router::HttpRouter;
 #[cfg(feature = "hyper")]
 pub use http_server::{Handler, HttpServer, RemoteAddress, empty_response};
+#[cfg(feature = "tls")]
+pub use rustls;
 #[cfg(feature = "websocket")]
 pub use upgrade::WebSocketUpgrade;

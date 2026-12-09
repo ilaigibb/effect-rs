@@ -4,13 +4,16 @@
 //
 // Serves the websocket protocol at /rpc and the HTTP protocol at /http on one
 // ephemeral port and the raw socket protocol on another, then prints
-// `{"port":N,"socketPort":M}` as its first stdout line.
+// `{"port":N,"socketPort":M}` as its first stdout line. With RSFX_TLS_CERT and RSFX_TLS_KEY
+// (PEM file paths) set, the HTTP port serves https and wss instead.
 import { NodeHttpServer, NodeRuntime, NodeSocketServer } from "@effect/platform-node";
 import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import { SocketServer } from "effect/socket";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createSecureServer } from "node:https";
 import { ConformanceRpcs } from "./contract.ts";
 import { AuthLive, HandlersLive } from "./handlers.ts";
 
@@ -35,6 +38,12 @@ if (!isSerialization(name)) {
 }
 const options = { disableFatalDefects: process.argv.includes("--no-fatal-defects") };
 
+const { RSFX_TLS_CERT: cert, RSFX_TLS_KEY: key } = process.env;
+const makeServer = () =>
+  cert && key
+    ? createSecureServer({ cert: readFileSync(cert), key: readFileSync(key) })
+    : createServer();
+
 const Rpcs = Layer.mergeAll(
   RpcServer.layer(ConformanceRpcs, options).pipe(
     Layer.provide(RpcServer.layerProtocolWebsocket({ path: "/rpc" })),
@@ -52,7 +61,7 @@ const SocketRpcs = RpcServer.layer(ConformanceRpcs, options).pipe(
 
 const App = Layer.mergeAll(
   HttpRouter.serve(Rpcs, { disableListenLog: true, disableLogger: true }).pipe(
-    Layer.provideMerge(NodeHttpServer.layer(createServer, { port: 0, host: "127.0.0.1" })),
+    Layer.provideMerge(NodeHttpServer.layer(makeServer, { port: 0, host: "127.0.0.1" })),
   ),
   SocketRpcs,
 ).pipe(Layer.provideMerge(NodeSocketServer.layer({ port: 0, host: "127.0.0.1" })));

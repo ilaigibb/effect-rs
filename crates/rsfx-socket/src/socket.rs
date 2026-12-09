@@ -159,25 +159,39 @@ impl Socket {
         }
     }
 
-    /// Connects a websocket client to `url`, sending `headers` with the upgrade request.
+    /// Connects a websocket client to `url`, sending `headers` with the upgrade request. With
+    /// the `tls` feature, `wss://` trusts the Mozilla roots.
     #[cfg(feature = "websocket")]
     pub async fn connect_websocket<'a>(
         url: &str,
         headers: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<Self, SocketError> {
-        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-        use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
-
-        let open = |error: &dyn std::fmt::Display| SocketError::Open(error.to_string());
-        let mut request = url.into_client_request().map_err(|e| open(&e))?;
-        for (name, value) in headers {
-            let name = HeaderName::from_bytes(name.as_bytes()).map_err(|e| open(&e))?;
-            let value = HeaderValue::from_str(value).map_err(|e| open(&e))?;
-            request.headers_mut().append(name, value);
+        #[cfg(feature = "tls")]
+        return Self::connect_websocket_tls(url, headers, crate::tls::web_roots()).await;
+        #[cfg(not(feature = "tls"))]
+        {
+            let request = websocket_request(url, headers)?;
+            let (socket, _) = tokio_tungstenite::connect_async(request)
+                .await
+                .map_err(|e| SocketError::Open(e.to_string()))?;
+            Ok(Self::from_websocket(socket))
         }
-        let (socket, _) = tokio_tungstenite::connect_async(request)
-            .await
-            .map_err(|e| open(&e))?;
+    }
+
+    /// [`connect_websocket`](Self::connect_websocket), trusting what `config` trusts, such as a
+    /// private certificate authority.
+    #[cfg(feature = "tls")]
+    pub async fn connect_websocket_tls<'a>(
+        url: &str,
+        headers: impl IntoIterator<Item = (&'a str, &'a str)>,
+        config: std::sync::Arc<rustls::ClientConfig>,
+    ) -> Result<Self, SocketError> {
+        let request = websocket_request(url, headers)?;
+        let connector = tokio_tungstenite::Connector::Rustls(config);
+        let (socket, _) =
+            tokio_tungstenite::connect_async_tls_with_config(request, None, false, Some(connector))
+                .await
+                .map_err(|e| SocketError::Open(e.to_string()))?;
         Ok(Self::from_websocket(socket))
     }
 
@@ -249,6 +263,24 @@ impl Socket {
 }
 
 /// The `sec-websocket-accept` header that answers an upgrade request's `sec-websocket-key`.
+#[cfg(feature = "websocket")]
+fn websocket_request<'a>(
+    url: &str,
+    headers: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, SocketError> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
+
+    let open = |error: &dyn std::fmt::Display| SocketError::Open(error.to_string());
+    let mut request = url.into_client_request().map_err(|e| open(&e))?;
+    for (name, value) in headers {
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|e| open(&e))?;
+        let value = HeaderValue::from_str(value).map_err(|e| open(&e))?;
+        request.headers_mut().append(name, value);
+    }
+    Ok(request)
+}
+
 #[cfg(feature = "websocket")]
 pub fn websocket_accept_key(key: &[u8]) -> String {
     tokio_tungstenite::tungstenite::handshake::derive_accept_key(key)

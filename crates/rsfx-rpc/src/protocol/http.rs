@@ -229,10 +229,16 @@ async fn exchange(
     let http_request = http_request
         .body(Body::full(body))
         .map_err(|e| connect(&e))?;
-    let response = client
-        .execute(http_request)
-        .await
-        .map_err(|e| connect(&e))?;
+    let response = client.execute(http_request).await.map_err(|error| {
+        // hyper's error names only its kind; the reason, such as a refused certificate, is below.
+        let mut message = error.to_string();
+        let mut source = error.source();
+        while let Some(cause) = source {
+            message = format!("{message}: {cause}");
+            source = cause.source();
+        }
+        RpcClientError::Connect { message }
+    })?;
 
     let mut pending: HashSet<RequestId> = request
         .get("id")
@@ -299,6 +305,17 @@ impl<G: RpcGroup> RpcClient<G> {
         serialization: RpcSerialization,
         headers: Headers,
     ) -> Result<Self, RpcClientError> {
+        Self::http_with_client(HttpClient::new(), url, serialization, headers)
+    }
+
+    /// [`http_with_headers`](Self::http_with_headers) on `client`, such as one from
+    /// `HttpClient::with_tls` that trusts a private authority.
+    pub fn http_with_client(
+        client: HttpClient,
+        url: &str,
+        serialization: RpcSerialization,
+        headers: Headers,
+    ) -> Result<Self, RpcClientError> {
         let uri: Uri = url
             .parse()
             .map_err(
@@ -308,7 +325,7 @@ impl<G: RpcGroup> RpcClient<G> {
             )?;
         let dispatcher = Dispatcher::default();
         let transport = HttpTransport {
-            client: HttpClient::new(),
+            client,
             uri,
             serialization,
             headers,
