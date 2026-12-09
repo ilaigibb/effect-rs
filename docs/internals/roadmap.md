@@ -13,19 +13,18 @@ Make Rust and TypeScript Effect work together like one language, and make everyt
 
 ## 0.1
 
-Everything Amberite needs to move its Rust onto TypeScript contracts: `import!` with fail-on-use, RPC servers and clients over byte streams, HTTP and WebSocket (with Effect's reconnect), Effect's schema checks in Rust, one `rsfx` crate and one `rsfx` npm package at one version, and `rsfx/testing` (start a Rust program from an Effect test, settle both sides, `TestClock` driving Rust timers, round trips and arbitrary values).
+Everything Amberite needs to move its Rust onto TypeScript contracts: `import!` with fail-on-use, RPC servers and clients over byte streams, HTTP and WebSocket (with Effect's reconnect), Effect's schema checks in Rust, one `rsfx` crate and its TypeScript halves at one version, and `@rsfx/vitest` (start a Rust program from an Effect test, settle both sides, `TestClock` driving Rust timers, round trips and arbitrary values).
 
 ## Next
 
 Roughly in this order.
 
 - **One trace and DevTools that see Rust.** Rust's spans join the TypeScript trace across every call, and Rust speaks Effect's DevTools protocol (`effect/devtools`), so Effect DevTools shows a Rust program next to the TypeScript one as if they were one app. Export through OpenTelemetry the way `effect/observability` does.
-- **Tests across both languages, one setup.** Grow `rsfx/testing` until one config and one `@effect/vitest` run drive every program in an app, whatever its language, with one result.
+- **Tests across both languages, one setup.** Grow `@rsfx/vitest` until one config and one `@effect/vitest` run drive every program in an app, whatever its language, with one result.
 - **`rsfx::sql`.** `effect/sql` for Rust, wrapping sqlx: rows decode into contract types, every query is a span, a cancelled transaction finishes rolling back before the cancel completes, and migrations run the way `Migrator` does.
 - **Reactivity across the bridge.** When Rust changes data, the TypeScript reads that depend on it rerun, the way `effect/reactivity`'s `Reactivity` works inside TypeScript. An Effect UI `Query` then refreshes on a Rust write with no extra code.
 - **`rsfx-platform-tauri` / `@rsfx/platform-tauri`.** RPC over Tauri's IPC, named like Effect's platform packages. Each Tauri API the app uses is an RPC service, so in development the same app also runs in a normal browser over a local WebSocket, with only the window frame missing.
-- **The `rsfx` command through npm.** `pnpm rsfx check` right after `pnpm add -D rsfx`, the way Tauri ships its CLI.
-- **Rust-home contracts.** Write a regular Rust type with `#[derive(Schema)]` and TypeScript imports it, so the bridge works both ways.
+- **Rust-home contracts.** Write a regular Rust type with `#[derive(Schema)]` and TypeScript imports it through `@rsfx/codegen`, so the bridge works both ways.
 - **More of Effect's schema in Rust.** `Date`, `ReadonlySet`, `ReadonlyMap`, `URL` and `Duration`, and the 11 checks that fail in the generator today.
 - **Porting logic, one rung at a time.** What cannot cross fails where it is used, so each rung makes more contracts cross:
   1. Effect's built-in transformations (`NumberFromString`, `Trim`, `DateTimeFromString` and the rest), ported by hand once.
@@ -52,6 +51,8 @@ rustc is slow, and that is the biggest cost of choosing Rust. Beyond keeping our
 - **Version skew** is the app's job, not ours.
 
 ## Not building
+
+- A CLI. `cargo check` is the check, and the TypeScript side runs through `@rsfx/codegen`.
 
 - Rust in Cloudflare Workers through WebAssembly. Effect is already the fast path there.
 - A `Layer` type, a custom executor, or an `Effect<A, E, R>` type in Rust.
