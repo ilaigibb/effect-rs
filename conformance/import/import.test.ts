@@ -610,6 +610,41 @@ describe("the rsfx command", () => {
   }, 600_000);
 });
 
+describe("a user crate depends on rsfx alone", () => {
+  it("even when its name looks like one of rsfx's own crates", () => {
+    const crate = join(workspace, "crates", "rsfx-app");
+    const lock = readFileSync(join(workspace, "Cargo.lock"), "utf8");
+    mkdirSync(join(crate, "src"), { recursive: true });
+    writeFileSync(
+      join(crate, "Cargo.toml"),
+      '[package]\nname = "rsfx-app"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\nrsfx.workspace = true\nserde.workspace = true\n',
+    );
+    writeFileSync(
+      join(crate, "src", "lib.rs"),
+      [
+        "use rsfx::import;",
+        "use rsfx::rpc::rpc;",
+        "use serde::{Deserialize, Serialize};",
+        "",
+        'import!({ Todo, TodoNotFound } from "@acme/contracts/todos");',
+        "",
+        '#[rpc(tag = "todos.first", success = Todo, error = TodoNotFound)]',
+        "#[derive(Serialize, Deserialize)]",
+        "pub struct First {}",
+        "",
+      ].join("\n"),
+    );
+    try {
+      const check = cargo(["check", "-p", "rsfx-app"]);
+      expect(check.stderr).not.toContain("error");
+      expect(check.status).toBe(0);
+    } finally {
+      rmSync(crate, { recursive: true, force: true });
+      writeFileSync(join(workspace, "Cargo.lock"), lock);
+    }
+  }, 600_000);
+});
+
 describe("RustProgram runs the Rust server as an app's test would", () => {
   const todoRpc = RustProgram.make({
     command: join(workspace, "target", "debug", `todo-rpc${exe}`),

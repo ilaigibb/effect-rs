@@ -73,7 +73,7 @@ Each crate mirrors one Effect package or subpath (principle 4):
 - `crates/rsfx-socket` - `effect/socket`. Sockets over websockets and any open byte stream.
 - `crates/rsfx-http` - `effect/http`. HTTP server, client, router and trace context.
 - `crates/rsfx-http-api` - `effect/http-api`.
-- `crates/rsfx-macros` - ours. Derives and the RPC attribute. Keep it thin: macros are the slowest thing to compile. Output names `::rsfx::rpc` and the like in a user's crate, and the crate itself (`::rsfx_rpc`) inside an `rsfx-*` crate, which has no facade to go through.
+- `crates/rsfx-macros` - ours. Derives and the RPC attribute. Keep it thin: macros are the slowest thing to compile. Output names `::rsfx::rpc` and the like in a user's crate, and the crate itself (`::rsfx_rpc`) inside rsfx's own crates, which have no facade to go through. A new crate of ours joins `OWN_CRATES` in its `lib.rs`.
 - `crates/rsfx-cli` - ours. The `rsfx` command.
 - `crates/rsfx-build` - ours. Generates the Rust copy of imported TypeScript contracts into `target/rsfx/`.
 - `crates/rsfx-ts` - ours. The one shared crate that holds that copy, so every crate imports the same types. Users reach it through `rsfx`.

@@ -3,12 +3,27 @@
 
 use proc_macro::TokenStream;
 
-/// The path generated code takes to one of rsfx's crates. rsfx's own crates (`rsfx-*`) depend on
-/// it directly; every other crate depends on the `rsfx` crate alone, which re-exports it.
+/// rsfx's own crates, which depend on each other directly. A new one that uses these macros
+/// belongs here.
+const OWN_CRATES: [&str; 9] = [
+    "rsfx-build",
+    "rsfx-cli",
+    "rsfx-core",
+    "rsfx-http",
+    "rsfx-http-api",
+    "rsfx-macros",
+    "rsfx-rpc",
+    "rsfx-socket",
+    "rsfx-ts",
+];
+
+/// The path generated code takes to one of rsfx's crates: the crate itself inside rsfx's own
+/// crates, and through the `rsfx` crate, the only one a user adds, everywhere else.
 fn crate_path(direct: &str, through_rsfx: &str) -> String {
-    match std::env::var("CARGO_PKG_NAME") {
-        Ok(name) if name.starts_with("rsfx-") => format!("::{direct}"),
-        _ => format!("::rsfx::{through_rsfx}"),
+    let package = std::env::var("CARGO_PKG_NAME").unwrap_or_default();
+    match OWN_CRATES.contains(&package.as_str()) {
+        true => format!("::{direct}"),
+        false => format!("::rsfx::{through_rsfx}"),
     }
 }
 
