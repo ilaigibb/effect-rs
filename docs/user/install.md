@@ -31,17 +31,19 @@ pnpm add -D rsfx --allow-build=esbuild
 
 The default features import contracts and serve or call their RPC groups over any byte stream, such as a QUIC stream. Other features add Effect's subpaths as modules, and transports:
 
-| Feature     | Brings                                                         |
-| ----------- | -------------------------------------------------------------- |
-| `import`    | `rsfx::import!`, `rsfx::rpc` and `#[derive(Schema)]`. Default. |
-| `socket`    | `rsfx::socket`.                                                |
-| `http`      | `rsfx::http`, and RPC over HTTP.                               |
-| `websocket` | `rsfx::socket` websockets, and RPC over them.                  |
-| `tls`       | `https://` clients with `http`, and `wss://` with `websocket`. |
-| `http-api`  | `rsfx::http_api`.                                              |
-| `testing`   | A [TypeScript test](./testing.md) drives the program.          |
-| `arbitrary` | `rsfx::arbitrary`, random values of contract types.            |
-| `roundtrip` | `rsfx::testing::roundtrip`, for a test.                        |
+| Feature      | Brings                                                         |
+| ------------ | -------------------------------------------------------------- |
+| `import`     | `rsfx::import!`, `rsfx::rpc` and `#[derive(Schema)]`. Default. |
+| `socket`     | `rsfx::socket`.                                                |
+| `http`       | `rsfx::http`, and RPC over HTTP.                               |
+| `websocket`  | `rsfx::socket` websockets, and RPC over them.                  |
+| `tls`        | `https://` clients with `http`, and `wss://` with `websocket`. |
+| `http-api`   | `rsfx::http_api`.                                              |
+| `sql`        | `rsfx::sql`, Effect's `effect/sql` on sqlx.                    |
+| `sql-sqlite` | `rsfx::sql_sqlite`, [SQLite](./sql.md) for `rsfx::sql`.        |
+| `testing`    | A [TypeScript test](./testing.md) drives the program.          |
+| `arbitrary`  | `rsfx::arbitrary`, random values of contract types.            |
+| `roundtrip`  | `rsfx::testing::roundtrip`, for a test.                        |
 
 ```sh
 cargo add rsfx --features websocket

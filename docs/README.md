@@ -4,6 +4,7 @@
 
 - [Install rsfx](./user/install.md)
 - [Test a Rust program from TypeScript](./user/testing.md)
+- [Databases with `rsfx::sql`](./user/sql.md)
 
 ## Working on rsfx
 
@@ -16,6 +17,7 @@ Internal docs keep architectural decisions, constraints that span components, an
 - [Roadmap](./internals/roadmap.md)
 - [Schema](./internals/schema.md)
 - [Importing TypeScript contracts](./internals/import.md)
+- [`rsfx::sql`](./internals/sql.md)
 
 ### Operations
 

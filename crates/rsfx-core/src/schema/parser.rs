@@ -19,6 +19,7 @@ use super::representation::{
     Check, Decoding, Document, Element, IndexSignature, LiteralValue, PropertySignature,
     References, Representation,
 };
+use crate::json::number_to_string;
 
 /// Effect check ids the parser enforces. Any other id fails when a parser is built.
 pub const SUPPORTED_CHECKS: &[&str] = &[
@@ -431,7 +432,7 @@ impl Parser {
         let (fixed, len) = (elements.len(), items.len());
         let Some((rest_item, post)) = rest.split_first() else {
             if len > fixed {
-                return at(|| fixed.to_string(), invalid("Unexpected key"));
+                return at(|| index_segment(fixed), invalid("Unexpected key"));
             }
             let mut out = Items::new(items);
             for (index, element) in elements.iter().enumerate() {
@@ -439,7 +440,7 @@ impl Parser {
                 out.push(
                     index,
                     element.is_optional,
-                    at(|| index.to_string(), parsed)?,
+                    at(|| index_segment(index), parsed)?,
                 )?;
             }
             return Ok(out.finish(way));
@@ -455,7 +456,7 @@ impl Parser {
                 None => (rest_item, false),
             };
             let parsed = self.parse(item, items.get(index), way);
-            out.push(index, optional, at(|| index.to_string(), parsed)?)?;
+            out.push(index, optional, at(|| index_segment(index), parsed)?)?;
         }
         Ok(out.finish(way))
     }
@@ -642,7 +643,7 @@ impl Parser {
                 let mut out = Items::new(items);
                 for (index, value) in items.iter().enumerate() {
                     let parsed = self.parse(item, Some(value), way);
-                    out.push(index, false, at(|| index.to_string(), parsed)?)?;
+                    out.push(index, false, at(|| index_segment(index), parsed)?)?;
                 }
                 Ok(out.finish(way))
             }
@@ -655,16 +656,16 @@ impl Parser {
                 for (index, entry) in entries.iter().enumerate() {
                     let pair = entry.as_array().filter(|pair| pair.len() == 2);
                     let Some(pair) = pair else {
-                        return at(|| index.to_string(), invalid("Expected [key, value]"));
+                        return at(|| index_segment(index), invalid("Expected [key, value]"));
                     };
                     let mut entry_out = Items::new(pair);
                     for (side, schema) in [key, item].into_iter().enumerate() {
                         let parsed = at(
-                            || side.to_string(),
+                            || index_segment(side),
                             self.parse(schema, Some(&pair[side]), way),
                         );
-                        let parsed = at(|| index.to_string(), parsed)?;
-                        at(|| index.to_string(), entry_out.push(side, false, parsed))?;
+                        let parsed = at(|| index_segment(index), parsed)?;
+                        at(|| index_segment(index), entry_out.push(side, false, parsed))?;
                     }
                     out.push(index, false, entry_out.finish(way))?;
                 }
@@ -966,7 +967,7 @@ impl<'v> Items<'v> {
                 return Ok(());
             }
         }
-        at(|| index.to_string(), invalid("Missing key"))
+        at(|| index_segment(index), invalid("Missing key"))
     }
 
     /// The output, holding the input's items before `index` once something changed.
@@ -1094,6 +1095,11 @@ impl fmt::Write for StackText {
     }
 }
 
+/// An index as Effect writes it in a path.
+fn index_segment(index: usize) -> String {
+    format!("[{index}]")
+}
+
 fn quote(key: &str) -> String {
     format!("[{}]", serde_json::to_string(key).unwrap_or_default())
 }
@@ -1152,10 +1158,104 @@ fn literal_display(literal: &LiteralValue) -> String {
     }
 }
 
+/// The `expected` text Effect gives the check, as it appears after "Expected " in an issue.
 fn describe_check(name: &str, payload: &Value) -> String {
-    match payload {
-        Value::Null => name.to_string(),
-        payload => format!("{name} {payload}"),
+    let number = |key: &str| number_to_string(payload[key].as_f64().unwrap_or(f64::NAN));
+    let quoted = |key: &str| Value::String(payload[key].as_str().unwrap_or_default().into());
+    let digits = |key: &str| format!("{}n", payload[key].as_str().unwrap_or_default());
+    let range = |lower: String, upper: String| {
+        let excluded = |key: &str| match payload[key].as_bool() == Some(true) {
+            true => " (excluded)",
+            false => "",
+        };
+        format!(
+            "a value between {lower}{} and {upper}{}",
+            excluded("exclusiveMinimum"),
+            excluded("exclusiveMaximum")
+        )
+    };
+    let between = |what: &str| match number("minimum") == number("maximum") {
+        true => format!("{what} of {}", number("minimum")),
+        false => format!(
+            "{what} between {} and {}",
+            number("minimum"),
+            number("maximum")
+        ),
+    };
+    match name {
+        "isMinLength" => format!("a value with a length of at least {}", number("minLength")),
+        "isMaxLength" => format!("a value with a length of at most {}", number("maxLength")),
+        "isLengthBetween" | "isBetweenLength" => format!("a value with a {}", between("length")),
+        "isMinCodePoints" => format!(
+            "a string with at least {} code points",
+            number("minCodePoints")
+        ),
+        "isMaxCodePoints" => format!(
+            "a string with at most {} code points",
+            number("maxCodePoints")
+        ),
+        "isPattern" => format!(
+            "a string matching the RegExp {}",
+            payload["source"].as_str().unwrap_or_default()
+        ),
+        "isTrimmed" => "a string with no leading or trailing whitespace".into(),
+        "isUUID" => match payload["version"].as_u64() {
+            Some(version) if version != 0 => format!("a UUID v{version}"),
+            _ => "a UUID".into(),
+        },
+        "isGUID" => "a GUID".into(),
+        "isULID" => {
+            "a string matching the RegExp ^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$".into()
+        }
+        "isAscii" => "an ASCII string".into(),
+        "isBase64" => "a base64 encoded string".into(),
+        "isBase64Url" => "a base64url encoded string".into(),
+        "isStartingWith" => format!("a string starting with {}", quoted("startsWith")),
+        "isEndingWith" => format!("a string ending with {}", quoted("endsWith")),
+        "isIncluding" => format!("a string including {}", quoted("includes")),
+        "isUppercased" => "a string with all characters in uppercase".into(),
+        "isLowercased" => "a string with all characters in lowercase".into(),
+        "isCapitalized" => "a string with the first character in uppercase".into(),
+        "isUncapitalized" => "a string with the first character in lowercase".into(),
+        "isStringFinite" => "a string representing a finite number".into(),
+        "isStringBigInt" => "a string representing a bigint".into(),
+        "isFinite" => "a finite number".into(),
+        "isInt" => "an integer".into(),
+        "isGreaterThan" => format!("a value greater than {}", number("exclusiveMinimum")),
+        "isGreaterThanOrEqualTo" => {
+            format!("a value greater than or equal to {}", number("minimum"))
+        }
+        "isLessThan" => format!("a value less than {}", number("exclusiveMaximum")),
+        "isLessThanOrEqualTo" => format!("a value less than or equal to {}", number("maximum")),
+        "isBetween" => range(number("minimum"), number("maximum")),
+        "isMultipleOf" => format!(
+            "a value that is a multiple of {}",
+            number_to_string(payload["divisor"].as_f64().unwrap_or(f64::NAN).abs())
+        ),
+        "isUnique" => "an array with unique items".into(),
+        "isMinProperties" => match payload["minProperties"].as_u64() {
+            Some(1) => "a value with at least 1 entry".into(),
+            _ => format!("a value with at least {} entries", number("minProperties")),
+        },
+        "isMaxProperties" => match payload["maxProperties"].as_u64() {
+            Some(1) => "a value with at most 1 entry".into(),
+            _ => format!("a value with at most {} entries", number("maxProperties")),
+        },
+        "isMinSize" => format!("a value with a size of at least {}", number("minSize")),
+        "isMaxSize" => format!("a value with a size of at most {}", number("maxSize")),
+        "isGreaterThanBigInt" => format!("a value greater than {}", digits("exclusiveMinimum")),
+        "isGreaterThanOrEqualToBigInt" => {
+            format!("a value greater than or equal to {}", digits("minimum"))
+        }
+        "isLessThanBigInt" => format!("a value less than {}", digits("exclusiveMaximum")),
+        "isLessThanOrEqualToBigInt" => {
+            format!("a value less than or equal to {}", digits("maximum"))
+        }
+        "isBetweenBigInt" => range(digits("minimum"), digits("maximum")),
+        _ => match payload {
+            Value::Null => name.to_string(),
+            payload => format!("{name} {payload}"),
+        },
     }
 }
 

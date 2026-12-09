@@ -1,0 +1,25 @@
+# `rsfx::sql`
+
+`effect/sql` on sqlx. [`rsfx-sql`](../../crates/rsfx-sql/src/lib.rs) is the core and `rsfx-sql-sqlite` the SQLite driver, as `effect/sql` and `@effect/sql-sqlite-node` split. The conformance test ([`conformance.rs`](../../crates/rsfx-sql-sqlite/tests/conformance.rs)) runs [`cases.json`](../../conformance/sql/cases.json) through both and expects the same rows, errors and migration results.
+
+## The client is a sqlx `Executor`
+
+Effect builds statements with its own template; Rust already has sqlx's `query!`, which checks SQL at compile time. So rsfx does not build statements. `&SqlClient` and `&mut Transaction` implement sqlx's `Executor`, and each call opens the statement's span and hands the query to the pool or connection underneath. Existing sqlx code moves over by passing `&sql` where it passed a pool.
+
+sqlx's `Executor` gains a required `describe` method when `sqlx-core/offline` is on, which `query!` turns on. A crate cannot know whether a user enabled it, so `rsfx-sql` always turns it on and always implements `describe`.
+
+Generic code cannot name `&mut DB::Connection: Executor` without the bound spreading to every caller (sqlx's own `Transaction` hits the same wall), so [`Dialect`](../../crates/rsfx-sql/src/statement.rs) hands out the connection and pool as executors. Dialects live in `rsfx-sql` behind a feature, as Effect keeps its compilers and `classifySqliteError` in `effect/sql`: the orphan rule forbids implementing `Dialect` for `sqlx::Sqlite` in the driver crate, and `From<sqlx::Error> for SqlError` must recognize each driver's error type to classify it.
+
+## Rollback before the cancel completes
+
+sqlx rolls back a dropped transaction by queueing the `ROLLBACK` on the connection; the drop returns before the database has run it. `with_transaction` instead keeps the open transaction in a slot that the body borrows and an [`ensuring`](../../crates/rsfx-core/src/fiber.rs) finalizer owns. An interrupted fiber drops the body, then runs the finalizer, which rolls back, and only then reports its exit. Commit and the error-path rollback run `uninterruptible`. Outside a fiber (a losing `select!` branch), the finalizer is detached onto the runtime, so the rollback still runs but nothing waits for it.
+
+## Rows are JSON before they are contracts
+
+`SqlSchema` decodes a row through the type's schema with [`schema::decode`](../../crates/rsfx-core/src/schema.rs), which reads Effect's JSON form, not the JavaScript values `node:sqlite` hands Effect. Each dialect turns a row into the JSON those values would encode to: integers and reals are numbers (an infinite real is `"Infinity"`), text is a string, a blob is base64. So a blob decodes as a string too, and a `Schema.String` column accepts one where Effect rejects the `Uint8Array`.
+
+## Accepted gaps
+
+- Every statement error has the message `Failed to execute statement` and operation `execute`. `node:sqlite` prepares and runs in two calls and says `Failed to prepare statement` for a syntax error; sqlx does both in one and does not say which failed. The reason, constraint and the database's message match.
+- `with_transaction` does not nest. Effect turns an inner `withTransaction` into a savepoint; here the inner call takes another connection, which on SQLite waits for the outer one's write lock.
+- `SqlResolver`, `SqlStream`, `SqlModel` and the statement template are not ported. sqlx streams rows already, and the others have not been needed.

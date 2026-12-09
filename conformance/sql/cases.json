@@ -1,0 +1,118 @@
+[
+  {
+    "name": "values come back as node:sqlite returns them",
+    "steps": [
+      {
+        "execute": "CREATE TABLE things (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL, data BLOB, note TEXT)"
+      },
+      {
+        "execute": "INSERT INTO things (name, score, data, note) VALUES (?, ?, x'00ff10', ?)",
+        "params": ["first", 1.5, null]
+      },
+      {
+        "execute": "INSERT INTO things (name, score) VALUES (?, ?)",
+        "params": ["second", -3]
+      },
+      { "execute": "SELECT * FROM things ORDER BY id" },
+      {
+        "execute": "SELECT 1 + 1 AS two, 'a' || 'b' AS joined, NULL AS nil, 0.25 AS quarter, x'' AS empty, 9007199254740991 AS big"
+      },
+      { "execute": "SELECT 1 AS same, 2 AS same" },
+      { "execute": "SELECT id FROM things WHERE name = ?", "params": ["missing"] }
+    ]
+  },
+  {
+    "name": "errors are classified as Effect classifies them",
+    "steps": [
+      {
+        "execute": "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, age INTEGER CHECK (age >= 0))"
+      },
+      {
+        "execute": "CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users (id))"
+      },
+      { "execute": "INSERT INTO users (id, email, age) VALUES (1, 'a@x.dev', 30)" },
+      { "execute": "INSERT INTO users (email, age) VALUES ('a@x.dev', 31)" },
+      { "execute": "INSERT INTO users (id, email) VALUES (1, 'b@x.dev')" },
+      { "execute": "INSERT INTO users (email) VALUES (NULL)" },
+      { "execute": "INSERT INTO users (email, age) VALUES ('c@x.dev', -1)" },
+      { "execute": "INSERT INTO posts (user_id) VALUES (42)" },
+      { "execute": "SELEC 1" },
+      { "execute": "SELECT * FROM missing" },
+      { "execute": "SELECT nope FROM users" },
+      { "execute": "SELECT email FROM users" }
+    ]
+  },
+  {
+    "name": "rows decode through the contract's schema",
+    "steps": [
+      { "execute": "CREATE TABLE todos (id INTEGER PRIMARY KEY, title TEXT, done INTEGER)" },
+      {
+        "execute": "INSERT INTO todos (id, title, done) VALUES (1, 'write', 0), (2, 'ship', 1)"
+      },
+      { "findAll": "SELECT id, title, done FROM todos ORDER BY id" },
+      { "findOne": "SELECT id, title, done FROM todos WHERE id = 2" },
+      { "findOne": "SELECT id, title, done FROM todos WHERE id = 3" },
+      { "findOneOption": "SELECT id, title, done FROM todos WHERE id = 3" },
+      { "findAll": "SELECT id, title FROM todos ORDER BY id" },
+      { "execute": "INSERT INTO todos (id, title, done) VALUES (3, '', 0)" },
+      { "findAll": "SELECT id, title, done FROM todos ORDER BY id" },
+      { "execute": "UPDATE todos SET title = NULL WHERE id = 3" },
+      { "findOne": "SELECT id, title, done FROM todos WHERE id = 3" },
+      { "execute": "UPDATE todos SET title = 'fine', done = 0.5 WHERE id = 3" },
+      { "findOne": "SELECT id, title, done FROM todos WHERE id = 3" },
+      { "execute": "UPDATE todos SET done = 'yes' WHERE id = 3" },
+      { "findOne": "SELECT id, title, done FROM todos WHERE id = 3" },
+      { "findOne": "SELECT id, title, done, 'extra' AS extra FROM todos WHERE id = 1" },
+      { "findAll": "SELECT * FROM nowhere" }
+    ]
+  },
+  {
+    "name": "migrations run and are recorded as Effect's Migrator does",
+    "steps": [
+      {
+        "migrate": {
+          "2_add_email": ["ALTER TABLE users ADD COLUMN email TEXT"],
+          "1_create_users": [
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+            "INSERT INTO users (name) VALUES ('ada')"
+          ]
+        }
+      },
+      { "execute": "SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id" },
+      { "execute": "SELECT * FROM users" },
+      {
+        "migrate": {
+          "1_create_users": ["CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"],
+          "2_add_email": ["ALTER TABLE users ADD COLUMN email TEXT"]
+        }
+      },
+      {
+        "migrate": {
+          "1_create_users": ["CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"],
+          "2_add_email": ["ALTER TABLE users ADD COLUMN email TEXT"],
+          "3_add_age": ["ALTER TABLE users ADD COLUMN age INTEGER"],
+          "4_broken": [
+            "INSERT INTO users (name) VALUES ('grace')",
+            "INSERT INTO nowhere VALUES (1)"
+          ]
+        }
+      },
+      { "execute": "SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id" },
+      { "execute": "SELECT * FROM users" },
+      {
+        "migrate": {
+          "3_add_age": ["ALTER TABLE users ADD COLUMN age INTEGER"],
+          "03_add_age_again": ["ALTER TABLE users ADD COLUMN age INTEGER"]
+        }
+      },
+      {
+        "migrate": {
+          "3_add_age": ["ALTER TABLE users ADD COLUMN age INTEGER"],
+          "20261113120000_add_tags": ["CREATE TABLE tags (name TEXT)"]
+        }
+      },
+      { "execute": "SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id" },
+      { "execute": "SELECT * FROM users ORDER BY id" }
+    ]
+  }
+]

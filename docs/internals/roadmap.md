@@ -64,5 +64,4 @@ We never patch or upgrade a test repo. The held-out repo is run by ilai at the e
 
 ## Open
 
-- Is a thin `rsfx-sql` over sqlx (spans per query, rollback that finishes before a cancel completes) worth having, as `effect/sql`'s counterpart?
 - Do the shared pure functions in an app (path safety and friends) get written twice with one shared test file, or compiled once to WebAssembly?
