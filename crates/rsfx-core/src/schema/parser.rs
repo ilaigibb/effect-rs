@@ -13,6 +13,7 @@ use std::fmt;
 use super::js_regex::JsRegex as Regex;
 use serde_json::{Map, Value};
 
+use super::ast::{self, CandidateIndex};
 use super::date_time;
 use super::js_regex;
 use super::representation::{
@@ -82,19 +83,38 @@ pub const SUPPORTED_DECLARATIONS: &[&str] = &[
 /// Why a value was rejected, or why a schema cannot be checked in Rust.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SchemaError {
-    /// The value does not satisfy the schema.
-    Invalid { path: String, message: String },
+    /// The value does not satisfy the schema: one issue, or one per member of a union that all
+    /// failed, as Effect reports them.
+    Invalid(Vec<SchemaIssue>),
     /// The schema uses something rsfx cannot check in Rust.
     Unsupported(String),
     /// Serde could not build or write the Rust value.
     Serde(String),
 }
 
+/// Where a value failed and why, as Effect's default formatter writes them: the path as
+/// `["key"][0]`, and the message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemaIssue {
+    pub path: String,
+    pub message: String,
+}
+
 impl fmt::Display for SchemaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invalid { path, message } if path.is_empty() => f.write_str(message),
-            Self::Invalid { path, message } => write!(f, "{message}\n  at {path}"),
+            Self::Invalid(issues) => {
+                for (index, issue) in issues.iter().enumerate() {
+                    if index > 0 {
+                        f.write_str("\n")?;
+                    }
+                    f.write_str(&issue.message)?;
+                    if !issue.path.is_empty() {
+                        write!(f, "\n  at {}", issue.path)?;
+                    }
+                }
+                Ok(())
+            }
             Self::Unsupported(message) => write!(f, "unsupported schema: {message}"),
             Self::Serde(message) => f.write_str(message),
         }
@@ -106,16 +126,19 @@ impl std::error::Error for SchemaError {}
 /// A compiled schema document that checks JSON values.
 #[derive(Debug)]
 pub struct Parser {
-    /// Boxed so its nodes keep their addresses, which key `templates`.
+    /// Boxed so its nodes keep their addresses, which key `templates` and `unions`.
     document: Box<Document>,
     /// `isPattern` regexes by source, then flags.
     patterns: HashMap<String, HashMap<String, Regex>>,
     /// Template literal regexes by the address of their node in `document`.
     templates: HashMap<usize, Regex>,
+    /// Each union's candidate index, by the address of its node in `document`.
+    unions: HashMap<usize, CandidateIndex>,
 }
 
-/// Where a value failed, innermost segment first, and why.
-type Issue = (Vec<String>, Cow<'static, str>);
+/// Where a value failed, innermost segment first, and why: one entry, or one per member of a
+/// union that all failed.
+type Issue = Vec<(Vec<String>, Cow<'static, str>)>;
 
 /// What Effect's parser makes of a value.
 enum Parsed {
@@ -137,27 +160,34 @@ type Step<'n> = Result<(Parsed, &'n Representation), Issue>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Way {
     Decode,
-    /// Decoding inside a declaration's type parameters (`Option`, `Redacted`, ...). Effect checks
-    /// them in their encoded form first, so a `catchDecoding` there never sees a failure.
+    /// Decoding inside a declaration's type parameters (`Option`, `Redacted`, ...) or a node with
+    /// a decoding default. Effect checks them in their encoded form first, which has no
+    /// `catchDecoding`, so one there never sees a failure.
     DecodeDeclared,
     Encode,
 }
 
 fn invalid<T>(message: impl Into<Cow<'static, str>>) -> Result<T, Issue> {
-    Err((Vec::new(), message.into()))
+    Err(vec![(Vec::new(), message.into())])
 }
 
 fn report<T>(outcome: Result<T, Issue>) -> Result<T, SchemaError> {
-    outcome.map_err(|(path, message)| SchemaError::Invalid {
-        path: path.into_iter().rev().collect(),
-        message: message.into_owned(),
+    outcome.map_err(|issues| {
+        let issues = issues.into_iter().map(|(path, message)| SchemaIssue {
+            path: path.into_iter().rev().collect(),
+            message: message.into_owned(),
+        });
+        SchemaError::Invalid(issues.collect())
     })
 }
 
 fn at<T>(segment: impl FnOnce() -> String, outcome: Result<T, Issue>) -> Result<T, Issue> {
-    outcome.map_err(|(mut path, message)| {
-        path.push(segment());
-        (path, message)
+    outcome.map_err(|mut issues| {
+        let segment = segment();
+        for (path, _) in &mut issues {
+            path.push(segment.clone());
+        }
+        issues
     })
 }
 
@@ -168,16 +198,19 @@ impl Parser {
             document: Box::new(document),
             patterns: HashMap::new(),
             templates: HashMap::new(),
+            unions: HashMap::new(),
         };
         let Parser {
             document,
             patterns,
             templates,
+            unions,
         } = &mut parser;
         let mut prepare = Prepare {
             references: &document.references,
             patterns,
             templates,
+            unions,
         };
         prepare
             .node(&document.representation)
@@ -215,16 +248,16 @@ impl Parser {
         }
     }
 
-    /// The member of the root union that Effect picks for `value`: the first whose schema, checks
-    /// included, accepts it. `None` when the root is no union or no member accepts.
+    /// The member of the root union that Effect picks for `value`: the first candidate whose
+    /// schema, checks included, accepts it. `None` when the root is no union or no member accepts.
     pub fn union_member(&self, value: &Value) -> Option<usize> {
-        match self.resolve(&self.document.representation) {
-            Ok(Representation::Union { types, .. }) => self
-                .union_order(types, value)
-                .find(|(_, member)| self.parse(member, Some(value), Way::Decode).is_ok())
-                .map(|(index, _)| index),
-            _ => None,
-        }
+        let node = self.resolve(&self.document.representation).ok()?;
+        let Representation::Union { types, .. } = node else {
+            return None;
+        };
+        self.candidates(node, value)
+            .into_iter()
+            .find(|&index| self.parse(&types[index], Some(value), Way::Decode).is_ok())
     }
 
     fn resolve<'n>(&'n self, node: &'n Representation) -> Result<&'n Representation, String> {
@@ -244,22 +277,34 @@ impl Parser {
         }
     }
 
-    /// Union members in the order Effect's JSON codec tries them: members that decode a string to
-    /// a bigint come first (`toCodecJson` sorts them so), the rest keep their order.
-    fn union_order<'n>(
-        &'n self,
-        types: &'n [Representation],
-        value: &Value,
-    ) -> impl Iterator<Item = (usize, &'n Representation)> {
-        let is_bigint =
-            |member: &Representation| matches!(self.resolve(member), Ok(Representation::BigInt(_)));
-        let reorder = value.is_string() && types.iter().any(is_bigint);
-        let members = types.iter().enumerate();
-        let first = members
-            .clone()
-            .filter(move |(_, member)| reorder && is_bigint(member));
-        let rest = members.filter(move |(_, member)| !(reorder && is_bigint(member)));
-        first.chain(rest)
+    /// The members of `union` that `value` can be, in the order Effect's JSON codec tries them.
+    fn candidates(&self, union: &Representation, value: &Value) -> Vec<usize> {
+        self.unions
+            .get(&address(union))
+            .map(|index| index.candidates(value))
+            .unwrap_or_default()
+    }
+
+    /// Effect's issue for a value of the wrong type: the node's `message`, else what it expects.
+    fn mismatch<T>(&self, node: &Representation) -> Result<T, Issue> {
+        let message = node
+            .annotations()
+            .and_then(|annotations| annotations.get("message"));
+        match message.and_then(Value::as_str) {
+            Some(message) => invalid(message.to_string()),
+            None => invalid(format!(
+                "Expected {}",
+                ast::expected(&self.document.references, node)
+            )),
+        }
+    }
+
+    /// The node's value as it is, if `ok`; else Effect's issue for the wrong type.
+    fn same(&self, node: &Representation, ok: bool) -> Result<Parsed, Issue> {
+        match ok {
+            true => Ok(Parsed::Same),
+            false => self.mismatch(node),
+        }
     }
 
     fn parse(
@@ -279,8 +324,12 @@ impl Parser {
             Ok(node) => node,
             Err(message) => return invalid(message),
         };
+        let inner = match (way, node.decoding_default()) {
+            (Way::Decode, Some(_)) => Way::DecodeDeclared,
+            _ => way,
+        };
         let local = match input {
-            Some(value) => self.local(node, value, way),
+            Some(value) => self.local(node, value, inner),
             None => Ok((Parsed::Missing, node)),
         };
         if way == Way::Encode {
@@ -332,38 +381,47 @@ impl Parser {
             Representation::Reference { .. } | Representation::Suspend { .. } => {
                 unreachable!("resolved")
             }
-            Representation::Null(_) => same(value.is_null(), "Expected null"),
+            Representation::Null(_) => self.same(node, value.is_null()),
             Representation::Undefined(_) | Representation::Void(_) => match value.is_null() {
                 true if way != Way::Encode => Ok(Parsed::Undefined),
                 ok => same(ok, "Expected null"),
             },
-            Representation::Never(_) => invalid("Expected never"),
+            Representation::Never(_) => self.mismatch(node),
             Representation::Unknown(_) | Representation::Any(_) => Ok(Parsed::Same),
             Representation::ObjectKeyword(_) => {
                 same(value.is_object() || value.is_array(), "Expected object")
             }
-            Representation::String { .. } => same(value.is_string(), "Expected string"),
-            Representation::Number(_) => same(json_number(value).is_some(), "Expected number"),
-            Representation::Boolean(_) => same(value.is_boolean(), "Expected boolean"),
+            Representation::String { .. } => self.same(node, value.is_string()),
+            // Effect's JSON codec writes a number that may not be finite as a number or one of
+            // three strings, and one checked finite as a number only.
+            Representation::Number(_) => match (value, ast::is_plain_number(node)) {
+                (Value::Number(_), _) => Ok(Parsed::Same),
+                (_, true) => self.mismatch(node),
+                (Value::String(_), false) if json_number(value).is_some() => Ok(Parsed::Same),
+                (Value::String(_), false) => invalid(format!("Expected {}", ast::NON_FINITE)),
+                (_, false) => invalid(format!("Expected number | {}", ast::NON_FINITE)),
+            },
+            Representation::Boolean(_) => self.same(node, value.is_boolean()),
+            // Effect's JSON codec reads a bigint from a string, checked to spell one.
             Representation::BigInt(_) => match value.as_str() {
                 Some(text) if is_bigint_string(text) => Ok(match way {
                     Way::Encode => Parsed::Same,
                     _ => canonical_bigint(text).map_or(Parsed::Same, Parsed::Changed),
                 }),
-                _ => invalid("Expected a string representing a bigint"),
+                Some(_) => invalid("Expected a string representing a bigint"),
+                None => invalid("Expected string"),
             },
             Representation::Symbol(_) | Representation::UniqueSymbol { .. } => {
                 invalid("Expected symbol")
             }
-            Representation::Literal { literal, .. } => match literal_matches(literal, value) {
-                true => Ok(Parsed::Same),
-                false => invalid(format!("Expected {}", literal_display(literal))),
-            },
-            Representation::Enum { enums, .. } => same(
+            Representation::Literal { literal, .. } => {
+                self.same(node, literal_matches(literal, value))
+            }
+            Representation::Enum { enums, .. } => self.same(
+                node,
                 enums
                     .iter()
                     .any(|(_, literal)| literal_matches(literal, value)),
-                "Expected a value of the enum",
             ),
             Representation::TemplateLiteral { .. } => {
                 let matched = value.as_str().is_some_and(|text| {
@@ -373,16 +431,24 @@ impl Parser {
                 });
                 same(matched, "Expected a string matching the template literal")
             }
-            Representation::Arrays { elements, rest, .. } => {
-                self.arrays(elements, rest, value, way)
-            }
+            Representation::Arrays { elements, rest, .. } => match value.as_array() {
+                Some(items) => self.arrays(elements, rest, items, way),
+                None => self.mismatch(node),
+            },
             Representation::Objects {
                 property_signatures,
                 index_signatures,
                 ..
-            } => self.objects(property_signatures, index_signatures, value, way),
+            } => match value.as_object() {
+                // Effect's `Struct({})` takes any value but null, and keeps it as it is.
+                _ if property_signatures.is_empty() && index_signatures.is_empty() => {
+                    self.same(node, !value.is_null())
+                }
+                Some(object) => self.objects(property_signatures, index_signatures, object, way),
+                None => self.mismatch(node),
+            },
             Representation::Union { types, options, .. } => {
-                return self.union(types, options.as_ref(), value, way);
+                return self.union(node, types, options.as_ref(), value, way);
             }
             Representation::Declaration {
                 representation,
@@ -393,54 +459,55 @@ impl Parser {
         parsed.map(|parsed| (parsed, node))
     }
 
+    /// Effect's union: only the members the input can be are tried, and when every one fails,
+    /// each one's issue is reported, or what the union expects when the input can be none.
     fn union<'n>(
         &'n self,
+        node: &'n Representation,
         types: &'n [Representation],
         options: Option<&Value>,
         value: &Value,
         way: Way,
     ) -> Step<'n> {
         let one_of = options.is_some_and(|options| options["mode"] == "oneOf");
-        let mut first_error = None;
+        let candidates = self.candidates(node, value);
+        if candidates.is_empty() {
+            return self.mismatch(node);
+        }
+        let mut issues = Vec::new();
         let mut found = None;
-        for (_, member) in self.union_order(types, value) {
-            match self.step(member, Some(value), way) {
-                Ok(_) if found.is_some() => {
-                    return invalid("Expected exactly one member of the union to match");
-                }
+        for index in candidates {
+            match self.step(&types[index], Some(value), way) {
+                Ok(_) if found.is_some() => return invalid("Expected exactly one member to match"),
                 Ok(step) if one_of => found = Some(step),
                 Ok(step) => return Ok(step),
-                Err(error) => {
-                    first_error.get_or_insert(error);
-                }
+                Err(issue) => issues.extend(issue),
             }
         }
-        found.ok_or_else(|| first_error.unwrap_or_else(|| (Vec::new(), "Expected never".into())))
+        found.ok_or(issues)
     }
 
     fn arrays(
         &self,
         elements: &[Element],
         rest: &[Representation],
-        value: &Value,
+        items: &[Value],
         way: Way,
     ) -> Result<Parsed, Issue> {
-        let Some(items) = value.as_array() else {
-            return invalid("Expected array");
-        };
         let (fixed, len) = (elements.len(), items.len());
         let Some((rest_item, post)) = rest.split_first() else {
-            if len > fixed {
-                return at(|| fixed.to_string(), invalid("Unexpected key"));
-            }
             let mut out = Items::new(items);
             for (index, element) in elements.iter().enumerate() {
                 let parsed = self.parse(&element.ty, items.get(index), way);
                 out.push(
                     index,
                     element.is_optional,
-                    at(|| index.to_string(), parsed)?,
+                    at(|| self::index(index), parsed)?,
                 )?;
+            }
+            // Effect looks for excess items once the elements are done.
+            if len > fixed {
+                return at(|| index(fixed), invalid("Expected no excess property"));
             }
             return Ok(out.finish(way));
         };
@@ -455,7 +522,7 @@ impl Parser {
                 None => (rest_item, false),
             };
             let parsed = self.parse(item, items.get(index), way);
-            out.push(index, optional, at(|| index.to_string(), parsed)?)?;
+            out.push(index, optional, at(|| self::index(index), parsed)?)?;
         }
         Ok(out.finish(way))
     }
@@ -464,16 +531,9 @@ impl Parser {
         &self,
         properties: &[PropertySignature],
         indexes: &[IndexSignature],
-        value: &Value,
+        object: &Map<String, Value>,
         way: Way,
     ) -> Result<Parsed, Issue> {
-        // Effect's `Struct({})` takes any value but null, and keeps it as it is.
-        if properties.is_empty() && indexes.is_empty() {
-            return same(!value.is_null(), "Expected object | array");
-        }
-        let Some(object) = value.as_object() else {
-            return invalid("Expected object");
-        };
         // Slots are the properties, then the input's keys by position. `None` drops a key.
         let mut changes: Vec<(usize, Option<Value>)> = Vec::new();
         let mut taken = 0;
@@ -584,7 +644,7 @@ impl Parser {
         let parameter = |index: usize| {
             parameters
                 .get(index)
-                .ok_or_else(|| (Vec::new(), format!("{id} needs a type parameter").into()))
+                .ok_or_else(|| vec![(Vec::new(), format!("{id} needs a type parameter").into())])
         };
         match id {
             "effect/schema/Option" => {
@@ -642,7 +702,7 @@ impl Parser {
                 let mut out = Items::new(items);
                 for (index, value) in items.iter().enumerate() {
                     let parsed = self.parse(item, Some(value), way);
-                    out.push(index, false, at(|| index.to_string(), parsed)?)?;
+                    out.push(index, false, at(|| self::index(index), parsed)?)?;
                 }
                 Ok(out.finish(way))
             }
@@ -655,16 +715,16 @@ impl Parser {
                 for (index, entry) in entries.iter().enumerate() {
                     let pair = entry.as_array().filter(|pair| pair.len() == 2);
                     let Some(pair) = pair else {
-                        return at(|| index.to_string(), invalid("Expected [key, value]"));
+                        return at(|| self::index(index), invalid("Expected [key, value]"));
                     };
                     let mut entry_out = Items::new(pair);
                     for (side, schema) in [key, item].into_iter().enumerate() {
                         let parsed = at(
-                            || side.to_string(),
+                            || self::index(side),
                             self.parse(schema, Some(&pair[side]), way),
                         );
-                        let parsed = at(|| index.to_string(), parsed)?;
-                        at(|| index.to_string(), entry_out.push(side, false, parsed))?;
+                        let parsed = at(|| self::index(index), parsed)?;
+                        at(|| self::index(index), entry_out.push(side, false, parsed))?;
                     }
                     out.push(index, false, entry_out.finish(way))?;
                 }
@@ -687,6 +747,7 @@ impl Parser {
                 } => return invalid("custom check without a representation"),
                 Check::Filter {
                     representation: Some(representation),
+                    annotations,
                     ..
                 } => {
                     let name = representation
@@ -694,8 +755,21 @@ impl Parser {
                         .strip_prefix("effect/schema/")
                         .unwrap_or(&representation.id);
                     if !self.evaluate(name, &representation.payload, subject) {
-                        let expected = describe_check(name, &representation.payload);
-                        return invalid(format!("Expected {expected}"));
+                        // Effect's text: the check's `message`, else what it `expected`.
+                        let text = |key: &str| {
+                            let annotations = annotations.as_ref()?;
+                            annotations.get(key).and_then(Value::as_str)
+                        };
+                        return invalid(match (text("message"), text("expected")) {
+                            (Some(message), _) => message.to_string(),
+                            (None, Some(expected)) => format!("Expected {expected}"),
+                            (None, None) => {
+                                format!(
+                                    "Expected {}",
+                                    describe_check(name, &representation.payload)
+                                )
+                            }
+                        });
                     }
                 }
             }
@@ -753,8 +827,9 @@ impl Parser {
             ("isInt", Subject::Number(n)) => n.fract() == 0.0 && n.abs() <= MAX_SAFE_INTEGER,
             ("isGreaterThan", Subject::Number(n)) => *n > number("exclusiveMinimum"),
             ("isGreaterThanOrEqualTo", Subject::Number(n)) => *n >= number("minimum"),
-            ("isLessThan", Subject::Number(n)) => *n < number("exclusiveMaximum"),
-            ("isLessThanOrEqualTo", Subject::Number(n)) => *n <= number("maximum"),
+            // Effect's `Order.Number` puts `NaN` below every number. Bounds are always finite.
+            ("isLessThan", Subject::Number(n)) => n.is_nan() || *n < number("exclusiveMaximum"),
+            ("isLessThanOrEqualTo", Subject::Number(n)) => n.is_nan() || *n <= number("maximum"),
             ("isBetween", Subject::Number(n)) => {
                 let lower = match payload["exclusiveMinimum"].as_bool() == Some(true) {
                     true => *n > number("minimum"),
@@ -813,6 +888,7 @@ struct Prepare<'a> {
     references: &'a References,
     patterns: &'a mut HashMap<String, HashMap<String, Regex>>,
     templates: &'a mut HashMap<usize, Regex>,
+    unions: &'a mut HashMap<usize, CandidateIndex>,
 }
 
 impl Prepare<'_> {
@@ -867,6 +943,8 @@ impl Prepare<'_> {
                 for member in types {
                     self.node(member)?;
                 }
+                self.unions
+                    .insert(address(node), CandidateIndex::new(self.references, types));
             }
             Representation::Symbol(_) | Representation::UniqueSymbol { .. } => {
                 return Err("symbols have no JSON form Rust can share".into());
@@ -966,7 +1044,7 @@ impl<'v> Items<'v> {
                 return Ok(());
             }
         }
-        at(|| index.to_string(), invalid("Missing key"))
+        at(|| self::index(index), invalid("Missing key"))
     }
 
     /// The output, holding the input's items before `index` once something changed.
@@ -1038,10 +1116,9 @@ impl<'a> Subject<'a> {
 
 /// A parse that keeps the value as it is, if `ok`.
 fn same(ok: bool, message: &'static str) -> Result<Parsed, Issue> {
-    if ok {
-        Ok(Parsed::Same)
-    } else {
-        invalid(message)
+    match ok {
+        true => Ok(Parsed::Same),
+        false => invalid(message),
     }
 }
 
@@ -1094,6 +1171,10 @@ impl fmt::Write for StackText {
     }
 }
 
+fn index(index: usize) -> String {
+    format!("[{index}]")
+}
+
 fn quote(key: &str) -> String {
     format!("[{}]", serde_json::to_string(key).unwrap_or_default())
 }
@@ -1140,15 +1221,6 @@ fn same_value(left: &Value, right: &Value) -> bool {
                     .all(|(key, l)| right.get(key).is_some_and(|r| same_value(l, r)))
         }
         _ => left == right,
-    }
-}
-
-fn literal_display(literal: &LiteralValue) -> String {
-    match literal {
-        LiteralValue::String(text) => serde_json::to_string(text).unwrap_or_default(),
-        LiteralValue::Number(number) => number.to_string(),
-        LiteralValue::Boolean(boolean) => boolean.to_string(),
-        LiteralValue::Bigint(digits) => format!("{digits}n"),
     }
 }
 

@@ -4,7 +4,7 @@
 //! `{ "name", "json" }` lines and answers with Rust's decode-then-encode of each value.
 //! `schema_fixtures parse` reads `{ "document", "json", "encode" }` lines and answers whether
 //! Rust's parser takes the value, as a decoded input or as a value Rust sends, and the JSON it
-//! hands serde.
+//! hands serde, or why it rejects it. conformance/schema/differential.test.ts uses it too.
 
 // Users name this crate `rsfx` through the facade, and derive output does too.
 extern crate rsfx_core as rsfx;
@@ -142,14 +142,18 @@ fn main() {
                     serde_json::from_value(request["document"].clone()).unwrap();
                 let value: serde_json::Value =
                     serde_json::from_str(request["json"].as_str().unwrap()).unwrap();
-                let parser = schema::Parser::new(document).unwrap();
-                let result = match request["encode"].as_bool() == Some(true) {
-                    true => parser.validate(&value).map(|()| value),
-                    false => parser.decode(value),
-                };
-                let response = match result {
-                    Ok(value) => serde_json::json!({ "ok": true, "value": value }),
-                    Err(error) => serde_json::json!({ "error": error.to_string() }),
+                let response = match schema::Parser::new(document) {
+                    Err(error) => serde_json::json!({ "unsupported": error.to_string() }),
+                    Ok(parser) => {
+                        let result = match request["encode"].as_bool() == Some(true) {
+                            true => parser.validate(&value).map(|()| value),
+                            false => parser.decode(value),
+                        };
+                        match result {
+                            Ok(value) => serde_json::json!({ "ok": true, "value": value }),
+                            Err(error) => serde_json::json!({ "error": error.to_string() }),
+                        }
+                    }
                 };
                 println!("{response}");
             }

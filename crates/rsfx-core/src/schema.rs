@@ -18,6 +18,7 @@
 //! assert!(schema::decode::<User>(serde_json::json!({ "name": "" })).is_err());
 //! ```
 
+mod ast;
 pub mod check;
 pub mod codec;
 mod date_time;
@@ -36,7 +37,7 @@ use serde_json::Value;
 
 pub use codec::{Embedded, JsonCodec, generated};
 pub use date_time::DateTimeUtc;
-pub use parser::{Parser, SchemaError};
+pub use parser::{Parser, SchemaError, SchemaIssue};
 pub use representation::{
     Annotations, Check, Decoding, Document, IndexSignature, LiteralValue, MultiDocument,
     PropertySignature, References, Representation,
