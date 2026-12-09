@@ -515,7 +515,9 @@ impl Drop for InterruptOnDrop {
 }
 
 /// The values of a streaming call. Dropping it before it ends interrupts the call.
-pub struct RpcStream<A, E> {
+// Values are held as `Any` once decoded. Bounding `A` here, not only on the impls, implies the
+// bound wherever an `RpcStream<A, E>` is taken, so code generic over one need not repeat it.
+pub struct RpcStream<A: 'static, E> {
     inner: Arc<ClientInner>,
     state: Arc<Mutex<StreamState>>,
     /// The request, until the first poll sends it.
@@ -546,7 +548,6 @@ impl<A, E> RpcStream<A, E> {
 
 impl<A, E> Stream for RpcStream<A, E>
 where
-    A: 'static,
     E: serde::de::DeserializeOwned,
 {
     type Item = Result<A, RpcError<E>>;
