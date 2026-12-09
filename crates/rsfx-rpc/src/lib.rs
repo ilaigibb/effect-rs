@@ -21,6 +21,7 @@ pub use rsfx_http::Headers;
 pub use rsfx_macros::rpc;
 pub use rsfx_socket as socket;
 
+pub use protocol::relay::relay;
 pub use protocol::socket::{serve_socket, serve_socket_annotated};
 pub use rpc::{Rpc, RpcKind, Streaming, Unary};
 pub use rpc_client::{CallOptions, RpcClient, RpcError, RpcStream};

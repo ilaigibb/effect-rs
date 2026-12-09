@@ -4,16 +4,19 @@
 //!
 //! Serves websockets at /rpc and HTTP at /http on one ephemeral port and the raw socket protocol
 //! on another, then prints `{"port":N,"socketPort":M}`.
+//!
+//! `/relay` relays a websocket client to the same server over an in-process byte stream, as a
+//! proxy would: it drops `x-secret` and sets `x-user` on every request.
 
 #[path = "conformance/contract.rs"]
 mod contract;
 #[path = "conformance/handlers.rs"]
 mod handlers;
 
-use rsfx_rpc::http::http::Method;
-use rsfx_rpc::http::{HttpRouter, HttpServer};
-use rsfx_rpc::socket::SocketServer;
-use rsfx_rpc::{RpcSerialization, RpcServerOptions};
+use rsfx_rpc::http::http::{Method, Request, StatusCode};
+use rsfx_rpc::http::{Body, HttpRouter, HttpServer, WebSocketUpgrade, empty_response};
+use rsfx_rpc::socket::{Socket, SocketServer};
+use rsfx_rpc::{RpcSerialization, RpcServer, RpcServerOptions};
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
@@ -41,6 +44,38 @@ async fn main() -> std::io::Result<()> {
     let router = HttpRouter::new()
         .add(Method::GET, "/rpc", server.websocket_handler(serialization))
         .and_then(|router| router.add(Method::POST, "/http", server.http_handler(serialization)))
+        .and_then(|router| router.add(Method::GET, "/relay", relayed(server, serialization)))
         .expect("valid routes");
     HttpServer::from_listener(listener).serve(router).await
+}
+
+fn relayed(
+    server: RpcServer,
+    serialization: RpcSerialization,
+) -> impl Fn(Request<Body>) -> std::future::Ready<rsfx_rpc::http::http::Response<Body>> + Clone {
+    move |mut request: Request<Body>| {
+        let Some(upgrade) = WebSocketUpgrade::from_request(&mut request) else {
+            return std::future::ready(empty_response(StatusCode::BAD_REQUEST));
+        };
+        let server = server.clone();
+        std::future::ready(upgrade.accept(move |client| async move {
+            let (near, far) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(rsfx_rpc::serve_socket(
+                server,
+                Socket::from_stream(far),
+                RpcSerialization::Ndjson,
+            ));
+            rsfx_rpc::relay(
+                client,
+                serialization,
+                Socket::from_stream(near),
+                RpcSerialization::Ndjson,
+                |headers| {
+                    headers.remove("x-secret");
+                    headers.set("x-user", "relayed");
+                },
+            )
+            .await;
+        }))
+    }
 }
