@@ -31,14 +31,14 @@ Roughly in this order.
   1. Effect's built-in transformations (`NumberFromString`, `Trim`, `DateTimeFromString` and the rest), ported by hand once.
   2. A user's own small checks and transforms, from a small pure subset of TypeScript translated to Rust.
   3. Shared pure functions, imported into Rust with `import!` through the same translator.
+- **Sync with a Rust side.** `effect/eventlog` from Rust, so a Rust program keeps a synced copy while it is offline and catches up after. Amberite needs it: a Core's instances must show while that Core is offline.
 - **Workflows.** Rust runs the steps of an `effect/workflow` workflow, so a long job survives a crash.
 - **Static files.** `HttpStaticServer` and `Etag` in `rsfx::http`, for images and downloads.
 - **Docs for humans and agents.** `docs/user/rosetta.md`: each Effect idea next to how you write it in Rust with rsfx, with code that compiles.
-- **Warm worktrees.** A cold build is fast enough today that we do not seed or share build output. When it passes a minute, bring over Amberite's worktree setup, most likely as its own general tool.
 
 ## Fast Rust builds
 
-rustc is slow, and that is the biggest cost of choosing Rust. Beyond keeping our own generated code cheap, find out what makes an app's edit-to-run loop fast and make it the default for apps on rsfx: measure the Cranelift backend for dev builds, faster linkers, hot-patching, and how an app splits its crates. Start by measuring Amberite's loop.
+rustc is slow, and that is the biggest cost of choosing Rust. Beyond keeping our own generated code cheap, find out what makes an app's edit-to-run loop fast and make it the default for apps on rsfx: measure the Cranelift backend for dev builds, faster linkers, hot-patching, and how an app splits its crates. Start by measuring Amberite's loop. Theo's [lust](https://github.com/t3dotgg/lust-lang) checks a subset of Rust far faster than `cargo check`, but has no async, proc macros or `unsafe`, so it cannot build an app like Amberite yet. Sharing build output across worktrees, like Amberite's dev runner does, is its own project, not part of rsfx.
 
 ## Locked
 
@@ -60,7 +60,6 @@ rustc is slow, and that is the biggest cost of choosing Rust. Beyond keeping our
 ## Open
 
 - Does Rust report to Effect DevTools itself, or hand its spans to the TypeScript side to forward?
-- Does `effect/eventlog` need a Rust side? Only if a Rust program has to take part in sync.
 
 ## Test repos
 
