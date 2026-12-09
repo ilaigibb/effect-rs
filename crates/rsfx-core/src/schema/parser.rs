@@ -328,6 +328,21 @@ impl Parser {
             || matches!(self.resolve(node), Ok(Representation::Union { types, .. }) if types.iter().any(absent))
     }
 
+    /// The default `withDecodingDefault` gives a key that is `null`: Effect reads `null` as the
+    /// `undefined` beside the schema, unless an earlier member of the union takes `null` itself.
+    fn default_for_null<'a>(&'a self, node: &'a Representation) -> Option<&'a Value> {
+        let node = self.resolve(node).ok()?;
+        let (Decoding::Default(default), Representation::Union { types, .. }) =
+            (node.decoding()?, node)
+        else {
+            return None;
+        };
+        let taker = types
+            .iter()
+            .find(|member| self.check(member, &Value::Null, Way::Decode).is_ok())?;
+        matches!(self.resolve(taker), Ok(Representation::Undefined(_))).then_some(default)
+    }
+
     fn check(&self, node: &Representation, value: &Value, way: Way) -> Outcome {
         self.parse(node, value, way).map(drop)
     }
@@ -454,7 +469,8 @@ impl Parser {
                 false => Ok(out.finish(value)),
             };
         };
-        let fixed = elements.len();
+        // Missing required elements failed above, so only optional ones can be short here.
+        let fixed = elements.len().min(items.len());
         if items.len() < fixed + post.len() {
             return at(items.len().to_string(), invalid("Missing key"));
         }
@@ -500,6 +516,12 @@ impl Parser {
             let item = object.get(&key);
             taken += usize::from(item.is_some());
             match item {
+                Some(Value::Null)
+                    if way == Way::Decode
+                        && let Some(default) = self.default_for_null(&property.ty) =>
+                {
+                    changes.push((slot, Some(default.clone())))
+                }
                 Some(item) => match self.parse(&property.ty, item, way) {
                     Ok(Cow::Owned(parsed)) => changes.push((slot, Some(parsed))),
                     Ok(Cow::Borrowed(_)) => {}

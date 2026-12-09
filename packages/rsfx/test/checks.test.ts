@@ -34,6 +34,7 @@ const Note = Schema.Struct({
     Schema.String.check(Schema.isMinLength(2)).pipe(Schema.catchDecoding(() => Effect.succeedNone)),
   ),
 });
+const Defaulted = Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("d")));
 const LenientOpens = Schema.NullOr(Schema.Struct({ openedAt: Schema.Finite })).pipe(
   Schema.catchDecoding(() => Effect.succeedSome(null)),
 );
@@ -90,6 +91,29 @@ const cases: Record<string, ReadonlyArray<Case>> = {
     { schema: Schema.Uint8Array.check(Schema.isMinLength(4)), json },
     { schema: Schema.Uint8Array.check(Schema.isBetweenLength(3, 3)), json },
   ]),
+  // `withDecodingDefault` reads `null` as a missing key, unless the schema takes `null` itself.
+  withDecodingDefault: [
+    { schema: Schema.Struct({ a: Defaulted }), json: '{"a": null}' },
+    {
+      schema: Schema.Array(Schema.Struct({ a: Defaulted })).check(Schema.isUnique()),
+      json: '[{"a": null}, {"a": "d"}]',
+    },
+    {
+      schema: Schema.Struct({
+        a: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed("d"))),
+      }),
+      json: '{"a": null}',
+    },
+  ],
+  // An optional element may be missing before a rest.
+  optionalElements: [
+    {
+      schema: Schema.TupleWithRest(Schema.Tuple([Schema.optionalKey(Schema.String)]), [
+        Schema.Number,
+      ]),
+      json: "[]",
+    },
+  ],
   // A node's checks see its decoded value: excess and unmatched keys dropped, fallbacks and
   // defaults applied.
   decodedChecks: [
