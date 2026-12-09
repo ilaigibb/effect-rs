@@ -1,5 +1,6 @@
 // Stands in for a Rust program in test mode, so RustProgram's own tests need no cargo build:
 //   serve        serves `Echo`, says where it listens, and exits once its stdin closes
+//   frames       like serve, but says it takes `Rsfx` frames, as a `testing` build does
 //   stubborn     like serve, but keeps running after its stdin closes
 //   silent       never says where it listens
 //   crash-early  writes to stderr and exits with code 3 before it listens
@@ -42,7 +43,7 @@ Effect.gen(function* () {
   if (!("port" in server.address)) return yield* Effect.die("expected a TCP address");
   if (mode !== "silent") {
     const address = `127.0.0.1:${server.address.port}`;
-    console.log(JSON.stringify({ rsfx: "listening", address }));
+    console.log(JSON.stringify({ rsfx: "listening", address, frames: mode === "frames" }));
   }
   yield* Effect.promise(() => stdinClosed);
   if (mode === "stubborn") return yield* Effect.never;

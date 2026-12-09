@@ -1,6 +1,7 @@
 import { NodeServices } from "@effect/platform-node";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
+import { RpcSerialization } from "effect/rpc";
 import { join } from "node:path";
 import { RustProgram } from "../../src/testing/index.ts";
 import { Echo } from "./fixtures/echo.ts";
@@ -48,6 +49,14 @@ describe("RustProgram", { timeout: 30_000 }, () => {
       const echo = yield* program("serve");
       const message = failure(yield* Effect.exit(echo.settle));
       assert.include(message, "node cannot settle: it is not built with rsfx's `testing` feature");
+    }),
+  );
+
+  it.effect("fails to start a testing build on a serialization that drops its frames", () =>
+    Effect.gen(function* () {
+      const serialization = RpcSerialization.layerNdJsonRpc();
+      const message = failure(yield* Effect.exit(program("frames", { serialization })));
+      assert.include(message, "whose `Rsfx` frames its serialization drops");
     }),
   );
 

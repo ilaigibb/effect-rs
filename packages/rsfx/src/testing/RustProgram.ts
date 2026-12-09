@@ -266,6 +266,18 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   yield* launchOnce;
   yield* Effect.addFinalizer(() => Effect.orDie(stop));
 
+  const serialization = yield* Layer.build(
+    options.serialization ?? RpcSerialization.layerJson,
+  ).pipe(Effect.map(Context.get(RpcSerialization.RpcSerialization)));
+  if (frames && !carriesFrames(serialization)) {
+    return yield* Effect.fail(
+      fail(
+        "is built with rsfx's `testing` feature, whose `Rsfx` frames its serialization drops. " +
+          "Use `RpcSerialization.layerJson` or `layerNdjson`, or turn the feature off",
+      ),
+    );
+  }
+
   // The test's side of rsfx::testing: `RsfxNow` before anything the program could read the time
   // for, a sleep on the test's clock for each `RsfxSleep`, and `RsfxSettle` rounds.
   let sentNow: number | undefined;
@@ -299,7 +311,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       RpcClient.layerProtocolSocket({ retryPolicy: Schedule.spaced("20 millis") }).pipe(
         Layer.provide(Socket.layerWebSocket(Effect.sync(() => `ws://${address}${path}`))),
         Layer.provide(Socket.layerWebSocketConstructorGlobal),
-        Layer.provide(options.serialization ?? RpcSerialization.layerJson),
+        Layer.provide(Layer.succeed(RpcSerialization.RpcSerialization, serialization)),
         Layer.provide(Layer.succeed(RpcClient.ConnectionHooks, hooks)),
       ),
     ),
@@ -545,6 +557,16 @@ const onRealTime = <A, E, R>(layer: Layer.Layer<A, E, R>): Layer.Layer<A, E, R> 
   );
 
 const isTestClock = (clock: Clock.Clock): clock is TestClock.TestClock => "withLive" in clock;
+
+/** Whether a frame survives `serialization`. Effect's JSON-RPC ones drop a message they don't know. */
+const carriesFrames = (serialization: RpcSerialization.RpcSerialization["Service"]) => {
+  const encoded = serialization.makeUnsafe().encode({ _tag: "RsfxNow", now: 0 });
+  if (encoded === undefined) return false;
+  return serialization
+    .makeUnsafe()
+    .decode(encoded)
+    .some((message) => (message as { readonly _tag?: unknown })._tag === "RsfxNow");
+};
 
 /** A process starts and stops in real time, which a `TestClock` must not hold back. */
 const realSleep = (input: Duration.Input) =>
