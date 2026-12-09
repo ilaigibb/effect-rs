@@ -19,7 +19,7 @@ tls = ["websocket", "dep:rustls", "dep:webpki-roots", "tokio-tungstenite/rustls-
 bytes = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 thiserror = "2"
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "rt"] }
 tokio-util = { workspace = true, features = ["io"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = [
   "connect",

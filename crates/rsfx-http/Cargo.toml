@@ -22,13 +22,14 @@ hyper = [
 ]
 # Websocket upgrades, as `HttpServerRequest.upgrade`.
 websocket = ["hyper", "dep:rsfx-socket", "rsfx-socket/websocket"]
-# `https://` for the client, trusting the Mozilla roots unless given a rustls config.
-tls = ["hyper", "dep:hyper-rustls", "dep:rustls"]
+# `https://` for the client, trusting the Mozilla roots unless given a rustls config, and `wss://`
+# with `websocket`.
+tls = ["hyper", "dep:hyper-rustls", "dep:rustls", "rsfx-socket?/tls"]
 
 [dependencies]
 http.workspace = true
 rsfx.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt"] }
 
 bytes = { workspace = true, optional = true }
 futures-core = { workspace = true, optional = true }

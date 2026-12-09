@@ -41,8 +41,8 @@ arbitrary = ["rsfx-core/arbitrary"]
 # `rsfx::testing::roundtrip`, which proves every imported type survives Rust to Effect and back.
 # For tests: turn it on in `[dev-dependencies]`.
 roundtrip = ["import", "arbitrary", "rsfx-ts/roundtrip"]
-# `https://` and `wss://` clients.
-tls = ["websocket", "rsfx-http/tls", "rsfx-socket/tls", "rsfx-rpc?/tls"]
+# `https://` clients with `http`, and `wss://` ones with `websocket`. It turns neither on.
+tls = ["rsfx-http?/tls"]
 
 [dependencies]
 rsfx-core.workspace = true

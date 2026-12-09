@@ -14,12 +14,12 @@ default = []
 http = ["rsfx-http/hyper"]
 # RPC over websockets. Serving them takes an HTTP upgrade, so this turns on `http` too.
 websocket = ["http", "rsfx-http/websocket", "rsfx-socket/websocket"]
-# `https://` and `wss://` clients.
-tls = ["websocket", "rsfx-http/tls", "rsfx-socket/tls"]
+# `https://` clients, and `wss://` ones with `websocket`.
+tls = ["rsfx-http/tls"]
 # Lets an `rsfx/testing` test drive the program's clock and wait until it is idle, in test mode.
 testing = ["rsfx/testing"]
 # Runs the tests of RPC over real QUIC streams, as Amberite's `connect` carries it, and over TLS.
-transport-tests = ["tls", "dep:quinn", "dep:rcgen"]
+transport-tests = ["tls", "websocket", "dep:quinn", "dep:rcgen"]
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
@@ -31,7 +31,7 @@ rsfx-socket.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror = "2"
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
 

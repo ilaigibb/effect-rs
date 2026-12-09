@@ -13,8 +13,7 @@ description = "The Rust copy of the TypeScript contracts a workspace imports wit
 roundtrip = ["rsfx/arbitrary", "dep:serde_json"]
 
 [dependencies]
-# `codegen` matches rsfx-build's rsfx, so cargo builds rsfx once for the build script and the crate.
-rsfx = { workspace = true, features = ["codegen"] }
+rsfx.workspace = true
 # Imported RPC groups implement its traits. Users turn on its transports in their own dependency.
 rsfx-rpc.workspace = true
 rsfx-macros.workspace = true
