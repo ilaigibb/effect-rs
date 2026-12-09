@@ -6,8 +6,8 @@
 //! nullable key, a failed check).
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use super::js_regex::JsRegex as Regex;
@@ -106,12 +106,14 @@ impl std::error::Error for SchemaError {}
 /// A compiled schema document that checks JSON values.
 #[derive(Debug)]
 pub struct Parser {
-    /// Boxed so its nodes keep their addresses, which key `templates`.
+    /// Boxed so its nodes keep their addresses, which key `templates` and `bigint_unions`.
     document: Box<Document>,
     /// `isPattern` regexes by source, then flags.
     patterns: HashMap<String, HashMap<String, Regex>>,
     /// Template literal regexes by the address of their node in `document`.
     templates: HashMap<usize, Regex>,
+    /// The unions with a bigint member, by the address of their members, which Effect reorders.
+    bigint_unions: HashSet<usize>,
 }
 
 /// Where a value failed, innermost segment first, and why.
@@ -168,16 +170,19 @@ impl Parser {
             document: Box::new(document),
             patterns: HashMap::new(),
             templates: HashMap::new(),
+            bigint_unions: HashSet::new(),
         };
         let Parser {
             document,
             patterns,
             templates,
+            bigint_unions,
         } = &mut parser;
         let mut prepare = Prepare {
             references: &document.references,
             patterns,
             templates,
+            bigint_unions,
         };
         prepare
             .node(&document.representation)
@@ -220,11 +225,36 @@ impl Parser {
     pub fn union_member(&self, value: &Value) -> Option<usize> {
         match self.resolve(&self.document.representation) {
             Ok(Representation::Union { types, .. }) => self
-                .union_order(types, value)
+                .union_order(types)
                 .find(|(_, member)| self.parse(member, Some(value), Way::Decode).is_ok())
                 .map(|(index, _)| index),
             _ => None,
         }
+    }
+
+    /// A parser over `references` for [`Parser::reads_null_as_undefined`], which needs none of
+    /// the regexes [`Parser::new`] compiles.
+    #[cfg(feature = "codegen")]
+    pub(crate) fn unprepared(references: References) -> Self {
+        Parser {
+            document: Box::new(Document {
+                representation: Representation::union(Vec::new()),
+                references,
+            }),
+            patterns: HashMap::new(),
+            templates: HashMap::new(),
+            bigint_unions: HashSet::new(),
+        }
+    }
+
+    /// Whether Effect decodes a present `null` for `node` as `undefined`, which only an
+    /// `Undefined` member takes, rather than as a value of `node`'s other members.
+    #[cfg(feature = "codegen")]
+    pub(crate) fn reads_null_as_undefined(&self, node: &Representation) -> bool {
+        matches!(
+            self.parse(node, Some(&Value::Null), Way::Decode),
+            Ok(Parsed::Undefined)
+        )
     }
 
     fn resolve<'n>(&'n self, node: &'n Representation) -> Result<&'n Representation, String> {
@@ -244,22 +274,27 @@ impl Parser {
         }
     }
 
-    /// Union members in the order Effect's JSON codec tries them: members that decode a string to
-    /// a bigint come first (`toCodecJson` sorts them so), the rest keep their order.
+    /// Union members in the order Effect's JSON codec tries them: bigint members first
+    /// (`toCodecJson` sorts them so), the rest in their order.
     fn union_order<'n>(
         &'n self,
         types: &'n [Representation],
-        value: &Value,
     ) -> impl Iterator<Item = (usize, &'n Representation)> {
-        let is_bigint =
-            |member: &Representation| matches!(self.resolve(member), Ok(Representation::BigInt(_)));
-        let reorder = value.is_string() && types.iter().any(is_bigint);
+        let reorder = self.bigint_unions.contains(&(types.as_ptr() as usize));
+        let is_bigint = move |member: &Representation| {
+            reorder && matches!(self.resolve(member), Ok(Representation::BigInt(_)))
+        };
         let members = types.iter().enumerate();
-        let first = members
-            .clone()
-            .filter(move |(_, member)| reorder && is_bigint(member));
-        let rest = members.filter(move |(_, member)| !(reorder && is_bigint(member)));
+        let first = members.clone().filter(move |(_, member)| is_bigint(member));
+        let rest = members.filter(move |(_, member)| !is_bigint(member));
         first.chain(rest)
+    }
+
+    /// Whether a key or element the encoded form may leave out is required once decoded: a
+    /// decoding default makes it so, and then a `catchDecoding` that leaves it out fails.
+    fn defaulted(&self, node: &Representation) -> bool {
+        self.resolve(node)
+            .is_ok_and(|node| node.decoding_default().is_some())
     }
 
     fn parse(
@@ -403,7 +438,7 @@ impl Parser {
         let one_of = options.is_some_and(|options| options["mode"] == "oneOf");
         let mut first_error = None;
         let mut found = None;
-        for (_, member) in self.union_order(types, value) {
+        for (_, member) in self.union_order(types) {
             match self.step(member, Some(value), way) {
                 Ok(_) if found.is_some() => {
                     return invalid("Expected exactly one member of the union to match");
@@ -438,7 +473,7 @@ impl Parser {
                 let parsed = self.parse(&element.ty, items.get(index), way);
                 out.push(
                     index,
-                    element.is_optional,
+                    element.is_optional && !self.defaulted(&element.ty),
                     at(|| index.to_string(), parsed)?,
                 )?;
             }
@@ -450,7 +485,10 @@ impl Parser {
         let mut out = Items::new(items);
         for index in 0..end {
             let (item, optional) = match elements.get(index) {
-                Some(element) => (&element.ty, element.is_optional),
+                Some(element) => (
+                    &element.ty,
+                    element.is_optional && !self.defaulted(&element.ty),
+                ),
                 None if index >= tail => (&post[index - tail], false),
                 None => (rest_item, false),
             };
@@ -483,7 +521,7 @@ impl Parser {
             taken += usize::from(item.is_some());
             let parsed = at(|| quote(&key), self.parse(&property.ty, item, way))?;
             match (parsed, item) {
-                (Parsed::Missing, _) if !property.is_optional => {
+                (Parsed::Missing, _) if !property.is_optional || self.defaulted(&property.ty) => {
                     return at(|| quote(&key), invalid("Missing key"));
                 }
                 (Parsed::Missing, Some(_)) => changes.push((slot, None)),
@@ -813,6 +851,7 @@ struct Prepare<'a> {
     references: &'a References,
     patterns: &'a mut HashMap<String, HashMap<String, Regex>>,
     templates: &'a mut HashMap<usize, Regex>,
+    bigint_unions: &'a mut HashSet<usize>,
 }
 
 impl Prepare<'_> {
@@ -867,6 +906,9 @@ impl Prepare<'_> {
                 for member in types {
                     self.node(member)?;
                 }
+                if types.iter().any(|member| self.is_bigint(member)) {
+                    self.bigint_unions.insert(types.as_ptr() as usize);
+                }
             }
             Representation::Symbol(_) | Representation::UniqueSymbol { .. } => {
                 return Err("symbols have no JSON form Rust can share".into());
@@ -874,6 +916,19 @@ impl Prepare<'_> {
             _ => {}
         }
         Ok(())
+    }
+
+    fn is_bigint<'n>(&'n self, mut node: &'n Representation) -> bool {
+        loop {
+            match node {
+                Representation::Reference { reference } => match self.references.get(reference) {
+                    Some(target) => node = target,
+                    None => return false,
+                },
+                Representation::Suspend { thunk, .. } => node = thunk,
+                other => return matches!(other, Representation::BigInt(_)),
+            }
+        }
     }
 
     fn check(&mut self, check: &Check) -> Result<(), String> {
@@ -1167,20 +1222,20 @@ fn is_bigint_string(text: &str) -> bool {
 /// Compares two decimal integer strings by value.
 pub(crate) fn compare_bigint(left: &str, right: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
-    let split = |text: &str| -> (bool, String) {
+    fn split(text: &str) -> (bool, &str) {
         let (negative, digits) = match text.strip_prefix('-') {
             Some(digits) => (true, digits),
             None => (false, text),
         };
         let digits = digits.trim_start_matches('0');
-        (negative && !digits.is_empty(), digits.to_string())
-    };
+        (negative && !digits.is_empty(), digits)
+    }
     let (left_negative, left_digits) = split(left);
     let (right_negative, right_digits) = split(right);
     let magnitude = left_digits
         .len()
         .cmp(&right_digits.len())
-        .then_with(|| left_digits.cmp(&right_digits));
+        .then_with(|| left_digits.cmp(right_digits));
     match (left_negative, right_negative) {
         (false, true) => Ordering::Greater,
         (true, false) => Ordering::Less,
