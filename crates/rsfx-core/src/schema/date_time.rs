@@ -28,8 +28,9 @@ impl DateTimeUtc {
         self.epoch_millis
     }
 
+    /// The current time from [`crate::clock::now`], as Effect's `DateTime.now` reads its `Clock`.
     pub fn now() -> Self {
-        let since_epoch = std::time::SystemTime::now()
+        let since_epoch = crate::clock::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
         Self {
