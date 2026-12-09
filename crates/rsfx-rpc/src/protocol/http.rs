@@ -286,11 +286,20 @@ async fn exchange(
     };
     let mut body = response.into_body();
     if serialization.includes_framing() {
+        // A character may be split across chunks. Effect decodes them as one stream and never
+        // flushes the rest, which could only end a line the parser would never finish.
+        let mut partial = Vec::new();
         while let Some(chunk) = body.chunk().await {
-            let chunk = chunk.map_err(|e| connect(&e))?;
+            partial.extend_from_slice(&chunk.map_err(|e| connect(&e))?);
+            let complete = match std::str::from_utf8(&partial) {
+                Err(error) if error.error_len().is_none() => error.valid_up_to(),
+                _ => partial.len(),
+            };
+            let rest = partial.split_off(complete);
             let messages = parser
-                .decode(&String::from_utf8_lossy(&chunk))
+                .decode(&String::from_utf8_lossy(&partial))
                 .map_err(decode_error)?;
+            partial = rest;
             deliver(messages, &mut pending);
         }
     } else {

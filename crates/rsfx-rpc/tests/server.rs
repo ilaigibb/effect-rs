@@ -1,4 +1,4 @@
-//! Server features Effect has that the conformance contract does not exercise.
+//! Server and client features Effect has that the conformance contract does not exercise.
 
 use rsfx_rpc::{
     RpcClient, RpcContext, RpcError, RpcMiddleware, RpcServer, RpcServerOptions, rpc, rpc_group,
@@ -242,4 +242,30 @@ async fn transports_annotate_their_clients() {
     ));
     let socket = RpcClient::<Callers>::socket(Socket::from_stream(near), RpcSerialization::Ndjson);
     assert_eq!(socket.call(WhoCalls {}).await, Ok("quic-peer".to_owned()));
+}
+
+/// A streamed HTTP reply may split a character across chunks; Effect decodes them as one text.
+#[tokio::test]
+async fn an_http_reply_split_inside_a_character_decodes_whole() {
+    use rsfx_rpc::RpcSerialization;
+    use rsfx_rpc::http::http::{Method, Request, Response};
+    use rsfx_rpc::http::{Body, Bytes, HttpRouter, HttpServer};
+
+    let reply = r#"{"_tag":"Exit","requestId":0,"exit":{"_tag":"Success","value":"é"}}
+"#;
+    let split = reply.find('é').unwrap() + 1;
+    let chunks = [&reply.as_bytes()[..split], &reply.as_bytes()[split..]]
+        .map(|chunk| Ok::<_, std::convert::Infallible>(Bytes::copy_from_slice(chunk)));
+    let handler = move |_: Request<Body>| {
+        let body = Body::stream(futures_util::stream::iter(chunks.clone()));
+        std::future::ready(Response::new(body))
+    };
+    let router = HttpRouter::new().add(Method::POST, "/", handler).unwrap();
+    let http = HttpServer::bind("127.0.0.1:0").await.unwrap();
+    let address = http.local_addr().unwrap();
+    tokio::spawn(http.serve(router));
+    let client =
+        RpcClient::<Notes>::http(&format!("http://{address}/"), RpcSerialization::Ndjson).unwrap();
+    let note = client.call(GetNote { id: "a".into() }).await;
+    assert_eq!(note, Ok("é".to_owned()));
 }
