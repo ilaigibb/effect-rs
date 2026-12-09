@@ -7,7 +7,7 @@ use tokio::sync::watch;
 use crate::testing;
 
 /// Resolves once the program is asked to stop: on Ctrl-C, or in [test mode](testing::is_enabled)
-/// when the test closes the program's stdin, which is how `@rsfx/testing` stops it on every
+/// when the test closes the program's stdin, which is how `rsfx/testing` stops it on every
 /// platform. Stop serving, then wait for cleanup, such as `RpcServer::shutdown`:
 ///
 /// ```ignore

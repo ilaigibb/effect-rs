@@ -7,7 +7,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
-import { RustProgram } from "@rsfx/testing";
+import { RustProgram } from "rsfx/testing";
 import { DateTime, Deferred, Effect, Schema, type Scope, Stream } from "effect";
 import { RpcClient } from "effect/rpc";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";

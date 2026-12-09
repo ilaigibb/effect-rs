@@ -1,7 +1,7 @@
 {
   "name": "rsfx",
   "version": "0.1.0",
-  "description": "The TypeScript half of rsfx, the bridge between Rust and Effect: the codegen behind `rsfx::import!`.",
+  "description": "The TypeScript half of rsfx, the bridge between Rust and Effect: the codegen behind `rsfx::import!`, and test helpers for Rust programs.",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
@@ -17,11 +17,13 @@
   ],
   "type": "module",
   "exports": {
-    "./codegen": "./src/codegen/index.ts"
+    "./codegen": "./src/codegen/index.ts",
+    "./testing": "./src/testing/index.ts"
   },
   "publishConfig": {
     "exports": {
-      "./codegen": "./dist/codegen/index.js"
+      "./codegen": "./dist/codegen/index.js",
+      "./testing": "./dist/testing/index.js"
     }
   },
   "scripts": {
@@ -31,7 +33,13 @@
   },
   "dependencies": {
     "effect": "4.2.0",
-    "esbuild": "0.25.12"
+    "esbuild": "0.28.2"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "4.2.0",
+    "@effect/vitest": "4.2.0",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
+    "vitest": "5.1.2"
   },
   "engines": {
     "node": ">=22.18"

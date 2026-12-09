@@ -1,6 +1,6 @@
 //! `effect/testing` for Rust: how a program behaves while a TypeScript test drives it.
 //!
-//! `@rsfx/testing`'s `RustProgram` starts a program with `RSFX_TEST=1`, which turns test mode on.
+//! `rsfx/testing`'s `RustProgram` starts a program with `RSFX_TEST=1`, which turns test mode on.
 //! The program then tells the test where it listens, and stops when the test closes its stdin
 //! (see [`shutdown_signal`](crate::shutdown_signal)).
 

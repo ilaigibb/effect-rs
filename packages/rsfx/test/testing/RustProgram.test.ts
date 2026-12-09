@@ -2,7 +2,7 @@ import { NodeServices } from "@effect/platform-node";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { join } from "node:path";
-import { RustProgram } from "../src/index.ts";
+import { RustProgram } from "../../src/testing/index.ts";
 import { Echo } from "./fixtures/echo.ts";
 
 // `it.effect` runs on a TestClock, which never moves here: starting and stopping keep real time.
