@@ -159,8 +159,9 @@ impl Parser {
     }
 
     /// Effect's decoded form of an accepted value: its decoder's checks, then keys the schema does
-    /// not declare are dropped, as Effect drops excess properties. Serde then sees only what Effect
-    /// would have kept, so its stricter shapes (externally tagged enums) agree with Effect.
+    /// not declare are dropped, as Effect drops excess properties, and `catchDecoding` stands in
+    /// for what fails. Serde then sees only what Effect would have kept, so its stricter shapes
+    /// (externally tagged enums) and its codecs, which skip checks, agree with Effect.
     pub fn decode(&self, value: &Value) -> Result<Value, SchemaError> {
         report(self.check(&self.document.representation, value, Way::Decode))?;
         Ok(self.strip(&self.document.representation, value))
@@ -170,6 +171,14 @@ impl Parser {
         let Ok(node) = self.resolve(node) else {
             return value.clone();
         };
+        if let Some(Decoding::Fallback(fallback)) = node.decoding()
+            && self
+                .structure(node, value, Way::Decode)
+                .and_then(|()| self.checks(node, value))
+                .is_err()
+        {
+            return fallback.clone();
+        }
         match (node, value) {
             (
                 Representation::Objects {
@@ -185,7 +194,12 @@ impl Parser {
                         .iter()
                         .find(|property| property.name.as_json_key() == *key)
                     {
-                        out.insert(key.clone(), self.strip(&property.ty, item));
+                        let left_out = property.is_optional
+                            && self.leaves_out(&property.ty)
+                            && self.check(&property.ty, item, Way::Decode).is_err();
+                        if !left_out {
+                            out.insert(key.clone(), self.strip(&property.ty, item));
+                        }
                         continue;
                     }
                     let key_value = Value::String(key.clone());

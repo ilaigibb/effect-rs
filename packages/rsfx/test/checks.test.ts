@@ -1,6 +1,7 @@
 // Rust's schema parser against real Effect: for each schema and JSON text, Rust takes the value
 // exactly when Effect's `toCodecJson` codec does, decoding what arrives and encoding what Rust
-// sends. The text is the same on both sides, so `1.0` and `-0` reach Rust as written.
+// sends. A decoded value reaches serde as Effect's decoded value encodes again. The text is the
+// same on both sides, so `1.0` and `-0` reach Rust as written.
 
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
@@ -28,6 +29,14 @@ const StoredTags = Schema.Array(Schema.String.check(Schema.isMinLength(1))).pipe
 const Pinned = Schema.Struct({
   pinned: Schema.optionalKey(Schema.Boolean.pipe(Schema.catchDecoding(() => Effect.succeedNone))),
 });
+const Note = Schema.Struct({
+  note: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(2)).pipe(Schema.catchDecoding(() => Effect.succeedNone)),
+  ),
+});
+const LenientOpens = Schema.NullOr(Schema.Struct({ openedAt: Schema.Finite })).pipe(
+  Schema.catchDecoding(() => Effect.succeedSome(null)),
+);
 
 const cases: Record<string, ReadonlyArray<Case>> = {
   isBase64Url: text(Schema.isBase64Url(), "a", "abcde", "ab=", "abc", "ab==", "abcd"),
@@ -58,11 +67,19 @@ const cases: Record<string, ReadonlyArray<Case>> = {
     { schema: StoredTags, json: "[1]" },
     { schema: Pinned, json: '{"pinned": 5}', encode: true },
     { schema: Pinned, json: '{"pinned": 5}' },
+    // A value that fails only a check decodes to the fallback, or leaves its key out.
+    { schema: StoredTags, json: '[""]' },
+    { schema: Note, json: '{"note": "x"}' },
+    { schema: Note, json: '{"note": "xy"}' },
+    { schema: LenientOpens, json: '{"openedAt": "NaN"}' },
   ],
 };
 
-/** Whether Rust's parser takes each value. */
-function rustTakes(all: ReadonlyArray<Case>): Array<boolean> {
+/** What a codec makes of a value: `undefined` when it rejects it, else the JSON text it hands on. */
+type Outcome = string | undefined;
+
+/** Whether Rust's parser takes each value, and what it hands serde. */
+function rustTakes(all: ReadonlyArray<Case>): Array<Outcome> {
   const input = all.map(({ schema, json, encode }) => {
     const exported = toExport([{ name: "Checked", schema }]);
     const document = {
@@ -79,20 +96,32 @@ function rustTakes(all: ReadonlyArray<Case>): Array<boolean> {
   return output
     .trim()
     .split("\n")
-    .map((line) => (JSON.parse(line) as { ok?: boolean }).ok === true);
+    .map((line) => {
+      const response = JSON.parse(line) as { ok?: boolean; value?: unknown };
+      return response.ok === true ? JSON.stringify(response.value) : undefined;
+    });
 }
 
-function effectTakes({ schema, json, encode }: Case): boolean {
+/** Whether Effect takes the value. A decoded value is encoded again, the form Rust hands serde. */
+function effectTakes({ schema, json, encode }: Case): Outcome {
   const codec = Schema.toCodecJson(schema as Schema.Codec<unknown, unknown>);
-  const run = encode === true ? Schema.encodeUnknownExit(codec) : Schema.decodeUnknownExit(codec);
-  return Exit.isSuccess(run(JSON.parse(json)));
+  const value: unknown = JSON.parse(json);
+  if (encode === true) {
+    return Exit.isSuccess(Schema.encodeUnknownExit(codec)(value))
+      ? JSON.stringify(value)
+      : undefined;
+  }
+  const decoded = Schema.decodeUnknownExit(codec)(value);
+  if (Exit.isFailure(decoded)) return undefined;
+  const encoded = Schema.encodeUnknownExit(codec)(decoded.value);
+  return Exit.isSuccess(encoded) ? JSON.stringify(encoded.value) : undefined;
 }
 
 describe("Rust's parser takes what Effect takes", () => {
   const all = Object.entries(cases).flatMap(([name, list]) =>
     list.map((entry) => ({ name, ...entry })),
   );
-  let rust: Array<boolean>;
+  let rust: Array<Outcome>;
 
   it.each(Object.keys(cases))(
     "%s",
@@ -102,7 +131,8 @@ describe("Rust's parser takes what Effect takes", () => {
         .map((entry, index) => ({ ...entry, effect: effectTakes(entry), rust: rust[index] }))
         .filter((entry) => entry.name === name && entry.effect !== entry.rust)
         .map(
-          ({ json, encode, effect }) => `${encode ? "encode" : "decode"} ${json}: Effect ${effect}`,
+          ({ json, encode, effect, rust }) =>
+            `${encode ? "encode" : "decode"} ${json}: Effect ${effect}, Rust ${rust}`,
         );
       expect(differences).toEqual([]);
     },
