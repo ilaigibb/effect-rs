@@ -13,6 +13,8 @@ default = []
 http = ["rsfx-http/hyper"]
 # RPC over websockets. Serving them takes an HTTP upgrade, so this turns on `http` too.
 websocket = ["http", "rsfx-http/websocket", "rsfx-socket/websocket"]
+# Runs the test of RPC over real QUIC streams, as Amberite's `connect` carries it.
+quic-test = ["dep:quinn", "dep:rcgen"]
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
@@ -28,6 +30,10 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 
+# Test-only: they cost about half a minute to build, so only `--all-features` runs that test.
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"], optional = true }
+
 [dev-dependencies]
 # The conformance tests talk to real servers over websockets and HTTP.
 rsfx-rpc = { path = ".", features = ["websocket"] }
@@ -37,3 +43,7 @@ tokio = { workspace = true, features = ["full"] }
 [[example]]
 name = "conformance_server"
 required-features = ["websocket"]
+
+[[test]]
+name = "quic"
+required-features = ["quic-test"]
