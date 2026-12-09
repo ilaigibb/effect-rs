@@ -27,6 +27,8 @@ pnpm add -D rsfx --allow-build=esbuild
 
 `--allow-build=esbuild` approves the install script of esbuild, which the codegen uses; with npm, yarn or bun, add `rsfx` as a dev dependency the usual way.
 
+`effect` is a peer dependency of `rsfx`: install it beside `rsfx`, at the version `rsfx` names (`effect@~4.2.0`).
+
 The default features import contracts and serve or call their RPC groups over any byte stream, such as a QUIC stream. Other features add Effect's subpaths as modules, and transports:
 
 | Feature     | Brings                                                         |

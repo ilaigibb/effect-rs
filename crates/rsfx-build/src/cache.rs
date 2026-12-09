@@ -192,7 +192,7 @@ pub fn run_node(cli: &Path, packages: &[PathBuf]) -> Result<World, String> {
         .current_dir(&packages[0])
         .stdin(Stdio::null())
         .output()
-        .map_err(|error| format!("cannot run node: {error}. Fix: install Node 22 or newer"))?;
+        .map_err(|error| format!("cannot run node: {error}. Fix: install Node 22.18 or newer"))?;
     if !output.status.success() {
         return Err(format!(
             "loading the TypeScript contracts failed: {}",

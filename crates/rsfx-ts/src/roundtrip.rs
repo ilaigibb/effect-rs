@@ -164,7 +164,7 @@ fn run_effect(codegen: &str, request: &Value) -> Value {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap_or_else(|error| panic!("cannot run node: {error}. Install Node 22 or newer"));
+        .unwrap_or_else(|error| panic!("cannot run node: {error}. Install Node 22.18 or newer"));
     let mut stdin = child.stdin.take().expect("piped");
     // Node reads all of it before it answers, so writing first cannot block on a full stdout.
     stdin
