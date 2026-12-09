@@ -31,7 +31,7 @@ const serializations: Record<SerializationName, RpcSerialization.RpcSerializatio
 
 type Step =
   | { readonly send: Record<string, unknown> }
-  | { readonly sendRaw: string }
+  | { readonly sendRaw: string; readonly repeat?: number }
   | { readonly await: Await };
 
 /**
@@ -211,7 +211,9 @@ const openWebsocket = async (
   socket.addEventListener("message", (event) =>
     onFrame(typeof event.data === "string" ? event.data : Buffer.from(event.data).toString()),
   );
-  socket.addEventListener("close", (event) => onClose(`<close ${event.code}>`));
+  socket.addEventListener("close", (event) =>
+    onClose(event.reason ? `<close ${event.code} ${event.reason}>` : `<close ${event.code}>`),
+  );
   await new Promise((resolve, reject) => {
     socket.addEventListener("open", resolve);
     socket.addEventListener("error", reject);
@@ -285,7 +287,7 @@ const runSocket = async (
     : openWebsocket(options.port, options.path ?? "/rpc", onFrame, onClose));
   const send = (frame: string) => {
     windows[windows.length - 1].sent.push(frame);
-    windows[windows.length - 1].log.push(`-> ${frame.trimEnd()}`);
+    windows[windows.length - 1].log.push(`-> ${logged(frame)}`);
     link.send(frame);
   };
   const waitFor = (done: () => boolean, what: string) =>
@@ -306,7 +308,7 @@ const runSocket = async (
         if (typeof frame !== "string")
           throw new Error(`${options.serialization} cannot encode ${JSON.stringify(step.send)}`);
         send(frame);
-      } else if ("sendRaw" in step) send(step.sendRaw);
+      } else if ("sendRaw" in step) send(rawFrame(step));
       else {
         if (step.await.pong) send(parser.encode({ _tag: "Ping" }) as string);
         const window = decoded;
@@ -333,6 +335,13 @@ const runSocket = async (
   return windows.filter((window) => window.sent.length > 0 || window.received.length > 0);
 };
 
+const logged = (frame: string) =>
+  frame.length > 1000 ? `<${frame.length} chars: ${frame.slice(0, 40)}...>` : frame.trimEnd();
+
+/** A `sendRaw` frame; `repeat` builds frames too large to keep in a case file. */
+const rawFrame = (step: { readonly sendRaw: string; readonly repeat?: number }) =>
+  step.sendRaw.repeat(step.repeat ?? 1);
+
 const runHttp = async (steps: ReadonlyArray<Step>, options: RunOptions): Promise<Array<Window>> => {
   const serialization = serializations[options.serialization];
   const windows: Array<Window> = [];
@@ -356,7 +365,7 @@ const runHttp = async (steps: ReadonlyArray<Step>, options: RunOptions): Promise
     const text = await response.text();
     const window = newWindow();
     window.sent.push(body);
-    window.log.push(`-> ${body.trimEnd()}`);
+    window.log.push(`-> ${logged(body)}`);
     receive(window, `HTTP ${response.status} ${response.headers.get("content-type")}`);
     const frames = serialization.includesFraming
       ? text.split("\n").filter((line) => line.length > 0)
@@ -366,7 +375,7 @@ const runHttp = async (steps: ReadonlyArray<Step>, options: RunOptions): Promise
   };
   for (const step of steps) {
     if ("send" in step) batch.push(step.send);
-    else if ("sendRaw" in step) raw.push(step.sendRaw);
+    else if ("sendRaw" in step) raw.push(rawFrame(step));
     else await flush();
   }
   await flush();

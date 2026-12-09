@@ -188,10 +188,19 @@ impl Socket {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        use tokio_tungstenite::tungstenite::protocol::Role;
+        use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
-        let socket =
-            tokio_tungstenite::WebSocketStream::from_raw_socket(upgraded, Role::Server, None).await;
+        // Node's `ws`, under Effect's server, takes messages and frames up to 100 MiB.
+        const MAX_PAYLOAD: usize = 100 * 1024 * 1024;
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(MAX_PAYLOAD))
+            .max_frame_size(Some(MAX_PAYLOAD));
+        let socket = tokio_tungstenite::WebSocketStream::from_raw_socket(
+            upgraded,
+            Role::Server,
+            Some(config),
+        )
+        .await;
         Self::from_websocket(socket)
     }
 

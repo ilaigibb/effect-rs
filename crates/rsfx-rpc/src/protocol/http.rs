@@ -115,7 +115,7 @@ async fn serve_post(
             .into_iter()
             .try_for_each(|message| connection.receive(message)),
         Err(error) => {
-            connection.defect(error.0);
+            connection.defect(error.defect());
             ControlFlow::Continue(())
         }
     };
@@ -254,7 +254,7 @@ async fn exchange(
         }
     };
     let decode_error = |error: DecodeError| RpcClientError::Protocol {
-        message: format!("Error decoding HTTP response: {}", error.0),
+        message: format!("Error decoding HTTP response: {error}"),
     };
     let mut body = response.into_body();
     if serialization.includes_framing() {

@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::rpc_client::{Dispatcher, Transport};
 use crate::rpc_middleware::BoxFuture;
+use crate::rpc_serialization::DecodeError;
 use crate::rpc_server::{ConnectionOptions, Outgoing};
 use crate::{RpcClient, RpcClientError, RpcGroup, RpcSerialization, RpcServer};
 
@@ -100,12 +101,19 @@ async fn serve_socket_with_headers(
     // know what decoding saw.
     let parser = Arc::new(Mutex::new(serialization.parser()));
     let stop = CancellationToken::new();
+    let overflow = CancellationToken::new();
     let write = tokio::spawn({
         let parser = Arc::clone(&parser);
         let stop = stop.clone();
+        let overflow = overflow.clone();
         async move {
             loop {
                 let outgoing = tokio::select! {
+                    _ = overflow.cancelled() => {
+                        let reason = DecodeError::MaxBufferSizeExceeded.to_string();
+                        let _ = writer.close(CloseEvent::new(1009, reason)).await;
+                        return;
+                    }
                     // Once reading stops nothing new is sent, so flush what is already queued.
                     _ = stop.cancelled() => outbox.try_recv().ok(),
                     outgoing = outbox.recv() => outgoing,
@@ -132,8 +140,13 @@ async fn serve_socket_with_headers(
             Ok(messages) => messages
                 .into_iter()
                 .try_for_each(|message| connection.receive(message)),
+            // Effect closes the socket but keeps reading it.
+            Err(DecodeError::MaxBufferSizeExceeded) => {
+                overflow.cancel();
+                ControlFlow::Continue(())
+            }
             Err(error) => {
-                connection.defect(error.0);
+                connection.defect(error.defect());
                 ControlFlow::Continue(())
             }
         };
@@ -190,7 +203,7 @@ impl<G: RpcGroup> RpcClient<G> {
                         .into_iter()
                         .for_each(|message| dispatch.dispatch(message)),
                     Err(error) => dispatch.fail_all_client(RpcClientError::Protocol {
-                        message: format!("Error decoding message: {}", error.0),
+                        message: format!("Error decoding message: {error}"),
                     }),
                 }
             }
