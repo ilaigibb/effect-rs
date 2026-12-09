@@ -14,7 +14,7 @@ Code generated from a TypeScript document does not use the derives. serde's deri
 
 A generated type checks its own tag, so it cannot sit inside serde's internally tagged enum, which removes the tag before the member decodes. A tagged union whose member is a named type holds that type and picks it by tag in the generated codec instead.
 
-An untagged union asks its embedded schema which member to decode ([`Parser::union_member`](../../crates/rsfx/src/schema/parser.rs)) instead of trying member codecs in order. Codecs skip checks, so two members that are both a Rust `String` differ only by a check, and Effect picks the first member whose checks pass.
+An untagged union asks its embedded schema which member to decode ([`Parser::union_member`](../../crates/rsfx-core/src/schema/parser.rs)) instead of trying member codecs in order. Codecs skip checks, so two members that are both a Rust `String` differ only by a check, and Effect picks the first member whose checks pass.
 
 Generic code here is instantiated once per type that uses it, in the user's crate. Keep generic functions on this path one call into non-generic work (no closures, iterator chains or `?` per field), and measure with `-Z dump-mono-stats` before adding to them.
 
