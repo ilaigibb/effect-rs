@@ -60,14 +60,12 @@ pub(crate) fn headers_to_value(headers: &Headers) -> Value {
 
 /// Reads the wire form of headers, failing on anything but `[[string, string], ...]`.
 pub(crate) fn headers_from_value(value: &Value) -> Option<Headers> {
-    let mut headers = Headers::new();
+    let mut pairs = Vec::new();
     for entry in value.as_array()? {
-        match entry.as_array().map(Vec::as_slice) {
-            Some([Value::String(key), Value::String(value)]) => {
-                headers.set(key.clone(), value.clone())
-            }
-            _ => return None,
-        }
+        let [Value::String(key), Value::String(value)] = entry.as_array()?.as_slice() else {
+            return None;
+        };
+        pairs.push((key.as_str(), value.as_str()));
     }
-    Some(headers)
+    Some(pairs.into_iter().collect())
 }

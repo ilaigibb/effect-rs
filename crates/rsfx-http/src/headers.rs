@@ -26,6 +26,12 @@ impl Headers {
         }
     }
 
+    /// Removes a header, as `Headers.remove`.
+    pub fn remove(&mut self, name: &str) {
+        let name = name.to_ascii_lowercase();
+        self.0.retain(|(key, _)| *key != name);
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.0
             .iter()
@@ -37,11 +43,20 @@ impl Headers {
     }
 }
 
+/// As `Headers.fromInput` with a list: a repeated name joins its values with `, `.
 impl<K: Into<String>, V: Into<String>> FromIterator<(K, V)> for Headers {
     fn from_iter<I: IntoIterator<Item = (K, V)>>(iter: I) -> Self {
         let mut headers = Self::new();
         for (key, value) in iter {
-            headers.set(key, value);
+            let key = key.into().to_ascii_lowercase();
+            let value = value.into();
+            match headers.0.iter_mut().find(|(name, _)| *name == key) {
+                Some(entry) => {
+                    entry.1.push_str(", ");
+                    entry.1.push_str(&value);
+                }
+                None => headers.0.push((key, value)),
+            }
         }
         headers
     }

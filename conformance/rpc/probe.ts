@@ -56,6 +56,8 @@ export interface Case {
   readonly path?: string;
   /** The HTTP method, instead of `POST`. A `GET` sends no body. */
   readonly method?: string;
+  /** Headers on the websocket upgrade or the HTTP POST. */
+  readonly transportHeaders?: Record<string, string>;
   /** Why the two servers are known to differ on this case. It is reported, never hidden. */
   readonly knownDiff?: string;
   readonly steps: ReadonlyArray<Step>;
@@ -170,6 +172,7 @@ export interface RunOptions {
   readonly serialization: SerializationName;
   readonly path?: string;
   readonly method?: string;
+  readonly transportHeaders?: Record<string, string>;
   /** Ack every chunk as it arrives, as Effect's client does. */
   readonly autoAck?: boolean;
 }
@@ -204,10 +207,12 @@ interface Link {
 const openWebsocket = async (
   port: number,
   path: string,
+  headers: Record<string, string> | undefined,
   onFrame: (frame: string) => void,
   onClose: (event: string) => void,
 ): Promise<Link> => {
-  const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+  // Node's WebSocket (undici) takes upgrade headers, which a browser's cannot.
+  const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`, { headers } as any);
   socket.addEventListener("message", (event) =>
     onFrame(typeof event.data === "string" ? event.data : Buffer.from(event.data).toString()),
   );
@@ -284,7 +289,13 @@ const runSocket = async (
   };
   const link = await (options.transport === "socket"
     ? openSocket(options.socketPort ?? options.port, onFrame, onClose)
-    : openWebsocket(options.port, options.path ?? "/rpc", onFrame, onClose));
+    : openWebsocket(
+        options.port,
+        options.path ?? "/rpc",
+        options.transportHeaders,
+        onFrame,
+        onClose,
+      ));
   const send = (frame: string) => {
     windows[windows.length - 1].sent.push(frame);
     windows[windows.length - 1].log.push(`-> ${logged(frame)}`);
@@ -359,7 +370,7 @@ const runHttp = async (steps: ReadonlyArray<Step>, options: RunOptions): Promise
     const response = await fetch(`http://127.0.0.1:${options.port}${options.path ?? "/http"}`, {
       method,
       body: method === "GET" ? undefined : body,
-      headers: { "content-type": serialization.contentType },
+      headers: { ...options.transportHeaders, "content-type": serialization.contentType },
       signal: AbortSignal.timeout(AWAIT_TIMEOUT_MS),
     });
     const text = await response.text();

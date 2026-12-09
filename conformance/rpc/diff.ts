@@ -94,6 +94,7 @@ try {
                 transport: transport as Transport,
                 serialization,
                 path: testCase.path,
+                transportHeaders: testCase.transportHeaders,
                 method: testCase.method,
               }),
             };
