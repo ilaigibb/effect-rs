@@ -7,6 +7,7 @@
 	},
 	"devDependencies": {
 		"@effect/platform-node": "4.2.0",
+		"@rsfx/testing": "workspace:*",
 		"effect": "4.2.0"
 	}
 }

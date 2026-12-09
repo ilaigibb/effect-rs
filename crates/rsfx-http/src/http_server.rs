@@ -61,6 +61,7 @@ impl HttpServer {
 
     /// Serves until the returned future is dropped, which also closes every open connection.
     pub async fn serve(self, handler: impl Handler) -> std::io::Result<()> {
+        rsfx::testing::listening(self.listener.local_addr()?);
         let mut connections = JoinSet::new();
         loop {
             let (stream, _) = tokio::select! {
