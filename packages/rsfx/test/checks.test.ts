@@ -41,6 +41,9 @@ const LenientOpens = Schema.NullOr(Schema.Struct({ openedAt: Schema.Finite })).p
   Schema.catchDecoding(() => Effect.succeedSome(null)),
 );
 
+const NamedX = Schema.Struct({ x: Schema.String }).annotate({ identifier: "NamedX" });
+class ClassX extends Schema.Class<ClassX>("ClassX")({ x: Schema.String }) {}
+
 const cases: Record<string, ReadonlyArray<Case>> = {
   isBase64Url: text(Schema.isBase64Url(), "a", "abcde", "ab=", "abc", "ab==", "abcd"),
   isUppercased: text(Schema.isUppercased(), "é", "Ü1", "ABC", "ß"),
@@ -422,6 +425,28 @@ const cases: Record<string, ReadonlyArray<Case>> = {
       json: '["", "x"]',
     },
   ],
+  // A named schema or class under `catchDecoding` stays the one type it is elsewhere.
+  namedCatch: ['{"a": {"x": "a"}, "b": 1}', '{"a": {"x": "a"}, "b": {"x": "b"}}'].map((json) => ({
+    schema: Schema.Struct({
+      a: NamedX,
+      b: NamedX.pipe(Schema.catchDecoding(() => Effect.succeedSome({ x: "f" }))),
+    }),
+    json,
+  })),
+  classCatch: ['{"a": {"x": "a"}, "b": 1}', '{"a": {"x": "a"}, "b": {"x": "b"}}'].map((json) => ({
+    schema: Schema.Struct({
+      a: ClassX,
+      b: ClassX.pipe(Schema.catchDecoding(() => Effect.succeedSome(new ClassX({ x: "f" })))),
+    }),
+    json,
+  })),
+  // `NullOr(Null)` is `null`, and a union of nothing takes nothing, as `Never` does.
+  emptyUnion: [
+    { schema: Schema.Struct({ a: Schema.NullOr(Schema.Null) }), json: '{"a": null}' },
+    { schema: Schema.Struct({ a: Schema.NullOr(Schema.Null) }), json: '{"a": 1}' },
+    { schema: Schema.Struct({ a: Schema.Union([]) }), json: '{"a": 1}' },
+    { schema: Schema.Union([]), json: "1" },
+  ],
 };
 
 /** What a codec makes of a value: `undefined` when it rejects it, else the JSON text it hands on. */
@@ -572,8 +597,8 @@ ${generated.map(({ unit }) => `            "${unit}" => run::<${unit}::Checked>(
     const file = join(seam, path);
     if (!existsSync(file) || readFileSync(file, "utf8") !== text) writeFileSync(file, text);
   }
-  if (!existsSync(join(seam, "Cargo.lock")))
-    copyFileSync(join(root, "Cargo.lock"), join(seam, "Cargo.lock"));
+  // Cargo prunes the copy to the seam's packages, so it never matches; a fresh copy keeps it current.
+  copyFileSync(join(root, "Cargo.lock"), join(seam, "Cargo.lock"));
   const build = spawnSync("cargo", ["build", "--quiet"], {
     cwd: seam,
     encoding: "utf8",

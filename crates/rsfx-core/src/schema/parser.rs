@@ -223,7 +223,11 @@ impl Parser {
     /// The member of the root union that Effect picks for `value`: the first whose schema, checks
     /// included, accepts it. `None` when the root is no union or no member accepts.
     pub fn union_member(&self, value: &Value) -> Option<usize> {
-        match self.resolve(&self.document.representation) {
+        // Codegen makes the enum from the union a fallback holds.
+        match self
+            .resolve(&self.document.representation)
+            .map(Representation::held)
+        {
             Ok(Representation::Union { types, .. }) => self
                 .union_order(types)
                 .find(|(_, member)| self.parse(member, Some(value), Way::Decode).is_ok())
@@ -232,27 +236,41 @@ impl Parser {
         }
     }
 
-    /// A parser over `references` for [`Parser::reads_null_as_undefined`], which needs none of
-    /// the regexes [`Parser::new`] compiles.
+    /// A parser for `node` that compiles only the references it reaches, so a schema it never
+    /// reaches cannot fail it.
     #[cfg(feature = "codegen")]
-    pub(crate) fn unprepared(references: References) -> Self {
-        Parser {
-            document: Box::new(Document {
-                representation: Representation::union(Vec::new()),
-                references,
-            }),
-            patterns: HashMap::new(),
-            templates: HashMap::new(),
-            bigint_unions: HashSet::new(),
+    pub(crate) fn reaching(
+        node: &Representation,
+        references: &References,
+    ) -> Result<Self, SchemaError> {
+        let mut reached = References::new();
+        let mut pending = vec![node.clone()];
+        while let Some(mut next) = pending.pop() {
+            next.for_each_reference(&mut |reference| {
+                if let Some(target) = references.get(reference)
+                    && !reached.contains_key(reference)
+                {
+                    reached.insert(reference.clone(), target.clone());
+                    pending.push(target.clone());
+                }
+            });
         }
+        Parser::new(Document {
+            representation: node.clone(),
+            references: reached,
+        })
     }
 
-    /// Whether Effect decodes a present `null` for `node` as `undefined`, which only an
-    /// `Undefined` member takes, rather than as a value of `node`'s other members.
+    /// Whether Effect decodes a present `null` for the root as `undefined`, which only an
+    /// `Undefined` member takes, rather than as a value of the root's other members.
     #[cfg(feature = "codegen")]
-    pub(crate) fn reads_null_as_undefined(&self, node: &Representation) -> bool {
+    pub(crate) fn reads_null_as_undefined(&self) -> bool {
         matches!(
-            self.parse(node, Some(&Value::Null), Way::Decode),
+            self.parse(
+                &self.document.representation,
+                Some(&Value::Null),
+                Way::Decode
+            ),
             Ok(Parsed::Undefined)
         )
     }

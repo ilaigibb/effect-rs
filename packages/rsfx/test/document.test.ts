@@ -7,7 +7,7 @@ import { toExport } from "../src/codegen/document.ts";
 const exportOf = (schema: Schema.Top) => () => toExport([{ name: "Root", schema }]);
 
 describe("toExport", () => {
-  it("keeps a named schema under a decoding default one reference", () => {
+  it("keeps a named schema under a decoding default or catchDecoding one reference", () => {
     const Named = Schema.Struct({ x: Schema.String }).annotate({ identifier: "Named" });
     class Klass extends Schema.Class<Klass>("Klass")({ y: Schema.String }) {}
     const { references } = exportOf(
@@ -17,12 +17,17 @@ describe("toExport", () => {
         namedValue: Named.pipe(Schema.withDecodingDefault(Effect.succeed({ x: "d" }))),
         klass: Klass,
         klassKey: Klass.pipe(Schema.withDecodingDefaultKey(Effect.succeed({ y: "d" }))),
+        namedCatch: Named.pipe(Schema.catchDecoding(() => Effect.succeedSome({ x: "c" }))),
+        klassCatch: Klass.pipe(
+          Schema.catchDecoding(() => Effect.succeedSome(new Klass({ y: "c" }))),
+        ),
       }),
     )();
     const structs = Object.entries(references).filter(
       ([, node]) => (node as { _tag: string })._tag === "Objects",
     );
     expect(structs.map(([name]) => name)).toEqual(["Named", "KlassEncoded"]);
+    expect(Object.keys(references)).toEqual(["Named", "KlassEncoded"]);
   });
 
   it("says to put catchDecoding after a decoding default", () => {

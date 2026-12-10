@@ -16,7 +16,14 @@ export function toExport(
   const recorded = wireForm();
   const [first, ...rest] = entries.map((entry) => recorded(entry.schema.ast));
   if (first === undefined) throw new Error("Nothing to export: no schemas given");
-  const document = SchemaRepresentation.toRepresentations([first, ...rest]);
+  const document = SchemaRepresentation.toRepresentations([first, ...rest], {
+    // Effect would name a `held` union after the schema it holds.
+    referencePolicy: ({ ast, identifier }) =>
+      ast.annotations?.[CATCH_DECODING] === undefined &&
+      ast.annotations?.[DECODING_DEFAULT] === undefined
+        ? identifier
+        : undefined,
+  });
   const json = SchemaRepresentation.toJsonMultiDocument(document) as {
     representations: Array<unknown>;
     references: Record<string, unknown>;
@@ -160,8 +167,8 @@ export function wireForm(): (ast: SchemaAST.AST) => SchemaAST.AST {
       }
       let to =
         fixed === undefined ? recur(last.to) : recur(defaulted(ast, links.slice(0, -1), last));
-      if (fallback !== undefined) to = annotateEnd(to, { [CATCH_DECODING]: fallback });
-      if (fixed !== undefined) to = annotateEnd(to, { [DECODING_DEFAULT]: fixed.value });
+      if (fallback !== undefined) to = withFallback(to, fallback);
+      if (fixed !== undefined) to = SchemaAST.annotate(to, { [DECODING_DEFAULT]: fixed.value });
       if (to !== last.to)
         out = Internal.replaceEncoding(ast, [
           ...links.slice(0, -1),
@@ -202,11 +209,44 @@ function defaulted(
   );
   // `withDecodingDefault` reads `optional(...)`, a union ending in `Undefined`, and
   // `withDecodingDefaultKey` reads `optionalKey(...)`.
-  // The default annotates the node we return, so `optionalKey` wraps `self` in a union of one:
-  // annotating a named `self` itself would export a second copy of it.
   const optional = link.to._tag === "Union" && link.to.types.at(-1)?._tag === "Undefined";
-  const to = optional ? Schema.optional(self).ast : Schema.optionalKey(Schema.Union([self])).ast;
+  const to = optional ? Schema.optional(self).ast : held(self.ast);
   return Internal.replaceContext(to, link.to.context);
+}
+
+/**
+ * `ast` in a union of one that takes its context, for a fallback or default to annotate:
+ * annotating a named schema itself would export a second copy of it. Rust reads through it
+ * (`Representation::held`).
+ */
+function held(ast: SchemaAST.AST): SchemaAST.AST {
+  const member = Schema.make(Internal.replaceContext(ast, undefined));
+  return Internal.replaceContext(Schema.Union([member]).ast, ast.context);
+}
+
+/**
+ * `ast` with a fallback, on `held(ast)`. A default at the end of `ast`'s chain already sits on a
+ * held node, and the fallback joins it there: Rust reads both from one node.
+ */
+function withFallback(ast: SchemaAST.AST, fallback: { value?: unknown }): SchemaAST.AST {
+  const annotations = { [CATCH_DECODING]: fallback };
+  const shared = (node: SchemaAST.AST): SchemaAST.AST | undefined => {
+    const links = node.encoding;
+    if (links === undefined)
+      return node.annotations?.[DECODING_DEFAULT] === undefined
+        ? undefined
+        : SchemaAST.annotate(node, annotations);
+    const last = links[links.length - 1]!;
+    const to = shared(last.to);
+    return (
+      to &&
+      Internal.replaceEncoding(node, [
+        ...links.slice(0, -1),
+        new SchemaAST.Link(to, last.transformation),
+      ])
+    );
+  };
+  return shared(ast) ?? SchemaAST.annotate(held(ast), annotations);
 }
 
 /** Whether `ast`, or a union member it holds, has `checks`, annotated or not. */
@@ -233,16 +273,6 @@ function declaredLink(ast: SchemaAST.AST): SchemaAST.Link | undefined {
   );
   const link: unknown = hook(parameters);
   return link instanceof SchemaAST.Link ? link : undefined;
-}
-
-function annotateEnd(ast: SchemaAST.AST, annotations: Record<string, unknown>): SchemaAST.AST {
-  const links = ast.encoding;
-  if (links === undefined) return SchemaAST.annotate(ast, annotations);
-  const last = links[links.length - 1]!;
-  return Internal.replaceEncoding(ast, [
-    ...links.slice(0, -1),
-    new SchemaAST.Link(annotateEnd(last.to, annotations), last.transformation),
-  ]);
 }
 
 /**
