@@ -100,7 +100,7 @@ const app = Effect.gen(function* () {
   yield* onClick(
     "open",
     Effect.flatMap(Opener.Opener, (opener) =>
-      opener.openUrl("https://github.com/ilaigibb/rs-effect"),
+      opener.openUrl("https://github.com/ilaigibb/effect-rs"),
     ),
   );
   yield* onClick(

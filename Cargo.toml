@@ -16,8 +16,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/ilaigibb/rs-effect"
-homepage = "https://github.com/ilaigibb/rs-effect"
+repository = "https://github.com/ilaigibb/effect-rs"
+homepage = "https://github.com/ilaigibb/effect-rs"
 
 [workspace.dependencies]
 # rsfx's own crates name the runtime `rsfx`, as users do through `packages/effect`, so code and
