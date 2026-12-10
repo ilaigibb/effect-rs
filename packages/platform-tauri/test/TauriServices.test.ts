@@ -9,6 +9,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { gzipSync } from "node:zlib";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { AppWindow, FileUrls, Opener, TauriServices } from "../src/index.ts";
@@ -45,6 +46,14 @@ beforeAll(async () => {
         setImmediate(next);
       };
       return next();
+    }
+    if (url.pathname === "/large") {
+      // Compressed, as real sites send it: the client decodes it into many chunks at once.
+      response.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-encoding": "gzip",
+      });
+      return response.end(gzipSync(new Uint8Array(1 << 20).fill(7)));
     }
     if (url.pathname === "/cookie") {
       response.writeHead(200, [
@@ -323,6 +332,18 @@ describe("HttpClient", () => {
         ],
       },
     });
+  });
+
+  it("reads a body that arrives faster than it is read", async () => {
+    const { node, window } = await both("http-large", () =>
+      Effect.gen(function* () {
+        const client = yield* HttpClient.HttpClient;
+        const response = yield* client.get(`${base}/large`);
+        return (yield* response.arrayBuffer).byteLength;
+      }).pipe(Effect.timeout("10 seconds")),
+    );
+    expect(window).toEqual(node);
+    expect(window).toEqual(Exit.succeed(1 << 20));
   });
 
   it("fails with a TransportError when the server is gone, and can be interrupted", async () => {

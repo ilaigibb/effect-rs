@@ -56,9 +56,11 @@ export const makeFetch = Effect.gen(function* () {
                       start: (start) => {
                         controller = start;
                       },
+                      // `resume` can run the next chunk at once, which may set a new `room`.
                       pull: () => {
-                        room?.();
+                        const resume = room;
                         room = undefined;
+                        resume?.();
                       },
                       cancel: () => {
                         runFork(Fiber.interrupt(fiber));
