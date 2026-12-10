@@ -16,6 +16,8 @@ A generated type checks its own tag, so it cannot sit inside serde's internally 
 
 An untagged union asks its embedded schema which member to decode ([`Parser::union_member`](../../crates/rsfx-core/src/schema/parser.rs)) instead of trying member codecs in order. Codecs skip checks, so two members that are both a Rust `String` differ only by a check, and Effect picks the first member whose checks pass.
 
+The parser's errors are Effect's default formatter text, issue for issue: a caller that prints a Rust error sees what Effect would print. Union errors depend on Effect's candidate index, ported in [`ast.rs`](../../crates/rsfx-core/src/schema/ast.rs), and on the codec Effect builds with `toCodecJson`, which the document does not show (a `Number` accepts `"NaN"`, so its error lists those strings). [`differential.test.ts`](../../conformance/schema/differential.test.ts) checks acceptance, decoded values and error text against real Effect on random schemas. A difference it finds is fixed in Rust, or listed in its `known` table with the issue that tracks it.
+
 Generic code here is instantiated once per type that uses it, in the user's crate. Keep generic functions on this path one call into non-generic work (no closures, iterator chains or `?` per field), and measure with `-Z dump-mono-stats` before adding to them.
 
 `isPattern` and template literals run on `regress`, an ECMAScript regex engine, over UTF-16 ([`js_regex.rs`](../../crates/rsfx-core/src/schema/js_regex.rs)). A Rust regex dialect would match differently on `\s`, `.`, lookaround and `\p{...}`.

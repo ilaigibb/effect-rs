@@ -19,7 +19,7 @@ use super::representation::{References, Representation};
 use super::types::{base64_decode, base64_encode};
 use super::{
     BigInt, BoolLiteral, DateTimeUtc, DocumentBuilder, IntLiteral, Json, NonEmptyArray, Null,
-    Schema, SchemaError, StringInt, TaggedOption, Uint8Array,
+    Schema, SchemaError, SchemaIssue, StringInt, TaggedOption, Uint8Array,
 };
 use crate::Redacted;
 
@@ -30,19 +30,21 @@ pub trait JsonCodec: Sized {
 }
 
 fn invalid(message: impl Into<String>) -> SchemaError {
-    SchemaError::Invalid {
+    SchemaError::Invalid(vec![SchemaIssue {
         path: String::new(),
         message: message.into(),
-    }
+    }])
 }
 
-/// Prefixes `segment` (`["key"]` or `[0]`) to the error's path, as the parser writes paths.
+/// Prefixes `segment` (`["key"]` or `[0]`) to the error's paths, as the parser writes paths.
 fn at(error: SchemaError, segment: &dyn std::fmt::Display) -> SchemaError {
     match error {
-        SchemaError::Invalid { path, message } => SchemaError::Invalid {
-            path: format!("[{segment}]{path}"),
-            message,
-        },
+        SchemaError::Invalid(mut issues) => {
+            for issue in &mut issues {
+                issue.path.insert_str(0, &format!("[{segment}]"));
+            }
+            SchemaError::Invalid(issues)
+        }
         other => other,
     }
 }
