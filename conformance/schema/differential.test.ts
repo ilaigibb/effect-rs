@@ -518,7 +518,7 @@ const known: ReadonlyArray<{
 }> = [
   {
     // Effect's document renames a second schema of one identifier `Named_1`.
-    issue: "https://github.com/ilaigibb/rsfx/issues/9",
+    issue: "https://github.com/ilaigibb/effect-rs/issues/9",
     is: (difference) => {
       const { effect, rust } = difference;
       if (!("error" in effect && "error" in rust)) return false;
@@ -538,7 +538,7 @@ const known: ReadonlyArray<{
   },
   {
     // Effect words these errors from the encoded projection, which the document does not carry.
-    issue: "https://github.com/ilaigibb/rsfx/issues/10",
+    issue: "https://github.com/ilaigibb/effect-rs/issues/10",
     is: (difference, spec) => sameIssuesBut(difference) && lenientUnderProjection(spec),
   },
 ];

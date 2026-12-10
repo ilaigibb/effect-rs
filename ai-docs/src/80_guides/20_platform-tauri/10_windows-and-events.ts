@@ -38,7 +38,7 @@ export const showPhoto = Effect.fn("showPhoto")(function* (img: HTMLImageElement
 });
 
 export const openDocs = Effect.flatMap(Opener.Opener, (opener) =>
-  opener.openUrl("https://github.com/ilaigibb/rsfx"),
+  opener.openUrl("https://github.com/ilaigibb/effect-rs"),
 );
 
 export const main = Effect.all([windowChrome, appEvents, openDocs]).pipe(

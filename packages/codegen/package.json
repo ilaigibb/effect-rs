@@ -5,7 +5,7 @@
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ilaigibb/rsfx.git",
+    "url": "git+https://github.com/ilaigibb/effect-rs.git",
     "directory": "packages/codegen"
   },
   "bin": {
