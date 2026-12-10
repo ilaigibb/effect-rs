@@ -99,7 +99,9 @@ const app = Effect.gen(function* () {
   );
   yield* onClick(
     "open",
-    Effect.flatMap(Opener.Opener, (opener) => opener.openUrl("https://github.com/ilaigibb/rsfx")),
+    Effect.flatMap(Opener.Opener, (opener) =>
+      opener.openUrl("https://github.com/ilaigibb/rs-effect"),
+    ),
   );
   yield* onClick(
     "confirm",
