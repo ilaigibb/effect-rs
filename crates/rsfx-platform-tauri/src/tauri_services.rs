@@ -293,17 +293,31 @@ fn app_events(hub: &Hub) -> impl Stream<Item = Result<AppEvent, rsfx_rpc::Never>
 }
 
 /// The base `FileUrls` puts before a path: the protocol in a window, the dev server in a tab.
-fn file_url_base(hub: &Hub, context: &RpcContext) -> String {
-    if context.client().get::<CallerWindow>().is_none()
+fn file_url_base<R: Runtime>(app: &AppHandle<R>, hub: &Hub, context: &RpcContext) -> String {
+    let caller = context.client().get::<CallerWindow>();
+    if caller.is_none()
         && let Some(base) = &hub.dev_file_base
     {
         return base.clone();
     }
-    if cfg!(any(windows, target_os = "android")) {
-        format!("http://{SCHEME}.localhost/")
-    } else {
-        format!("{SCHEME}://localhost/")
+    if !cfg!(any(windows, target_os = "android")) {
+        return format!("{SCHEME}://localhost/");
     }
+    // Tauri serves custom protocols over https to a window that uses `useHttpsScheme`.
+    let https = caller.is_some_and(|CallerWindow(label)| {
+        let configured = app.config().app.windows.iter();
+        configured
+            .filter(|window| window.label == *label)
+            .any(|window| window.use_https_scheme)
+            || app
+                .get_webview_window(label)
+                .and_then(|window| window.url().ok())
+                .is_some_and(|url| {
+                    url.scheme() == "https" && url.host_str() == Some("tauri.localhost")
+                })
+    });
+    let scheme = if https { "https" } else { "http" };
+    format!("{scheme}://{SCHEME}.localhost/")
 }
 
 /// Serves the `rsfx` protocol to the app's own pages.
@@ -339,7 +353,7 @@ pub(crate) fn platform_server<R: Runtime>(app: &AppHandle<R>, hub: Arc<Hub>) -> 
     let http = reqwest::Client::new();
     let (dialogs, windows) = (app.clone(), app.clone());
     let (events, urls) = (Arc::clone(&hub), Arc::clone(&hub));
-    let opener = app.clone();
+    let (opener, files_app) = (app.clone(), app.clone());
     let builder = RpcServer::builder::<TauriRpcs>()
         .handle(|payload: Access, _| fs::access(payload))
         .handle(|payload: CopyPath, _| fs::copy(payload))
@@ -442,10 +456,20 @@ pub(crate) fn platform_server<R: Runtime>(app: &AppHandle<R>, hub: Arc<Hub>) -> 
         .handle({
             let app = opener.clone();
             move |payload: OpenUrl, _| {
-                let result = app
-                    .opener()
-                    .open_url(payload.url, None::<&str>)
-                    .map_err(opener_failure);
+                // The opener plugin's own default scope: a page can't launch programs by URL.
+                let scheme = payload.url.split_once(':').map(|(scheme, _)| scheme);
+                let result = match scheme.map(str::to_ascii_lowercase).as_deref() {
+                    Some("http" | "https" | "mailto" | "tel") => app
+                        .opener()
+                        .open_url(payload.url, None::<&str>)
+                        .map_err(opener_failure),
+                    _ => Err(OpenerFailure {
+                        description: format!(
+                            "rsfx opens http, https, mailto and tel links only, not {}",
+                            payload.url
+                        ),
+                    }),
+                };
                 std::future::ready(result)
             }
         })
@@ -542,7 +566,7 @@ pub(crate) fn platform_server<R: Runtime>(app: &AppHandle<R>, hub: Arc<Hub>) -> 
         })
         .handle_stream(move |_: AppEvents, _| app_events(&events))
         .handle(move |_: FileUrlBase, context| {
-            std::future::ready(Ok(file_url_base(&urls, &context)))
+            std::future::ready(Ok(file_url_base(&files_app, &urls, &context)))
         });
     builder
         .build()

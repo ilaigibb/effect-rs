@@ -49,14 +49,14 @@ program.pipe(Effect.scoped, Effect.provide(TauriServices.layer), Effect.runFork)
 
 `TauriServices.layer` gives:
 
-| Service                    | What it is                                                              |
-| -------------------------- | ----------------------------------------------------------------------- |
-| `FileSystem`, `HttpClient` | Effect's own, done in Rust. HTTP has no CORS. `FileSystem.watch` fails. |
-| `Dialog`, `Opener`         | File and message dialogs, and opening links and files with the system.  |
-| `AppWindow`                | The calling window: its state, events, and controls.                    |
-| `AppEvents`                | Deep links and second launches, as streams.                             |
-| `FileUrls`                 | A URL for a local file, for `<img src>` and the like. Ranges work.      |
-| `RpcClient.Protocol`       | For `RpcClient.make` of your app's group.                               |
+| Service                    | What it is                                                                 |
+| -------------------------- | -------------------------------------------------------------------------- |
+| `FileSystem`, `HttpClient` | Effect's own, done in Rust. HTTP has no CORS. `FileSystem.watch` fails.    |
+| `Dialog`, `Opener`         | File and message dialogs, and opening web links and files with the system. |
+| `AppWindow`                | The calling window: its state, events, and controls.                       |
+| `AppEvents`                | Deep links and second launches, as streams.                                |
+| `FileUrls`                 | A URL for a local file, for `<img src>` and the like. Ranges work.         |
+| `RpcClient.Protocol`       | For `RpcClient.make` of your app's group.                                  |
 
 ## Dev in a browser tab
 

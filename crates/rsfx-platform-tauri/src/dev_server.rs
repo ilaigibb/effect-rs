@@ -19,11 +19,32 @@ use crate::services::file_server;
 use crate::tauri_rpc_server::annotations;
 
 /// Where the secret for the dev page on `page_port` waits for the Vite plugin, which reads the
-/// same path: `<temp>/rsfx-dev/<page port>.json`.
+/// same path: `rsfx-dev/<page port>.json` in a folder only this user can read, the runtime
+/// folder on Linux, else the temp folder (per user on Windows and macOS).
 pub fn handoff_file(page_port: u16) -> PathBuf {
-    std::env::temp_dir()
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| cfg!(unix) && !dir.is_empty());
+    runtime
+        .map_or_else(std::env::temp_dir, PathBuf::from)
         .join("rsfx-dev")
         .join(format!("{page_port}.json"))
+}
+
+/// Writes the handoff readable by this user alone.
+fn write_handoff(file: &std::path::Path, handoff: &str) -> std::io::Result<()> {
+    let mut folder = std::fs::DirBuilder::new();
+    folder.recursive(true);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        folder.mode(0o700);
+        options.mode(0o600);
+    }
+    if let Some(parent) = file.parent() {
+        folder.create(parent)?;
+    }
+    std::io::Write::write_all(&mut options.open(file)?, handoff.as_bytes())
 }
 
 #[derive(Clone)]
@@ -68,11 +89,7 @@ impl DevServer {
         if let Some(page_port) = dev_url.port_or_known_default() {
             let file = handoff_file(page_port);
             let handoff = serde_json::json!({ "port": self.port, "secret": self.secret });
-            let written = file
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&file, handoff.to_string()));
-            if let Err(error) = written {
+            if let Err(error) = write_handoff(&file, &handoff.to_string()) {
                 eprintln!(
                     "rsfx: cannot hand the dev secret to {}: {error}",
                     file.display()

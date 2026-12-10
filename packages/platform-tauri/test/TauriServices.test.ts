@@ -11,7 +11,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { AppWindow, FileUrls, TauriServices } from "../src/index.ts";
+import { AppWindow, FileUrls, Opener, TauriServices } from "../src/index.ts";
 import { type MockApp, startTauri } from "./mockApp.ts";
 
 let tauri: MockApp | undefined;
@@ -45,6 +45,14 @@ beforeAll(async () => {
         setImmediate(next);
       };
       return next();
+    }
+    if (url.pathname === "/cookie") {
+      response.writeHead(200, [
+        ["content-type", "text/plain"],
+        ["set-cookie", "a=1; Path=/"],
+        ["set-cookie", "b=2; HttpOnly"],
+      ]);
+      return response.end(request.headers.cookie ?? "no cookie");
     }
     if (url.pathname === "/echo") {
       const chunks: Array<Buffer> = [];
@@ -287,6 +295,17 @@ describe("HttpClient", () => {
         step(
           Effect.gen(function* () {
             const client = yield* HttpClient.HttpClient;
+            const response = yield* client.get(`${base}/cookie`, { headers: { cookie: "c=3" } });
+            const cookies = Object.values(response.cookies.cookies).map(({ name, value }) => [
+              name,
+              value,
+            ]);
+            return { body: yield* response.text, cookies };
+          }),
+        ),
+        step(
+          Effect.gen(function* () {
+            const client = yield* HttpClient.HttpClient;
             const response = yield* client.get(`${base}/stream`);
             const chunks = yield* Stream.runCollect(response.stream);
             return chunks.reduce((total, chunk) => total + chunk.length, 0);
@@ -295,6 +314,15 @@ describe("HttpClient", () => {
       ]),
     );
     expect(window).toEqual(node);
+    expect(Exit.isSuccess(window) && window.value[4]).toEqual({
+      ok: {
+        body: "c=3",
+        cookies: [
+          ["a", "1"],
+          ["b", "2"],
+        ],
+      },
+    });
   });
 
   it("fails with a TransportError when the server is gone, and can be interrupted", async () => {
@@ -324,5 +352,12 @@ describe("the window's own services", () => {
     );
     const protocol = process.platform === "win32" ? "http://rsfx.localhost/" : "rsfx://localhost/";
     expect(exit).toEqual(Exit.succeed(["main", `${protocol}C%3A%5Ca%20b.png`]));
+  });
+
+  it("opens web links only, so a page can't launch programs by URL", async () => {
+    const error = await Effect.flatMap(Opener.Opener, (opener) =>
+      Effect.flip(opener.openUrl("file:///C:/Windows/System32/calc.exe")),
+    ).pipe(Effect.provide(window), Effect.runPromise);
+    expect(error.message).toMatch(/opens http, https, mailto and tel links only/);
   });
 });

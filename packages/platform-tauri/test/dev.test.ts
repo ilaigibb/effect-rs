@@ -64,6 +64,8 @@ it("gives a dev browser tab the window's services", async () => {
 
   const whole = await fetch(result.url);
   expect([whole.status, await whole.text()]).toEqual([200, "hello tab"]);
+  // A file opened as a page (an SVG, say) runs no script that could read other files.
+  expect(whole.headers.get("content-security-policy")).toMatch(/^sandbox;/);
   const part = await fetch(result.url, { headers: { range: "bytes=6-" } });
   expect([part.status, await part.text()]).toEqual([206, "tab"]);
   const guessed = await fetch(result.url.replace(/\/files\/[^/]+\//, "/files/guess/"));

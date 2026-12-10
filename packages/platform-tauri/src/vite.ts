@@ -10,8 +10,13 @@ interface DevServer {
   readonly httpServer: { address(): AddressInfo | string | null } | null;
 }
 
-/** Where `rsfx_platform_tauri` hands the secret for the dev page on `port`. */
-export const handoffFile = (port: number) => join(tmpdir(), "rsfx-dev", `${port}.json`);
+/** Where `rsfx_platform_tauri` hands the secret for the dev page on `port`, in a per-user folder. */
+export const handoffFile = (port: number) =>
+  join(
+    (process.platform !== "win32" && process.env.XDG_RUNTIME_DIR) || tmpdir(),
+    "rsfx-dev",
+    `${port}.json`,
+  );
 
 /** Add to `plugins` in vite.config. */
 export const rsfxTauri = () => ({

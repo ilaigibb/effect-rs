@@ -98,6 +98,13 @@ pub fn serve(path: &Path, request: &HeaderMap) -> Response<Vec<u8>> {
     let etag = format!("\"{size:x}-{modified:x}\"");
     let builder = Response::builder()
         .header(header::CONTENT_TYPE, content_type(path))
+        // A file is data, never a page: an SVG or HTML file opened as a document runs no script
+        // and gets an origin of its own, so it can't read other files through this server.
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+        )
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::ETAG, &etag)
         // Revalidate each time: the file can change, and the ETag keeps it cheap.

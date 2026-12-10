@@ -337,17 +337,18 @@ fn real_path(path: &Path) -> io::Result<String> {
 }
 
 fn set_times(path: &Path, atime: f64, mtime: f64) -> io::Result<()> {
+    // The page can send any number, `NaN` included; out of range is an error, as in Node.
     let time = |ms: f64| {
-        let offset = Duration::from_secs_f64(ms.abs() / 1000.0);
-        if ms >= 0.0 {
-            UNIX_EPOCH + offset
-        } else {
-            UNIX_EPOCH - offset
-        }
+        let offset = Duration::try_from_secs_f64(ms.abs() / 1000.0).ok();
+        let time = offset.and_then(|offset| match ms >= 0.0 {
+            true => UNIX_EPOCH.checked_add(offset),
+            false => UNIX_EPOCH.checked_sub(offset),
+        });
+        time.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the time is out of range"))
     };
     let times = fs::FileTimes::new()
-        .set_accessed(time(atime))
-        .set_modified(time(mtime));
+        .set_accessed(time(atime)?)
+        .set_modified(time(mtime)?);
     let mut options = OpenOptions::new();
     #[cfg(windows)]
     {
@@ -656,7 +657,18 @@ pub async fn read(files: &OpenFiles, payload: Read) -> Result<Uint8Array> {
     let size =
         usize::try_from(payload.size).map_err(|_| bad_argument("read", "size is too large"))?;
     blocking(move || {
-        let mut buffer = vec![0; size];
+        // The page picks `size`: never allocate past the end of a file, which no read returns.
+        let size = match file.metadata() {
+            Ok(metadata) if metadata.is_file() => {
+                size.min(usize::try_from(metadata.len()).unwrap_or(usize::MAX))
+            }
+            _ => size,
+        };
+        let mut buffer = Vec::new();
+        buffer
+            .try_reserve_exact(size)
+            .map_err(|_| io::Error::new(io::ErrorKind::OutOfMemory, "the read is too large"))?;
+        buffer.resize(size, 0);
         let read = match at {
             Some(at) => read_at(&file, &mut buffer, at)?,
             None => (&*file).read(&mut buffer)?,

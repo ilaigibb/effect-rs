@@ -14,7 +14,9 @@ The platform's RPC group is TypeScript in [`internal/tauriRpcs.ts`](../../packag
 
 ## The dev carrier
 
-In debug builds, a localhost websocket serves the same two servers to a browser tab of the dev URL. Browsers don't apply CORS to websockets, so anything on the machine or any site the user visits could otherwise drive the app's Rust. The carrier listens on `127.0.0.1` only, and takes a socket only with this run's random secret and the dev URL's exact `Origin`. The secret reaches the tab through a file named by the dev server's port, which `rsfxTauri()` puts in each page it serves. File URLs for tabs carry the secret in their path. The module is `#[cfg(debug_assertions)]`.
+In debug builds, a localhost websocket serves the same two servers to a browser tab of the dev URL. Browsers don't apply CORS to websockets, so any site the user visits, or another user of the machine, could otherwise drive the app's Rust. The carrier listens on `127.0.0.1` only, and takes a socket only with this run's random secret and the dev URL's exact `Origin`. The secret reaches the tab through a file in a folder only the user can read, named by the dev server's port, which `rsfxTauri()` puts in each page it serves. File URLs for tabs carry the secret in their path. The `Origin` check keeps out browsers only; the user's own programs can read the secret, as they can already do anything the user can. The module is `#[cfg(debug_assertions)]`.
+
+Files, through the `rsfx` scheme or the dev route, are served with a sandboxing CSP: an SVG or HTML file opened as a page runs no script that could read other files from the same origin.
 
 `TauriServices` picks the carrier once at startup: Tauri's IPC when the page runs in a Tauri webview, else the dev socket, else it fails with a message naming the Vite plugin.
 
