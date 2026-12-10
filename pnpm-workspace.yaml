@@ -1,7 +1,8 @@
 packages:
   - conformance
   - packages/*
-  - packages/platform-tauri/sample
+  - packages/platform/*
+  - packages/platform/tauri/sample
 # Every checkout links its packages from one shared copy in the store instead of copying them,
 # so installing in a new worktree is fast.
 enableGlobalVirtualStore: true

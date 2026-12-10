@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Runs every case in cases.json through Effect's effect/sql on SQLite (@effect/sql-sqlite-node)
-// and prints each step's outcome as JSON. crates/rsfx-sql-sqlite/tests/conformance.rs runs the
+// and prints each step's outcome as JSON. packages/sql/sqlite/tests/conformance.rs runs the
 // same cases through rsfx::sql and expects the same outcomes.
 //
 //   node conformance/sql/effect.ts

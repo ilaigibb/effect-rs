@@ -2,7 +2,7 @@
 
 `rsfx-platform-tauri` makes the Tauri window an Effect platform, as `@effect/platform-node` makes Node one. The page provides `TauriServices.layer` once and then uses Effect's own `FileSystem` and `HttpClient`, a few small services, and your app's RPC group, all served by your Rust. You write no Tauri command and no `invoke`.
 
-The sample app in [`packages/platform-tauri/sample`](../../packages/platform-tauri/sample) is all of this, working.
+The sample app in [`packages/platform/tauri/sample`](../../packages/platform/tauri/sample) is all of this, working.
 
 ## Rust
 

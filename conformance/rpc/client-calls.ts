@@ -1,6 +1,6 @@
 // What the real Effect RpcClient must see from a conformance server, over any transport. Each
 // assertion must hold for the Effect server and the Rust one, and for Tauri's IPC
-// (packages/platform-tauri): the Rust server passes only if Effect's own client cannot tell.
+// (packages/platform/tauri): the Rust server passes only if Effect's own client cannot tell.
 import { Cause, Effect, Exit, Fiber, Option, Schedule, Stream } from "effect";
 import { RpcClient, type RpcClientError } from "effect/rpc";
 import { expect, it } from "vite-plus/test";

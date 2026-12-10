@@ -4,7 +4,7 @@ The bridge between Rust and TypeScript Effect: a TypeScript Effect app calls a R
 
 ```sh
 cargo add rsfx
-pnpm add -D rsfx --allow-build=esbuild
+pnpm add -D @rsfx/codegen --allow-build=esbuild
 ```
 
 ```rust

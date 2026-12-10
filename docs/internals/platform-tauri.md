@@ -10,7 +10,7 @@ A connection belongs to the webview that opened it, and only the app's own pages
 
 ## The platform RPCs are a wire, written twice
 
-The platform's RPC group is TypeScript in [`internal/tauriRpcs.ts`](../../packages/platform-tauri/src/internal/tauriRpcs.ts) and Rust by hand in [`tauri_rpcs.rs`](../../crates/rsfx-platform-tauri/src/tauri_rpcs.rs). `import!` can't generate it: rsfx generates only the imports of the app's own workspace, and the plugin is a dependency. So it is treated like `rsfx-rpc`'s messages: internal on both sides, never seen by users, and held together by tests that run Effect's `NodeFileSystem` and `FetchHttpClient` and the window's on the same programs. Once rsfx can ship a library's imports, it should be imported instead.
+The platform's RPC group is TypeScript in [`internal/tauriRpcs.ts`](../../packages/platform/tauri/src/internal/tauriRpcs.ts) and Rust by hand in [`tauri_rpcs.rs`](../../packages/platform/tauri/src/tauri_rpcs.rs). `import!` can't generate it: rsfx generates only the imports of the app's own workspace, and the plugin is a dependency. So it is treated like `rsfx::rpc`'s messages: internal on both sides, never seen by users, and held together by tests that run Effect's `NodeFileSystem` and `FetchHttpClient` and the window's on the same programs. Once rsfx can ship a library's imports, it should be imported instead.
 
 ## The dev carrier
 

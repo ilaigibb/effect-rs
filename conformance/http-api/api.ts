@@ -1,4 +1,4 @@
-// The conformance HttpApi. `crates/rsfx-http-api/examples/conformance/` declares the
+// The conformance HttpApi. `packages/effect/core/examples/http_api_conformance/` declares the
 // same API in Rust; both servers answer the cases in `cases/` and must agree.
 import { Context, Schema } from "effect";
 import {

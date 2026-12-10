@@ -7,5 +7,6 @@
 .DS_Store
 Thumbs.db
 /.test-repos
-/packages/rsfx/test/.generated
-/packages/rsfx/dist
+/packages/codegen/test/.generated
+/packages/codegen/dist
+/packages/vitest/dist

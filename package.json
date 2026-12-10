@@ -5,13 +5,14 @@
   "scripts": {
     "sync:repos": "node scripts/sync-repos.ts",
     "test-repos": "node scripts/test-repos.ts",
-    "eval": "node packages/rsfx/eval/run.ts",
+    "eval": "node packages/codegen/eval/run.ts",
     "rpc:call": "node conformance/rpc/call.ts",
     "rpc:diff": "node conformance/rpc/diff.ts",
     "http:probe": "node conformance/http-api/probe.ts"
   },
   "devDependencies": {
-    "rsfx": "workspace:*",
+    "@rsfx/codegen": "workspace:*",
+    "@rsfx/vitest": "workspace:*",
     "vite-plus": "1.9.0"
   },
   "packageManager": "pnpm@12.26.0"

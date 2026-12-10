@@ -3,7 +3,9 @@
 rsfx ships as two packages that always share one version, the way Tauri does:
 
 - the `rsfx` crate on crates.io, for Rust;
-- the `rsfx` package on npm, for TypeScript. It holds the codegen that `import!` runs, and `rsfx/testing`, which runs your Rust program in a TypeScript test.
+- the `@rsfx/codegen` package on npm, for TypeScript: the codegen that `import!` runs.
+
+[`@rsfx/vitest`](./testing.md), which runs your Rust program in a TypeScript test, ships at the same version too.
 
 ## Requirements
 
@@ -22,12 +24,12 @@ cargo add rsfx
 At the root of the JavaScript workspace:
 
 ```sh
-pnpm add -D rsfx --allow-build=esbuild
+pnpm add -D @rsfx/codegen --allow-build=esbuild
 ```
 
-`--allow-build=esbuild` approves the install script of esbuild, which the codegen uses; with npm, yarn or bun, add `rsfx` as a dev dependency the usual way.
+`--allow-build=esbuild` approves the install script of esbuild, which the codegen uses; with npm, yarn or bun, add `@rsfx/codegen` as a dev dependency the usual way.
 
-`effect` is a peer dependency of `rsfx`: install it beside `rsfx`, at the version `rsfx` names (`effect@~4.2.0`).
+`effect` is a peer dependency of `@rsfx/codegen`: install it beside it, at the version it names (`effect@~4.2.0`).
 
 The default features import contracts and serve or call their RPC groups over any byte stream, such as a QUIC stream. Other features add Effect's subpaths as modules, and transports:
 
@@ -62,14 +64,14 @@ The first build runs Node to load the contracts. Later builds run it only when a
 
 ## When the build says
 
-| Error                                                                                       | What to do                                                            |
-| ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `` `@acme/shared` is new to rsfx, which generates it on the next build. Fix: build again `` | The first import of a package after a build. Build again.             |
-| `rsfx crate is 0.2.0 but the npm package rsfx is 0.1.0. Fix: pnpm add -D rsfx@0.2.0`        | The two halves must be the same version. Run the command it names.    |
-| `cannot find the npm package rsfx`                                                          | Run the command it names at the root of the JavaScript workspace.     |
-| `cannot run node`                                                                           | Install Node 22.18 or newer. The next build retries.                  |
-| `cannot find the package`                                                                   | Check the name, or install the package. The install reruns the build. |
-| ``cannot find macro `import` in this scope``                                                | Add `use rsfx::import;` to the file.                                  |
+| Error                                                                                                  | What to do                                                            |
+| ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| `` `@acme/shared` is new to rsfx, which generates it on the next build. Fix: build again ``            | The first import of a package after a build. Build again.             |
+| `rsfx crate is 0.2.0 but the npm package @rsfx/codegen is 0.1.0. Fix: pnpm add -D @rsfx/codegen@0.2.0` | The two halves must be the same version. Run the command it names.    |
+| `cannot find the npm package @rsfx/codegen`                                                            | Run the command it names at the root of the JavaScript workspace.     |
+| `cannot run node`                                                                                      | Install Node 22.18 or newer. The next build retries.                  |
+| `cannot find the package`                                                                              | Check the name, or install the package. The install reruns the build. |
+| ``cannot find macro `import` in this scope``                                                           | Add `use rsfx::import;` to the file.                                  |
 
 ## Before the first release
 

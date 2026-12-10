@@ -1,8 +1,14 @@
 # Test a Rust program from TypeScript
 
-`rsfx/testing` runs your Rust program in a TypeScript test, and hands real `effect/rpc` clients to it. The test then drives the program the way it drives an Effect service: its `TestClock` moves the program's clock, and `TestHost.settle` waits until the program is idle.
+`@rsfx/vitest` runs your Rust program in a TypeScript test, and hands real `effect/rpc` clients to it. The test then drives the program the way it drives an Effect service: its `TestClock` moves the program's clock, and `TestHost.settle` waits until the program is idle.
 
 ## Set up
+
+Install `@rsfx/vitest` beside `@rsfx/codegen`, at the same version:
+
+```sh
+pnpm add -D @rsfx/vitest
+```
 
 Give the program a feature that turns on rsfx's `testing` feature, and build with it for tests:
 
@@ -20,7 +26,7 @@ The feature costs nothing until a test starts the program, and a build without i
 ## Run the program
 
 ```ts
-import { RustProgram } from "rsfx/testing";
+import { RustProgram } from "@rsfx/vitest";
 
 Effect.gen(function* () {
   const program = yield* RustProgram.make({ command: "target/debug/my-app" });

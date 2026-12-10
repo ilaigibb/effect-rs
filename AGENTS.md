@@ -22,7 +22,7 @@ rustc is slow, and it must not get in the way of our work. We make builds, compi
 
 ### 4. Shaped like Effect
 
-We like to keep rsfx close to Effect. Packages and the split between them always match: `effect/rpc` is `rsfx-rpc`, and a feature lives in the crate of the Effect package it comes from. Inside a crate, use Effect's file names, type names and logic where they make sense for what we are doing (`RpcServer.ts` as `rpc_server.rs`), and don't force them where they don't. This makes rsfx easier to write, because we know where code belongs by where it lives in Effect. It makes rsfx easier to use, because every user already knows Effect and finds things where they expect.
+We like to keep rsfx close to Effect. For any naming or layout question, look up what Effect does first, then do that. Packages and the split between them always match: `effect/rpc` is `rsfx::rpc`, `@effect/vitest` is `@rsfx/vitest`, and a feature lives where the Effect package it comes from lives. Inside a crate, use Effect's file names, type names and logic where they make sense for what we are doing (`RpcServer.ts` as `rpc_server.rs`), and don't force them where they don't. This makes rsfx easier to write, because we know where code belongs by where it lives in Effect. It makes rsfx easier to use, because every user already knows Effect and finds things where they expect.
 
 ## A note from ilai
 
@@ -63,21 +63,15 @@ Most code changes do not need an internal documentation change. Agents can read 
 
 ## Where code lives
 
-Each crate mirrors one Effect package or subpath (principle 4):
+Laid out like Effect's repo: everything under `packages/`, grouped by family (principle 4). Folder names carry no `rsfx-` prefix. When one thing has a Rust half and a TypeScript half, they share a folder: a `Cargo.toml` and a `package.json` side by side, both halves in `src/`, Rust tests in `tests/` and TypeScript ones in `test/`.
 
-- `crates/rsfx` - `effect` as users see it: the one crate they add. A facade with no logic: the core at its root, `rsfx::import`, and each subpath as a module behind a feature (`rsfx::rpc`, `rsfx::http`, ...). The crates below stay separate so each builds alone, as tokio's and bevy's do.
-- `crates/rsfx-core` - `effect`'s root: `Exit`, `Cause`, `Redacted`, `Scope`, `Schema`. Re-exports the `Schema` derive behind its `derive` feature, the way serde does. rsfx's own crates depend on it under the name `rsfx`, so their code and derive output read `rsfx::...` as a user's does.
-- `crates/rsfx-rpc` - `effect/rpc`. The wire, the server and the client.
-- `crates/rsfx-socket` - `effect/socket`. Sockets over websockets and any open byte stream.
-- `crates/rsfx-http` - `effect/http`. HTTP server, client, router and trace context.
-- `crates/rsfx-http-api` - `effect/http-api`.
-- `crates/rsfx-macros` - ours. Derives and the RPC attribute. Keep it thin: macros are the slowest thing to compile. Output names `::rsfx::rpc` and the like in a user's crate, and the crate itself (`::rsfx_rpc`) inside rsfx's own crates, which have no facade to go through. A new crate of ours joins `OWN_CRATES` in its `lib.rs`.
-- `crates/rsfx-cli` - ours. The `rsfx` command.
-- `crates/rsfx-build` - ours. Generates the Rust copy of imported TypeScript contracts into `target/rsfx/`.
-- `crates/rsfx-ts` - ours. The one shared crate that holds that copy, so every crate imports the same types. Users reach it through `rsfx`.
-- `crates/rsfx-platform-tauri` - `@effect/platform-node`'s place for a Tauri window: a Tauri plugin that serves the app's RPC group and Effect's platform services over Tauri's IPC. Its own Cargo workspace, with the sample app, so building rsfx never builds Tauri.
-- `packages/rsfx` - the npm package `rsfx`, released with the crates at one version. Its subpaths hold the TypeScript halves, such as `rsfx/codegen`, which `import!` runs.
-- `packages/platform-tauri` - `@rsfx/platform-tauri`, the TypeScript half of `rsfx-platform-tauri`, and its sample app in `sample/`.
+- `packages/effect` - the crate `rsfx`, the one users add, as `effect` is one package. It re-exports `core` at its root, holds `import!`, and its build script generates the Rust copy of every imported TypeScript contract, so every crate imports the same types.
+- `packages/effect/core` - the crate `rsfx-core`, everything that isn't generated: `effect`'s root (`Exit`, `Cause`, `Scope`, `Schema`) and each subpath as a module behind a feature (`rpc`, `socket`, `http`, `http_api`, `sql`). It is separate from `rsfx` only so a contract edit never rebuilds it. rsfx's own crates depend on it under the name `rsfx`, so their code reads `rsfx::...` as a user's does.
+- `packages/effect/macros` - the crate `rsfx-macros`: derives, the RPC attribute and `import!`. Keep it thin: macros are the slowest thing to compile. Output always names `::rsfx`.
+- `packages/codegen` - `import!`'s two halves: the npm package `@rsfx/codegen`, which loads TypeScript contracts, and the crate `rsfx-build`, which turns what it reports into Rust under `target/rsfx/`.
+- `packages/vitest` - `@rsfx/vitest`, as `@effect/vitest`: `RustProgram` runs a Rust program in a TypeScript test.
+- `packages/sql/sqlite` - the crate `rsfx-sql-sqlite`, as `@effect/sql-sqlite-node`.
+- `packages/platform/tauri` - `@effect/platform-node`'s place for a Tauri window: the crate `rsfx-platform-tauri`, a Tauri plugin that serves the app's RPC group and Effect's platform services over Tauri's IPC, and `@rsfx/platform-tauri`, its TypeScript half. Its own Cargo workspace, with the sample app in `sample/`, so building rsfx never builds Tauri.
 - `conformance/` - TypeScript. The tests against real `effect@4.2.0`.
 - `scripts/` - TypeScript run with plain `node`. Repo tooling.
 - `.repos/` - vendored read-only references: `effect`, `tokio`, and Rust's standard library. Look things up in `.repos/effect` (start at `LLMS.md`) before answering about Effect. Never edit or import from them (`vp run sync:repos` updates them; if sparse-checked-out, read via `git show origin/main:.repos/<path>`).

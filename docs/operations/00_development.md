@@ -9,7 +9,7 @@ pnpm install
 cargo build
 ```
 
-`pnpm install` also links the repo's own npm package `rsfx` into `node_modules`, so `import!` finds its codegen here exactly as it does in a user's repo, running the TypeScript source instead of a build.
+`pnpm install` also links the repo's own npm packages (`@rsfx/codegen`, `@rsfx/vitest`) into `node_modules`, so `import!` finds its codegen here exactly as it does in a user's repo, running the TypeScript source instead of a build.
 
 ## The green set
 
@@ -32,16 +32,16 @@ The conformance steps run real `effect@4.2.0` against rsfx. `diff.ts` and `probe
 
 ## The Tauri workspace
 
-`crates/rsfx-platform-tauri` is its own Cargo workspace with the sample app, so the commands above never build Tauri. Its green set, from that folder:
+`packages/platform/tauri` is its own Cargo workspace with the sample app, so the commands above never build Tauri. Its green set, from that folder:
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
-cd ../../packages/platform-tauri && npx vp test run
+npx vp test run
 ```
 
-The TypeScript tests build a mock Tauri app (`examples/tauri_conformance.rs`) and drive it with real Effect. To run the sample, start `npx vp dev` in `packages/platform-tauri/sample`, then `cargo run -p rsfx-platform-tauri-sample` here; open http://localhost:1420 in a browser to use it from a tab too. On Linux, Tauri needs the WebKitGTK packages that CI installs.
+The TypeScript tests build a mock Tauri app (`examples/tauri_conformance.rs`) and drive it with real Effect. To run the sample, start `npx vp dev` in `sample/`, then `cargo run -p rsfx-platform-tauri-sample` here; open http://localhost:1420 in a browser to use it from a tab too. On Linux, Tauri needs the WebKitGTK packages that CI installs.
 
 ## Where the import pipeline lives
 

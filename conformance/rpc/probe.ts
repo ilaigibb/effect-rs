@@ -74,24 +74,28 @@ export const loadCases = (): Array<Case> =>
 
 // --- servers -------------------------------------------------------------------------------
 
-/** A built conformance example: `conformance_server` or `conformance_client`. */
+/** A built conformance example: `rpc_conformance_server` or `rpc_conformance_client`. */
 export const rustExample = (name: string) =>
   join(root, "target", "debug", "examples", process.platform === "win32" ? `${name}.exe` : name);
-const rustBinary = rustExample("conformance_server");
+const rustBinary = rustExample("rpc_conformance_server");
 
 let built = false;
 /** Builds the Rust conformance examples once per process, so a run never uses a stale binary. */
 export const buildRust = () => {
   if (built) return;
   built = true;
-  const examples = ["conformance_server", "conformance_client"].flatMap((name) => [
+  const examples = ["rpc_conformance_server", "rpc_conformance_client"].flatMap((name) => [
     "--example",
     name,
   ]);
-  execFileSync("cargo", ["build", "-q", "-p", "rsfx-rpc", "--features", "websocket", ...examples], {
-    cwd: root,
-    stdio: "inherit",
-  });
+  execFileSync(
+    "cargo",
+    ["build", "-q", "-p", "rsfx-core", "--features", "rpc,websocket", ...examples],
+    {
+      cwd: root,
+      stdio: "inherit",
+    },
+  );
 };
 
 export interface Server {

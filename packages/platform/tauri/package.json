@@ -1,0 +1,31 @@
+{
+  "name": "@rsfx/platform-tauri",
+  "version": "0.1.0",
+  "description": "Effect's platform services in a Tauri window, done natively by the app's Rust through rsfx.",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ilaigibb/rsfx.git",
+    "directory": "packages/platform/tauri"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./vite": "./src/vite.ts",
+    "./*": "./src/*.ts",
+    "./internal/*": null
+  },
+  "scripts": {
+    "test": "vp test run"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "4.2.0",
+    "@tauri-apps/api": "2.11.1",
+    "@types/node": "26.6.11",
+    "effect": "4.2.0"
+  },
+  "peerDependencies": {
+    "@tauri-apps/api": "^2.11.0",
+    "effect": "~4.2.0"
+  }
+}

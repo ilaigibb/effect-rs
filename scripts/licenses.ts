@@ -10,11 +10,15 @@ import { join, relative } from "node:path";
 
 const root = join(import.meta.dirname, "..");
 const FILES = ["LICENSE-MIT", "LICENSE-APACHE"];
-const packages = [
-  ...readdirSync(join(root, "crates")).map((crate) => join(root, "crates", crate)),
-  join(root, "packages", "rsfx"),
-  join(root, "packages", "platform-tauri"),
+// Every folder under `packages/` with a Cargo.toml or package.json, except the samples.
+const findPackages = (dir: string): string[] => [
+  ...(["Cargo.toml", "package.json"].some((file) => existsSync(join(dir, file))) ? [dir] : []),
+  ...readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !SKIPPED.includes(entry.name))
+    .flatMap((entry) => findPackages(join(dir, entry.name))),
 ];
+const SKIPPED = ["node_modules", "target", "dist", "sample", "src", "test", "tests"];
+const packages = findPackages(join(root, "packages"));
 const write = process.argv.includes("--write");
 
 const stale = packages.flatMap((dir) =>

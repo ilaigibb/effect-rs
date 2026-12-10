@@ -1,5 +1,5 @@
 // The RPC group every conformance case runs against. The Rust twin lives in
-// crates/rsfx-rpc/examples/conformance_server.rs and must behave the same.
+// packages/effect/core/examples/rpc_conformance_server.rs and must behave the same.
 import { Context, Schema } from "effect";
 import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc";
 

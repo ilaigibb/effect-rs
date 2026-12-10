@@ -12,8 +12,8 @@ use std::fmt::Debug;
 
 use futures_util::{StreamExt, stream};
 use rsfx::schema::DateTimeUtc;
-use rsfx::rpc::http::http::Method;
-use rsfx::rpc::http::{HttpRouter, HttpServer};
+use rsfx::http::http::Method;
+use rsfx::http::{HttpRouter, HttpServer};
 use rsfx::rpc::{
     CallOptions, RpcClient, RpcContext, RpcError, RpcMiddleware, RpcSerialization, RpcServer,
     RpcStream,

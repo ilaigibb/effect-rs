@@ -7,8 +7,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use futures_util::stream;
 use rsfx::rpc::RpcSerialization;
 use rsfx::rpc::RpcServer;
-use rsfx::rpc::http::http::Method;
-use rsfx::rpc::http::{HttpRouter, HttpServer};
+use rsfx::http::http::Method;
+use rsfx::http::{HttpRouter, HttpServer};
 use rsfx::{Fiber, Never, clock, import};
 use tokio::sync::broadcast;
 

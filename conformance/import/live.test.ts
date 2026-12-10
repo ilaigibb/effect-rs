@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
-import { RustProgram } from "rsfx/testing";
+import { RustProgram } from "@rsfx/vitest";
 import { Effect, Fiber, Layer, Queue, type Scope, Stream, SubscriptionRef } from "effect";
 import { type RpcClient, type RpcClientError, RpcTest } from "effect/rpc";
 import { beforeAll, describe, expect, it } from "vite-plus/test";

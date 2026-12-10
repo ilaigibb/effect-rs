@@ -41,7 +41,16 @@ export const startEffect = () => start("effect", process.execPath, [Path.join(he
 
 // Builds first so the port line is not raced by cargo's own output.
 export const startRust = () =>
-  start("rust", "cargo", ["run", "--quiet", "-p", "rsfx-http-api", "--example", "conformance"]);
+  start("rust", "cargo", [
+    "run",
+    "--quiet",
+    "-p",
+    "rsfx-core",
+    "--features",
+    "http-api",
+    "--example",
+    "http_api_conformance",
+  ]);
 
 export interface ProbeRequest {
   readonly method: string;

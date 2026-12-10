@@ -7,7 +7,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
-import { RustProgram } from "rsfx/testing";
+import { RustProgram } from "@rsfx/vitest";
 import { DateTime, Deferred, Effect, Schema, type Scope, Stream } from "effect";
 import { RpcClient } from "effect/rpc";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -507,7 +507,7 @@ describe("a typo fails at the import line", () => {
   );
 });
 
-describe("cargo rebuilds the cache crate only when TypeScript changes", () => {
+describe("cargo rebuilds the rsfx crate only when TypeScript changes", () => {
   const verbose = () => {
     const build = cargo(["build", "-v"]);
     expect(build.status).toBe(0);
@@ -526,7 +526,7 @@ describe("cargo rebuilds the cache crate only when TypeScript changes", () => {
   };
 
   it("is Fresh on a no-op build", () => {
-    expect(verbose()).toMatch(/Fresh rsfx-ts/);
+    expect(verbose()).toMatch(/Fresh rsfx v/);
   }, 300_000);
 
   it("is Fresh after an edit to unrelated Rust", () => {
@@ -535,7 +535,7 @@ describe("cargo rebuilds the cache crate only when TypeScript changes", () => {
       (text) => `${text}\n// an unrelated edit\n`,
       () => {
         const log = verbose();
-        expect(log).toMatch(/Fresh rsfx-ts/);
+        expect(log).toMatch(/Fresh rsfx v/);
         expect(log).toMatch(/Compiling todo-store/);
       },
     );
@@ -548,7 +548,9 @@ describe("cargo rebuilds the cache crate only when TypeScript changes", () => {
       (text) =>
         `${text}\nexport const ProjectId = Schema.String.pipe(Schema.brand("ProjectId"));\n`,
       () => {
-        expect(verbose()).toMatch(/Compiling rsfx-ts/);
+        const log = verbose();
+        expect(log).toMatch(/Compiling rsfx v/);
+        expect(log).toMatch(/Fresh rsfx-core v/);
         expect(readFileSync(generated, "utf8")).toContain("pub struct ProjectId(");
       },
     );

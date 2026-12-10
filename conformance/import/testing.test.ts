@@ -1,10 +1,10 @@
-// rsfx/testing against real Effect: a Rust program's `rsfx::clock` follows the test's TestClock as
+// @rsfx/vitest against real Effect: a Rust program's `rsfx::clock` follows the test's TestClock as
 // an Effect service's Clock does, and a test can wait until the program is idle.
 
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { NodeServices } from "@effect/platform-node";
-import { RustProgram } from "rsfx/testing";
+import { RustProgram } from "@rsfx/vitest";
 import { Clock, Effect, Fiber, Layer, PubSub, type Scope, Stream } from "effect";
 import { type RpcClient, type RpcClientError, RpcTest } from "effect/rpc";
 import { TestClock } from "effect/testing";

@@ -1,0 +1,140 @@
+[package]
+name = "rsfx-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "The runtime of rsfx, as the `effect` package: the core, and rpc, socket, http, http-api and sql behind features. Use it through the `rsfx` crate."
+
+[features]
+default = ["derive"]
+# `#[derive(Schema)]`, re-exported from rsfx-macros the way serde re-exports its derives.
+derive = ["dep:rsfx-macros"]
+# Rust code generation from a SchemaRepresentation document. Only rsfx-build needs it.
+codegen = []
+# Test mode for a program a TypeScript test drives through `@rsfx/vitest`: `rsfx::clock` follows
+# the test's clock, and the test can wait until the program is idle. Off, `rsfx::clock` is tokio.
+testing = []
+# `socket`, as `effect/socket`: a Socket over any byte stream.
+socket = ["dep:bytes", "dep:futures-util", "dep:thiserror", "dep:tokio-util"]
+# `http`, as `effect/http`: the server, router, client and body, on hyper.
+http = [
+  "dep:bytes",
+  "dep:http",
+  "dep:http-body",
+  "dep:http-body-util",
+  "dep:hyper",
+  "dep:hyper-util",
+]
+# `http_api`, as `effect/http-api`.
+http-api = ["http", "dep:rsfx-macros"]
+# `rpc`, as `effect/rpc`: servers and clients over any byte stream, and over HTTP with `http`.
+# The wire's headers come from the `http` module, which `rpc` compiles without hyper.
+rpc = [
+  "socket",
+  "dep:http",
+  "dep:rsfx-macros",
+  "dep:futures-util",
+  "dep:thiserror",
+  "dep:tokio-util",
+]
+# Websocket sockets and HTTP upgrades, and RPC over them with `rpc`.
+websocket = ["http", "socket", "dep:tokio-tungstenite", "dep:windows-sys"]
+# `https://` clients with `http`, and `wss://` ones with `websocket`, trusting the Mozilla roots
+# unless given a rustls config. It turns neither on.
+tls = [
+  "dep:hyper-rustls",
+  "dep:rustls",
+  "dep:webpki-roots",
+  "tokio-tungstenite?/rustls-tls-webpki-roots",
+]
+# `sql`, as `effect/sql`, on sqlx.
+sql = ["dep:futures-util", "dep:sqlx", "dep:sqlx-core", "dep:thiserror"]
+# SQLite's dialect: its errors, rows and migrations table. rsfx-sql-sqlite turns it on.
+sql-sqlite = ["sql", "sqlx/sqlite", "dep:sqlx-sqlite"]
+# Runs the tests of RPC over real QUIC streams, as Amberite's `connect` carries it, and over TLS.
+transport-tests = ["rpc", "tls", "websocket", "dep:quinn", "dep:rcgen"]
+
+[dependencies]
+futures-core.workspace = true
+pin-project-lite = "0.2"
+regress = { version = "0.12", default-features = false, features = ["std", "utf16"] }
+rsfx-macros = { workspace = true, optional = true }
+ryu = "1"
+serde.workspace = true
+# Effect writes object keys in insertion order; so must we. `float_roundtrip` reads every f64
+# back exactly as JavaScript wrote it.
+serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+# rsfx-build's build-time copy of this crate brings tokio to the host too. Cargo builds tokio once
+# for both only when their features match, and a user's own tokio features (`rt-multi-thread`)
+# split them, so this asks for all of them until the host copy no longer needs tokio.
+tokio = { workspace = true, features = ["full"] }
+tracing.workspace = true
+
+bytes = { workspace = true, optional = true }
+futures-util = { version = "0.3", default-features = false, features = [
+  "std",
+  "sink",
+], optional = true }
+http = { workspace = true, optional = true }
+http-body = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, optional = true }
+hyper-rustls = { workspace = true, optional = true }
+hyper-util = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio"], optional = true }
+# `offline` is what sqlx's `query!` turns on, and it adds a required method to `Executor`. Always
+# on, so the client implements `Executor` whether or not the app uses the macros.
+sqlx-core = { version = "0.9", default-features = false, features = ["offline"], optional = true }
+sqlx-sqlite = { version = "0.9", default-features = false, features = ["offline"], optional = true }
+thiserror = { version = "2", optional = true }
+tokio-tungstenite = { version = "0.28", default-features = false, features = [
+  "connect",
+  "handshake",
+], optional = true }
+tokio-util = { workspace = true, features = ["io"], optional = true }
+webpki-roots = { workspace = true, optional = true }
+
+# Test-only: they cost about half a minute to build, so only `--all-features` runs those tests.
+quinn = { version = "0.11", default-features = false, features = [
+  "runtime-tokio",
+  "rustls-ring",
+], optional = true }
+rcgen = { version = "0.14", default-features = false, features = [
+  "crypto",
+  "pem",
+  "ring",
+], optional = true }
+
+# Already built for mio; only the websocket client's connect calls into it.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"], optional = true }
+
+[dev-dependencies]
+# The transports the tests talk over. They name this crate `rsfx`, as users do, with `extern crate`.
+rsfx-core = { path = ".", features = ["http-api", "rpc", "websocket"] }
+serde = { workspace = true, features = ["derive"] }
+
+[[example]]
+name = "rpc_conformance_server"
+required-features = ["rpc", "websocket"]
+
+[[example]]
+name = "rpc_conformance_client"
+required-features = ["rpc", "websocket"]
+
+[[example]]
+name = "http_api_conformance"
+path = "examples/http_api_conformance/main.rs"
+required-features = ["http-api"]
+
+[[test]]
+name = "rpc_quic"
+required-features = ["transport-tests"]
+
+[[test]]
+name = "rpc_tls"
+required-features = ["transport-tests"]

@@ -185,9 +185,12 @@ importers:
 
   .:
     devDependencies:
-      rsfx:
+      '@rsfx/codegen':
         specifier: workspace:*
-        version: link:packages/rsfx
+        version: link:packages/codegen
+      '@rsfx/vitest':
+        specifier: workspace:*
+        version: link:packages/vitest
       vite-plus:
         specifier: 1.9.0
         version: 1.9.0(@types/node@26.6.11)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(esbuild@0.28.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2))(vitest@5.1.2)
@@ -200,14 +203,33 @@ importers:
       '@effect/sql-sqlite-node':
         specifier: 4.2.0
         version: 4.2.0(effect@4.2.0)
+      '@rsfx/codegen':
+        specifier: workspace:*
+        version: link:../packages/codegen
+      '@rsfx/vitest':
+        specifier: workspace:*
+        version: link:../packages/vitest
       effect:
         specifier: 4.2.0
         version: 4.2.0
-      rsfx:
-        specifier: workspace:*
-        version: link:../packages/rsfx
 
-  packages/platform-tauri:
+  packages/codegen:
+    dependencies:
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+    devDependencies:
+      effect:
+        specifier: 4.2.0
+        version: 4.2.0
+      vite:
+        specifier: npm:@voidzero-dev/vite-plus-core@8.4.0
+        version: '@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(tsrs@7.1.0-beta.tsrs7)(typescript@7.0.2)'
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@26.6.11)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(tsrs@7.1.0-beta.tsrs7)(typescript@7.0.2))
+
+  packages/platform/tauri:
     devDependencies:
       '@effect/platform-node':
         specifier: 4.2.0
@@ -222,7 +244,7 @@ importers:
         specifier: 4.2.0
         version: 4.2.0
 
-  packages/platform-tauri/sample:
+  packages/platform/tauri/sample:
     dependencies:
       '@rsfx/platform-tauri':
         specifier: workspace:*
@@ -238,11 +260,7 @@ importers:
         specifier: 1.9.0
         version: 1.9.0(@types/node@26.6.11)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(esbuild@0.28.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2))(vitest@5.1.2)
 
-  packages/rsfx:
-    dependencies:
-      esbuild:
-        specifier: 0.28.2
-        version: 0.28.2
+  packages/vitest:
     devDependencies:
       '@effect/platform-node':
         specifier: 4.2.0
@@ -253,6 +271,9 @@ importers:
       effect:
         specifier: 4.2.0
         version: 4.2.0
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
       typescript:
         specifier: 7.0.2
         version: 7.0.2

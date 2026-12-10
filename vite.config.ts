@@ -5,9 +5,10 @@ import { defaultServerConditions, defineConfig } from "vite-plus";
 const IGNORED = [".repos/**", ".test-repos/**", ".data/**", "target/**", "node_modules/**"];
 
 export default defineConfig({
-  // Vite, not Node, loads the `rsfx` npm package here, so tests run its source and never a stale build.
+  // Vite, not Node, loads the `@rsfx` npm packages here, so tests run their source and never a
+  // stale build.
   ssr: {
-    noExternal: ["rsfx"],
+    noExternal: [/^@rsfx\//],
     resolve: { conditions: ["rsfx-source", ...defaultServerConditions] },
   },
   test: { exclude: IGNORED.map((pattern) => `**/${pattern}`) },

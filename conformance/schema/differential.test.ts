@@ -9,7 +9,7 @@
 
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
-import { toExport } from "rsfx/codegen";
+import { toExport } from "@rsfx/codegen";
 import { Arbitrary, Cause, Effect, Exit, Schema, type SchemaAST } from "effect";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 

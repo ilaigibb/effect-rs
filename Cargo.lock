@@ -1171,15 +1171,12 @@ dependencies = [
 name = "rsfx"
 version = "0.1.0"
 dependencies = [
+ "rsfx-build",
  "rsfx-core",
- "rsfx-http",
- "rsfx-http-api",
  "rsfx-macros",
- "rsfx-rpc",
- "rsfx-socket",
- "rsfx-sql",
  "rsfx-sql-sqlite",
- "rsfx-ts",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1195,50 +1192,35 @@ dependencies = [
 name = "rsfx-core"
 version = "0.1.0"
 dependencies = [
- "futures-core",
- "pin-project-lite",
- "regress",
- "rsfx-macros",
- "ryu",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "rsfx-http"
-version = "0.1.0"
-dependencies = [
  "bytes",
  "futures-core",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",
  "hyper",
  "hyper-rustls",
  "hyper-util",
+ "pin-project-lite",
+ "quinn",
+ "rcgen",
+ "regress",
  "rsfx-core",
- "rsfx-socket",
- "rustls",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "rsfx-http-api"
-version = "0.1.0"
-dependencies = [
- "futures-core",
- "http",
- "http-body",
- "rsfx-core",
- "rsfx-http",
  "rsfx-macros",
+ "rustls",
+ "ryu",
  "serde",
  "serde_json",
+ "sqlx",
+ "sqlx-core",
+ "sqlx-sqlite",
+ "thiserror",
  "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
  "tracing",
+ "webpki-roots 1.0.12",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1251,82 +1233,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsfx-rpc"
-version = "0.1.0"
-dependencies = [
- "futures-util",
- "quinn",
- "rcgen",
- "rsfx-core",
- "rsfx-http",
- "rsfx-macros",
- "rsfx-rpc",
- "rsfx-socket",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "rsfx-socket"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures-util",
- "rustls",
- "thiserror",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "webpki-roots 1.0.12",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "rsfx-sql"
-version = "0.1.0"
-dependencies = [
- "futures-core",
- "futures-util",
- "rsfx-core",
- "serde",
- "serde_json",
- "sqlx",
- "sqlx-core",
- "sqlx-sqlite",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "rsfx-sql-sqlite"
 version = "0.1.0"
 dependencies = [
  "futures-util",
  "rsfx-core",
- "rsfx-rpc",
- "rsfx-sql",
  "serde",
  "serde_json",
  "sqlx",
  "tokio",
  "tracing",
-]
-
-[[package]]
-name = "rsfx-ts"
-version = "0.1.0"
-dependencies = [
- "rsfx-build",
- "rsfx-core",
- "rsfx-macros",
- "rsfx-rpc",
- "serde",
- "serde_json",
 ]
 
 [[package]]
