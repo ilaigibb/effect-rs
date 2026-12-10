@@ -1192,15 +1192,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsfx-cli"
-version = "0.1.0"
-dependencies = [
- "rsfx-build",
- "rsfx-core",
- "serde_json",
-]
-
-[[package]]
 name = "rsfx-core"
 version = "0.1.0"
 dependencies = [

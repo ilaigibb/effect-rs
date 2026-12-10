@@ -72,7 +72,7 @@ disallowed-methods = [
 
 ## Check that a contract means the same on both sides
 
-`rsfx::testing::roundtrip()` sends random values of every imported type through real Effect and back, and fails on the first that changes. Add it as a test:
+`rsfx::testing::roundtrip()` has Effect's `Arbitrary` make random values of every imported type, sends each through Rust and back, and fails on the first that changes. Add it as a test:
 
 ```toml
 [dev-dependencies]
@@ -87,7 +87,3 @@ fn contracts_round_trip() {
 ```
 
 It is seeded, so a failure repeats. Set `RSFX_ROUNDTRIP_SEED` to try other values.
-
-## Random values
-
-`rsfx::arbitrary::sample::<T>(seed, count)`, behind the `arbitrary` feature, makes values of a contract type that meet its checks, as Effect's `Arbitrary` does. A string checked with a pattern is not supported yet.

@@ -10,7 +10,6 @@ members = [
   "crates/rsfx-http-api",
   "crates/rsfx-sql",
   "crates/rsfx-sql-sqlite",
-  "crates/rsfx-cli",
   "crates/rsfx-build",
   "crates/rsfx-ts",
 ]

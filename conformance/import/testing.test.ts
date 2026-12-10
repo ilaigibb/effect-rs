@@ -192,7 +192,7 @@ describe("rsfx::testing::roundtrip sends every imported type through real Effect
       encoding: "utf8",
     });
 
-  it("and every contract here survives, rsfx::arbitrary's values included", () => {
+  it("and every contract here survives", () => {
     const run = roundtrip();
     expect(run.status, run.stdout + run.stderr).toBe(0);
   }, 900_000);

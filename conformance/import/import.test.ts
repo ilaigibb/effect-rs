@@ -556,27 +556,8 @@ describe("cargo rebuilds the cache crate only when TypeScript changes", () => {
   }, 300_000);
 });
 
-describe("the rsfx command", () => {
-  const root = join(workspace, "..", "..");
-  const rsfx = join(root, "target", "debug", `rsfx${exe}`);
-  beforeAll(() => {
-    execFileSync("cargo", ["build", "-q", "-p", "rsfx-cli"], { cwd: root, env, stdio: "inherit" });
-  }, 900_000);
-
-  it("check fails on imports that do not resolve and warns of what Rust cannot make, without rustc", () => {
-    const check = spawnSync(rsfx, ["check"], { cwd: workspace, env, encoding: "utf8" });
-    expect(check.status).toBe(1);
-    expect(check.stdout).toMatch(/46 imported names, 6 problems, 15 cannot be used in Rust/);
-    expect(check.stdout).toMatch(/^\S*import-errors\S*: `Todos` is not exported by/m);
-    expect(check.stdout).toMatch(
-      /^warning: \S*unusable\S*: `slugify` cannot be used in Rust: it is a function/m,
-    );
-    expect(check.stdout).toMatch(
-      /^warning: \S*todo-rpc\S*: `MixedRpcs`: the payload of RPC `mixed.rename` uses `NonBlank`/m,
-    );
-  }, 120_000);
-
-  it("a package imported after a build generates on the next", () => {
+describe("a package imported after a build", () => {
+  it("generates on the next", () => {
     const crate = join(workspace, "crates", "late-import");
     // A name no earlier run asked for: a package installed without a lockfile change is found
     // only by a request.
@@ -591,8 +572,6 @@ describe("the rsfx command", () => {
     const body = `pub fn extra_max() -> i64 {\n    import!({ EXTRA_MAX } from "@acme/${name}");\n    EXTRA_MAX\n}\n`;
     writeFileSync(join(crate, "src", "lib.rs"), body);
     try {
-      const before = spawnSync(rsfx, ["check"], { cwd: workspace, env, encoding: "utf8" });
-      expect(before.stdout).toContain("bare `import!` needs `use rsfx::import;` in this file");
       // Built once without the import; then the package is installed and imported.
       writeFileSync(join(crate, "src", "lib.rs"), "");
       expect(cargo(["check", "-p", "late-import"]).status).toBe(0);

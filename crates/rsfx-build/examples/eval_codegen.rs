@@ -1,6 +1,6 @@
 //! Eval helper: generates one Rust module per unit (the schemas of one TypeScript module).
 //!
-//! `cargo run -p rsfx-cli --example eval_codegen -- <input.json> <out-dir>` where the input is
+//! `cargo run -p rsfx-build --example eval_codegen -- <input.json> <out-dir>` where the input is
 //! `[{ "unit": "m0", "export": { names, representations, references } }, ...]`. A root that fails
 //! to generate is left out, so the rest of its unit still shares one module. Writes `<unit>.rs` and
 //! prints `[{ "unit", "failed": [{ "index", "errors" }] }]` for units with failed roots.

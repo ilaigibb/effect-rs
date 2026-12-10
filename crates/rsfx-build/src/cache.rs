@@ -1,9 +1,8 @@
 //! The cache under `target/rsfx/`: what Node last reported about the imported packages, keyed by
 //! a hash of every file it read. Node runs only when that hash changes.
 
-use std::io::{BufRead, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
@@ -43,20 +42,6 @@ pub fn fresh(config: &Config) -> Option<World> {
         .iter()
         .all(|(path, hash)| file_hash(path) == *hash)
         .then_some(stored.world)
-}
-
-/// What changed since the stored world was generated: `None` if nothing was ever generated
-/// for this configuration, else the files whose bytes differ.
-pub fn changed(config: &Config) -> Option<Vec<PathBuf>> {
-    let stored = read_stored(config)?;
-    Some(
-        stored
-            .hashes
-            .into_iter()
-            .filter(|(path, hash)| file_hash(path) != *hash)
-            .map(|(path, _)| path)
-            .collect(),
-    )
 }
 
 /// Stores what Node reported, with a hash of each file it read and of the generator itself.
@@ -201,65 +186,6 @@ pub fn run_node(cli: &Path, packages: &[PathBuf]) -> Result<World, String> {
     }
     serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("rsfx-codegen printed something rsfx cannot read: {error}"))
-}
-
-/// A warm `rsfx-codegen serve` process, for `rsfx watch`.
-pub struct Server {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-}
-
-impl Server {
-    pub fn start(cli: &Path, cwd: &Path) -> Result<Self, String> {
-        let mut child = Command::new("node")
-            .arg(cli)
-            .arg("serve")
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|error| format!("cannot run node: {error}"))?;
-        let stdin = child.stdin.take().ok_or("node has no stdin")?;
-        let stdout = BufReader::new(child.stdout.take().ok_or("node has no stdout")?);
-        Ok(Self {
-            child,
-            stdin,
-            stdout,
-        })
-    }
-
-    pub fn request(&mut self, packages: &[PathBuf]) -> Result<World, String> {
-        let request = serde_json::to_string(packages).map_err(|error| error.to_string())?;
-        writeln!(self.stdin, "{request}").map_err(|error| error.to_string())?;
-        let mut line = String::new();
-        self.stdout
-            .read_line(&mut line)
-            .map_err(|error| error.to_string())?;
-        #[derive(Deserialize)]
-        #[serde(rename_all = "lowercase")]
-        enum Answer {
-            Ok(World),
-            Error(String),
-        }
-        match serde_json::from_str::<Answer>(&line) {
-            Ok(Answer::Ok(world)) => Ok(world),
-            Ok(Answer::Error(message)) => Err(format!(
-                "loading the TypeScript contracts failed: {message}"
-            )),
-            Err(error) => Err(format!(
-                "rsfx-codegen serve answered `{}`: {error}",
-                line.trim()
-            )),
-        }
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-    }
 }
 
 /// Writes `contents` unless the file already holds them, so unchanged files keep their mtime

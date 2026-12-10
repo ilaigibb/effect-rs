@@ -454,7 +454,7 @@ function generateUnits(
       "run",
       "--quiet",
       "-p",
-      "rsfx-cli",
+      "rsfx-build",
       "--example",
       "eval_codegen",
       "--",

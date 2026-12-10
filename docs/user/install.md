@@ -42,7 +42,6 @@ The default features import contracts and serve or call their RPC groups over an
 | `sql`        | `rsfx::sql`, Effect's `effect/sql` on sqlx.                    |
 | `sql-sqlite` | `rsfx::sql_sqlite`, [SQLite](./sql.md) for `rsfx::sql`.        |
 | `testing`    | A [TypeScript test](./testing.md) drives the program.          |
-| `arbitrary`  | `rsfx::arbitrary`, random values of contract types.            |
 | `roundtrip`  | `rsfx::testing::roundtrip`, for a test.                        |
 
 ```sh

@@ -9,7 +9,7 @@ pub mod world;
 
 use std::path::{Path, PathBuf};
 
-pub use cache::{Config, Server, changed, find_codegen, fresh, run_node, store, write_if_changed};
+pub use cache::{Config, find_codegen, fresh, run_node, store, write_if_changed};
 pub use emit::{Generated, RustFile, Specifier};
 pub use resolve::{FoundImport, find_imports, package_dir, package_name, requests_file};
 pub use world::World;

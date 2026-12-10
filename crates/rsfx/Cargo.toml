@@ -40,11 +40,9 @@ websocket = [
 # Test mode for `rsfx/testing`: `rsfx::clock` follows the test's clock, and the test can wait
 # until the program is idle. Only with `RSFX_TEST=1`; otherwise `rsfx::clock` is tokio's.
 testing = ["rsfx-core/testing", "rsfx-rpc?/testing"]
-# `rsfx::arbitrary`: random values of a contract type, as `effect/Arbitrary`.
-arbitrary = ["rsfx-core/arbitrary"]
 # `rsfx::testing::roundtrip`, which proves every imported type survives Rust to Effect and back.
 # For tests: turn it on in `[dev-dependencies]`.
-roundtrip = ["import", "arbitrary", "rsfx-ts/roundtrip"]
+roundtrip = ["import", "rsfx-ts/roundtrip"]
 # `https://` clients with `http`, and `wss://` ones with `websocket`. It turns neither on.
 tls = ["rsfx-http?/tls"]
 

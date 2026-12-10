@@ -1,4 +1,4 @@
-//! `rsfx::testing::roundtrip`: proves every imported type survives Rust to Effect and back.
+//! `rsfx::testing::roundtrip`: proves every imported type survives Effect to Rust and back.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -17,8 +17,6 @@ pub struct Entry {
     pub name: &'static str,
     /// Decodes JSON into the Rust type and encodes it again.
     pub echo: fn(Value) -> Result<Value, String>,
-    /// `rsfx::arbitrary` values of the Rust type, encoded.
-    pub sample: fn(u64, usize) -> Vec<Value>,
     pub undefined_keys: fn() -> HashSet<String>,
 }
 
@@ -30,25 +28,13 @@ pub fn echo<T: Schema + Serialize + DeserializeOwned + 'static>(
     schema::encode(&decoded).map_err(|error| error.to_string())
 }
 
-#[doc(hidden)]
-pub fn sample<T: Schema + Serialize + DeserializeOwned + 'static>(
-    seed: u64,
-    count: usize,
-) -> Vec<Value> {
-    rsfx::arbitrary::sample::<T>(seed, count)
-        .iter()
-        .map(|value| schema::encode(value).expect("a value decoded from valid JSON encodes"))
-        .collect()
-}
-
-/// Values per type and direction.
+/// Values per type.
 const COUNT: usize = 50;
 const SEED: u64 = 0x5eed;
 
-/// Sends random values of every type `import!` brought in through real Effect and back, and
-/// panics with each one that came back different. Effect's `Arbitrary` makes values for Rust to
-/// decode and encode, and `rsfx::arbitrary` makes values for Effect to decode and encode. Call it
-/// from one test:
+/// Sends random values of every type `import!` brought in through Rust and back, and panics with
+/// each one that came back different. Effect's `Arbitrary` makes the values, from the same schema
+/// Rust reads, and Rust decodes and encodes them. Call it from one test:
 ///
 /// ```ignore
 /// #[test]
@@ -76,25 +62,14 @@ pub fn roundtrip() {
     let mut notes = Vec::new();
     let types: Vec<Value> = entries
         .iter()
-        .map(|entry| {
-            let samples = std::panic::catch_unwind(|| (entry.sample)(seed, COUNT));
-            let samples = samples.unwrap_or_else(|payload| {
-                notes.push(format!(
-                    "{}: Rust made no values: {}",
-                    entry.name,
-                    panic_text(&payload)
-                ));
-                Vec::new()
-            });
-            json!({ "file": entry.file, "name": entry.name, "samples": samples })
-        })
+        .map(|entry| json!({ "file": entry.file, "name": entry.name }))
         .collect();
     let request = json!({ "seed": seed, "count": COUNT, "types": types });
     let answer = run_effect(&codegen, &request);
 
     let mut failures = Vec::new();
     let answers = answer["types"].as_array().into_iter().flatten();
-    for ((entry, sent), answer) in entries.iter().zip(&types).zip(answers) {
+    for (entry, answer) in entries.iter().zip(answers) {
         if let Some(error) = answer["error"].as_str() {
             failures.push(format!("{}: {error}", entry.name));
             continue;
@@ -120,21 +95,6 @@ pub fn roundtrip() {
         };
         for value in answer["effect"].as_array().into_iter().flatten() {
             failures.extend(survives("Effect", value));
-        }
-        // Effect read each Rust value, and what it wrote back must survive Rust as well.
-        let made_by_rust = sent["samples"].as_array().into_iter().flatten();
-        let read_back = answer["rust"].as_array().into_iter().flatten();
-        for (value, effect) in made_by_rust.zip(read_back) {
-            match effect.get("ok") {
-                Some(written) => {
-                    failures.extend(survives("Rust, as Effect wrote it back", written));
-                }
-                None => failures.push(format!(
-                    "{}, made by Rust: {value}\n    Effect: {}",
-                    entry.name,
-                    effect["error"].as_str().unwrap_or_default()
-                )),
-            }
         }
         if lost_undefined.get() {
             notes.push(format!(
@@ -277,10 +237,3 @@ fn members<'a>(document: &'a Document, node: &'a Representation) -> Vec<&'a Repr
     }
 }
 
-fn panic_text(payload: &Box<dyn std::any::Any + Send>) -> String {
-    payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string()))
-        .unwrap_or_default()
-}

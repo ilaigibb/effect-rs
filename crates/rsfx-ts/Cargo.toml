@@ -10,7 +10,7 @@ description = "The Rust copy of the TypeScript contracts a workspace imports wit
 
 [features]
 # `rsfx::testing::roundtrip`, which sends every imported type through real Effect and back.
-roundtrip = ["rsfx/arbitrary", "dep:serde_json"]
+roundtrip = ["dep:serde_json"]
 
 [dependencies]
 rsfx.workspace = true

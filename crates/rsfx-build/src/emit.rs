@@ -663,7 +663,7 @@ fn roundtrip_table(out: &mut String, config: &Config, files: &[RustFile]) {
             let path = format!("crate::__files::{}::{item}", file.module.join("::"));
             let _ = writeln!(
                 out,
-                "    crate::roundtrip::Entry {{ file: {source:?}, name: {name:?}, echo: crate::roundtrip::echo::<{path}>, sample: crate::roundtrip::sample::<{path}>, undefined_keys: crate::roundtrip::undefined_keys::<{path}> }},"
+                "    crate::roundtrip::Entry {{ file: {source:?}, name: {name:?}, echo: crate::roundtrip::echo::<{path}>, undefined_keys: crate::roundtrip::undefined_keys::<{path}> }},"
             );
         }
     }

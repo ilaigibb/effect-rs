@@ -540,7 +540,7 @@ function serdeTakes(all: ReadonlyArray<Case>): Array<Outcome | null> {
             "run",
             "--quiet",
             "-p",
-            "rsfx-cli",
+            "rsfx-build",
             "--example",
             "eval_codegen",
             "--",

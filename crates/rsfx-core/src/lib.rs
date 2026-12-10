@@ -7,8 +7,6 @@
 // The `Schema` derive names `::rsfx`, including inside this crate.
 extern crate self as rsfx;
 
-#[cfg(feature = "arbitrary")]
-pub mod arbitrary;
 mod cause;
 pub mod clock;
 #[cfg(feature = "codegen")]
