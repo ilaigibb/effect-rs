@@ -566,7 +566,7 @@ describe("the rsfx command", () => {
   it("check fails on imports that do not resolve and warns of what Rust cannot make, without rustc", () => {
     const check = spawnSync(rsfx, ["check"], { cwd: workspace, env, encoding: "utf8" });
     expect(check.status).toBe(1);
-    expect(check.stdout).toMatch(/45 imported names, 6 problems, 15 cannot be used in Rust/);
+    expect(check.stdout).toMatch(/46 imported names, 6 problems, 15 cannot be used in Rust/);
     expect(check.stdout).toMatch(/^\S*import-errors\S*: `Todos` is not exported by/m);
     expect(check.stdout).toMatch(
       /^warning: \S*unusable\S*: `slugify` cannot be used in Rust: it is a function/m,
