@@ -57,7 +57,7 @@ impl<A: Clone + Send + 'static> SubscriptionRef<A> {
     }
 
     /// Changes the value in place and publishes it, answering what `f` returns. Effect's `update`
-    /// and `modify` in one.
+    /// and `modify` in one. `f` must not use this ref, whose lock it runs under.
     pub fn update<B>(&self, f: impl FnOnce(&mut A) -> B) -> B {
         let mut shared = self.lock();
         let answer = f(&mut shared.value);
@@ -75,7 +75,10 @@ impl<A: Clone + Send + 'static> SubscriptionRef<A> {
             .subscribers
             .retain(|subscriber| !subscriber.is_closed());
         shared.subscribers.push(sender);
-        Changes { receiver }
+        Changes {
+            receiver,
+            _source: self.clone(),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Shared<A>> {
@@ -86,9 +89,10 @@ impl<A: Clone + Send + 'static> SubscriptionRef<A> {
     }
 }
 
-/// [`SubscriptionRef::changes`]. It never ends on its own.
+/// [`SubscriptionRef::changes`]. It never ends on its own: it keeps its ref alive.
 pub struct Changes<A> {
     receiver: mpsc::UnboundedReceiver<A>,
+    _source: SubscriptionRef<A>,
 }
 
 impl<A> Stream for Changes<A> {
@@ -119,6 +123,14 @@ mod tests {
         assert_eq!(next(&mut changes).await, Some(vec!["a", "b"]));
         assert_eq!(next(&mut changes).await, Some(vec![]));
         assert_eq!(list.update(|items| items.len()), 0);
+    }
+
+    #[tokio::test]
+    async fn changes_outlive_the_ref() {
+        let mut changes = SubscriptionRef::new(0).changes();
+        assert_eq!(next(&mut changes).await, Some(0));
+        let mut context = Context::from_waker(std::task::Waker::noop());
+        assert!(Pin::new(&mut changes).poll_next(&mut context).is_pending());
     }
 
     #[tokio::test]

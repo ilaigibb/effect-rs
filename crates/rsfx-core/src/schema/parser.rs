@@ -389,7 +389,7 @@ impl Parser {
             Representation::Never(_) => self.mismatch(node),
             Representation::Unknown(_) | Representation::Any(_) => Ok(Parsed::Same),
             Representation::ObjectKeyword(_) => {
-                same(value.is_object() || value.is_array(), "Expected object")
+                self.same(node, value.is_object() || value.is_array())
             }
             Representation::String { .. } => self.same(node, value.is_string()),
             // Effect's JSON codec writes a number that may not be finite as a number or one of
@@ -423,14 +423,15 @@ impl Parser {
                     .iter()
                     .any(|(_, literal)| literal_matches(literal, value)),
             ),
-            Representation::TemplateLiteral { .. } => {
-                let matched = value.as_str().is_some_and(|text| {
+            Representation::TemplateLiteral { .. } => match value.as_str() {
+                Some(text) => same(
                     self.templates
                         .get(&address(node))
-                        .is_some_and(|regex| regex.test(text))
-                });
-                same(matched, "Expected a string matching the template literal")
-            }
+                        .is_some_and(|regex| regex.test(text)),
+                    "Expected a string matching template literal parts",
+                ),
+                None => invalid("Expected string"),
+            },
             Representation::Arrays { elements, rest, .. } => match value.as_array() {
                 Some(items) => self.arrays(elements, rest, items, way),
                 None => self.mismatch(node),

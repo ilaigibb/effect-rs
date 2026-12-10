@@ -117,7 +117,7 @@ pub(super) fn expected<'n>(references: &'n References, node: &'n Representation)
                 return Cow::Borrowed("never");
             }
             let mut members: Vec<Cow<str>> = Vec::new();
-            for member in codec_order(references, types) {
+            for (_, member) in codec_order(references, types) {
                 let member = member_expected(references, member);
                 if !members.contains(&member) {
                     members.push(member);
@@ -212,7 +212,7 @@ fn member_expected<'n>(references: &'n References, member: &'n Representation) -
 pub(super) fn codec_order<'n>(
     references: &'n References,
     types: &'n [Representation],
-) -> impl Iterator<Item = &'n Representation> + Clone {
+) -> impl Iterator<Item = (usize, &'n Representation)> {
     let first = |member: &Representation| {
         matches!(
             follow(references, member, false),
@@ -221,8 +221,9 @@ pub(super) fn codec_order<'n>(
                 | Representation::UniqueSymbol { .. }
         )
     };
-    let bigints = types.iter().filter(move |member| first(member));
-    bigints.chain(types.iter().filter(move |member| !first(member)))
+    let members = types.iter().enumerate();
+    let bigints = members.clone().filter(move |(_, member)| first(member));
+    bigints.chain(members.filter(move |(_, member)| !first(member)))
 }
 
 /// JSON's runtime types, as `getCandidateTypes` sorts members by them.
@@ -391,20 +392,15 @@ pub(super) struct CandidateIndex {
     has_literals: bool,
     /// Every sentinel key, in the order members first name it.
     keys: Vec<String>,
+    /// The key every discriminated member owns with the most distinct values, if any.
+    common: Option<usize>,
 }
 
 impl CandidateIndex {
     pub(super) fn new(references: &References, types: &[Representation]) -> Self {
         let mut members = Vec::new();
         let mut only_literals = true;
-        let ordered = codec_order(references, types).map(|member| {
-            let index = types
-                .iter()
-                .position(|candidate| std::ptr::eq(candidate, member))
-                .unwrap_or_default();
-            (index, member)
-        });
-        for (index, member) in ordered {
+        for (index, member) in codec_order(references, types) {
             let candidate = candidate(references, member);
             if matches!(candidate, Candidate::Never) {
                 continue;
@@ -425,11 +421,13 @@ impl CandidateIndex {
             }
         }
         let has_literals = members.iter().any(|member| member.literal.is_some());
+        let common = common_key(&members, &keys);
         Self {
             members,
             only_literals,
             has_literals,
             keys,
+            common,
         }
     }
 
@@ -482,37 +480,10 @@ impl CandidateIndex {
         if !is_object {
             return pick(&fallback);
         }
-        // A key every discriminated member owns picks directly; the one with most values wins.
-        let discriminated_count = self.members.iter().filter(|m| discriminated(m)).count();
-        let distinct = |key: &str| {
-            let mut values: Vec<&Value> = Vec::new();
-            for (_, value) in self
-                .members
-                .iter()
-                .flat_map(|member| &member.sentinels)
-                .filter(|(k, _)| k == key)
-            {
-                if !values.contains(&value) {
-                    values.push(value);
-                }
-            }
-            values.len()
-        };
-        let mut common: Option<(&String, usize)> = None;
-        for key in &self.keys {
-            let owners = self
-                .members
-                .iter()
-                .filter(|member| owns(member, key))
-                .count();
-            let count = distinct(key);
-            if owners == discriminated_count && common.is_none_or(|(_, best)| count > best) {
-                common = Some((key, count));
-            }
-        }
+        let common = self.common.map(|key| &self.keys[key]);
         let mut selected: Vec<bool> = self.members.iter().map(fallback).collect();
         let mut direct = None;
-        if let Some((key, _)) = common
+        if let Some(key) = common
             && let Some(value) = sentinel_in(input, key)
         {
             if !self
@@ -553,4 +524,30 @@ impl CandidateIndex {
             .map(|(member, _)| member.index)
             .collect()
     }
+}
+
+/// A key every discriminated member owns picks members directly; the one with most values wins.
+fn common_key(members: &[Member], keys: &[String]) -> Option<usize> {
+    let discriminated = members.iter().filter(|m| !m.sentinels.is_empty()).count();
+    let mut common: Option<(usize, usize)> = None;
+    for (index, key) in keys.iter().enumerate() {
+        let owners = members
+            .iter()
+            .filter(|member| member.sentinels.iter().any(|(k, _)| k == key))
+            .count();
+        let mut values: Vec<&Value> = Vec::new();
+        for (_, value) in members
+            .iter()
+            .flat_map(|member| &member.sentinels)
+            .filter(|(k, _)| k == key)
+        {
+            if !values.contains(&value) {
+                values.push(value);
+            }
+        }
+        if owners == discriminated && common.is_none_or(|(_, best)| values.len() > best) {
+            common = Some((index, values.len()));
+        }
+    }
+    common.map(|(index, _)| index)
 }

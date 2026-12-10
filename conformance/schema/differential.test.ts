@@ -18,11 +18,16 @@ const exe = process.platform === "win32" ? ".exe" : "";
 const rust = resolve(root, "target", "debug", "examples", `schema_fixtures${exe}`);
 
 beforeAll(() => {
-  const build = spawnSync("cargo", ["build", "-p", "rsfx-core", "--example", "schema_fixtures"], {
-    cwd: root,
-    env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? "2" },
-    encoding: "utf8",
-  });
+  const build = spawnSync(
+    "cargo",
+    // The features of CI's `cargo test --workspace --all-features`, so this reuses its build.
+    ["build", "--workspace", "--all-features", "--example", "schema_fixtures"],
+    {
+      cwd: root,
+      env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? "2" },
+      encoding: "utf8",
+    },
+  );
   if (build.status !== 0) throw new Error(build.stderr);
 }, 900_000);
 
@@ -36,7 +41,19 @@ const Key = Schema.Literals(["a", "b", "_tag", "0", ""]);
 // What replaces part of a valid value: any JSON, and strings Effect's JSON codec gives meaning to.
 const Junk = Schema.Union([
   Schema.Json,
-  Schema.Literals(["NaN", "Infinity", "-Infinity", "", "a", "1", "-0", "1e3", "2n"]),
+  Schema.Literals([
+    "NaN",
+    "Infinity",
+    "-Infinity",
+    "",
+    "a",
+    "1",
+    "-0",
+    "1e3",
+    "2n",
+    "id-1",
+    "id-a",
+  ]),
 ]);
 
 const StringCheck = Schema.Union([
@@ -79,7 +96,7 @@ type Spec =
       readonly kind: "Number" | "Finite" | "Int";
       readonly checks: ReadonlyArray<NumberCheck>;
     }
-  | { readonly _tag: "Boolean" | "Null" | "Unknown" | "BigInt" }
+  | { readonly _tag: "Boolean" | "Null" | "Unknown" | "BigInt" | "Object" | "Template" }
   | { readonly _tag: "Literal"; readonly value: string | number | boolean }
   | { readonly _tag: "Literals"; readonly values: ReadonlyArray<string | number | boolean> }
   | { readonly _tag: "Array"; readonly item: Spec; readonly checks: ReadonlyArray<ArrayCheck> }
@@ -125,6 +142,8 @@ const Spec: Schema.Codec<Spec> = Schema.Union([
   Schema.TaggedStruct("Null", {}),
   Schema.TaggedStruct("Unknown", {}),
   Schema.TaggedStruct("BigInt", {}),
+  Schema.TaggedStruct("Object", {}),
+  Schema.TaggedStruct("Template", {}),
   Schema.TaggedStruct("Literal", { value: Schema.Union([Text, Bound, Schema.Boolean]) }),
   Schema.TaggedStruct("Literals", {
     values: Schema.Array(Schema.Union([Text, Bound, Schema.Boolean])).check(
@@ -228,6 +247,10 @@ function toSchema(spec: Spec): Schema.Top {
       return Schema.Unknown;
     case "BigInt":
       return Schema.BigInt;
+    case "Object":
+      return Schema.ObjectKeyword;
+    case "Template":
+      return Schema.TemplateLiteral(["id-", Schema.Number]);
     case "Literal":
       return Schema.Literal(spec.value);
     case "Literals":
@@ -474,7 +497,19 @@ const lenientUnderProjection = (spec: Spec): boolean =>
     spec.fields.some((field) => field.kind.startsWith("default") && hasLenient(field.spec))) ||
   children(spec).some(lenientUnderProjection);
 
-const bothReject = ({ effect, rust }: Difference) => "error" in effect && "error" in rust;
+/** Whether both reject, with issues at the same paths that differ only in what they expect. */
+const sameIssuesBut = ({ effect, rust }: Difference) => {
+  if (!("error" in effect && "error" in rust)) return false;
+  const [left, right] = [effect.error.split("\n"), rust.error.split("\n")];
+  return (
+    left.length === right.length &&
+    left.every(
+      (line, index) =>
+        line === right[index] ||
+        (line.startsWith("Expected ") && right[index]!.startsWith("Expected ")),
+    )
+  );
+};
 
 /** Differences too large to fix here, each with the issue that tracks it. */
 const known: ReadonlyArray<{
@@ -504,7 +539,7 @@ const known: ReadonlyArray<{
   {
     // Effect words these errors from the encoded projection, which the document does not carry.
     issue: "https://github.com/ilaigibb/rsfx/issues/10",
-    is: (difference, spec) => bothReject(difference) && lenientUnderProjection(spec),
+    is: (difference, spec) => sameIssuesBut(difference) && lenientUnderProjection(spec),
   },
 ];
 
@@ -522,7 +557,10 @@ function differences({ spec, values, mutations }: Case): Array<Difference> {
     return [];
   }
   // A default can hold half a UTF-16 pair too.
-  if (!isJson(document)) return [];
+  if (!isJson(document)) {
+    seen.refused++;
+    return [];
+  }
   seen.schemas++;
   const valid = values.flatMap((value) => {
     const encoded = Schema.encodeUnknownExit(codec)(value);
@@ -578,6 +616,8 @@ describe("Rust's schema parser decodes as Effect does", () => {
       expect(seen.schemas).toBeGreaterThan(seen.refused);
       expect(seen.accepted).toBeGreaterThan(0);
       expect(seen.rejected).toBeGreaterThan(0);
+      // Inputs Effect itself throws on are skipped; they must stay rare.
+      expect(seen.effectThrew).toBeLessThan((seen.accepted + seen.rejected) / 20);
     }
   }, 600_000);
 });
