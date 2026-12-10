@@ -3,7 +3,7 @@
 //!
 //! One crate, as `effect` is one package: the core sits at the root ([`Exit`], [`Cause`],
 //! [`Scope`], [`schema`]), and each Effect subpath is a module behind a feature of the same name:
-//! [`rpc`], `socket`, `http` and `http_api`.
+//! [`rpc`], `socket`, `http`, `http_api`, `sql` and `sql_sqlite`.
 //!
 //! ```ignore
 //! use rsfx::import;
@@ -30,6 +30,12 @@ pub use rsfx_rpc as rpc;
 #[cfg(feature = "socket")]
 #[doc(inline)]
 pub use rsfx_socket as socket;
+#[cfg(feature = "sql")]
+#[doc(inline)]
+pub use rsfx_sql as sql;
+#[cfg(feature = "sql-sqlite")]
+#[doc(inline)]
+pub use rsfx_sql_sqlite as sql_sqlite;
 
 /// `effect/testing` for Rust: how a program behaves while a TypeScript test drives it, and
 /// [`roundtrip`](testing::roundtrip) with the `roundtrip` feature.

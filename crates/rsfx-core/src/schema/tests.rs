@@ -22,6 +22,17 @@ struct User {
 }
 
 #[test]
+fn error_paths_are_written_as_effect_writes_them() {
+    let error =
+        schema::decode::<Vec<User>>(json!([{ "displayName": "Ada", "age": 36 }])).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Missing key
+  at [0][\"manager\"]"
+    );
+}
+
+#[test]
 fn struct_rules_follow_effect_not_serde() {
     let valid = json!({ "displayName": "Ada", "age": 36, "manager": null });
     let user: User = schema::decode(valid.clone()).unwrap();
@@ -216,4 +227,40 @@ fn unsupported_checks_fail_when_the_parser_is_built() {
         schema::Parser::new(document),
         Err(schema::SchemaError::Unsupported(_))
     ));
+}
+
+#[derive(Schema, Serialize, Deserialize, Debug, PartialEq)]
+struct Checked {
+    #[schema(check(is_min_length(1)))]
+    name: String,
+    #[schema(check(is_between(0.5, 1e21)))]
+    ratio: f64,
+    #[schema(check(is_starting_with("a\"b")))]
+    prefixed: String,
+    #[schema(check(is_pattern("^a+$")))]
+    pattern: String,
+    #[schema(check(is_multiple_of(0.25)))]
+    step: f64,
+}
+
+#[test]
+fn failed_checks_read_as_effect_reads_them() {
+    let valid =
+        json!({ "name": "a", "ratio": 1, "prefixed": "a\"b", "pattern": "aa", "step": 0.5 });
+    let cases = [
+        ("name", json!(""), "a value with a length of at least 1"),
+        ("ratio", json!(2e21), "a value between 0.5 and 1e+21"),
+        ("prefixed", json!("x"), "a string starting with \"a\\\"b\""),
+        ("pattern", json!("b"), "a string matching the RegExp ^a+$"),
+        ("step", json!(1.1), "a value that is a multiple of 0.25"),
+    ];
+    for (key, value, expected) in cases {
+        let mut input = valid.clone();
+        input[key] = value;
+        let error = schema::decode::<Checked>(input).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("Expected {expected}\n  at [\"{key}\"]")
+        );
+    }
 }

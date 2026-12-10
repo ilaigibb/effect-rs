@@ -5,7 +5,7 @@ use proc_macro::TokenStream;
 
 /// rsfx's own crates, which depend on each other directly. A new one that uses these macros
 /// belongs here.
-const OWN_CRATES: [&str; 9] = [
+const OWN_CRATES: [&str; 11] = [
     "rsfx-build",
     "rsfx-cli",
     "rsfx-core",
@@ -14,6 +14,8 @@ const OWN_CRATES: [&str; 9] = [
     "rsfx-macros",
     "rsfx-rpc",
     "rsfx-socket",
+    "rsfx-sql",
+    "rsfx-sql-sqlite",
     "rsfx-ts",
 ];
 

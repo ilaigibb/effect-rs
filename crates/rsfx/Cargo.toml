@@ -25,6 +25,10 @@ socket = ["dep:rsfx-socket"]
 http = ["dep:rsfx-http", "rsfx-http/hyper", "rsfx-rpc?/http"]
 # `rsfx::http_api`, as `effect/http-api`.
 http-api = ["http", "dep:rsfx-http-api"]
+# `rsfx::sql`, as `effect/sql`, on sqlx.
+sql = ["dep:rsfx-sql"]
+# `rsfx::sql_sqlite`, as `@effect/sql-sqlite-node`.
+sql-sqlite = ["sql", "dep:rsfx-sql-sqlite"]
 # Websockets, and RPC over them.
 websocket = [
   "http",
@@ -51,4 +55,6 @@ rsfx-http-api = { workspace = true, optional = true }
 rsfx-macros = { workspace = true, optional = true }
 rsfx-rpc = { workspace = true, optional = true }
 rsfx-socket = { workspace = true, optional = true }
+rsfx-sql = { workspace = true, optional = true }
+rsfx-sql-sqlite = { workspace = true, optional = true }
 rsfx-ts = { workspace = true, optional = true }
