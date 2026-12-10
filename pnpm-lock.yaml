@@ -195,6 +195,40 @@ importers:
         specifier: 1.9.0
         version: 1.9.0(@types/node@26.6.11)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(esbuild@0.28.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.11)(esbuild@0.28.2))(vitest@5.1.2)
 
+  ai-docs:
+    dependencies:
+      '@effect/platform-node':
+        specifier: 4.2.0
+        version: 4.2.0(effect@4.2.0)(redis@6.4.0)
+      '@effect/vitest':
+        specifier: 4.2.0
+        version: 4.2.0(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(tsrs@7.1.0-beta.tsrs7)(typescript@7.0.2))(effect@4.2.0)(vitest@5.1.2)
+      '@rsfx/platform-tauri':
+        specifier: workspace:*
+        version: link:../packages/platform/tauri
+      '@rsfx/platform-tauri-sample':
+        specifier: workspace:*
+        version: link:../packages/platform/tauri/sample
+      '@rsfx/vitest':
+        specifier: workspace:*
+        version: link:../packages/vitest
+      effect:
+        specifier: 4.2.0
+        version: 4.2.0
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.11
+        version: 26.6.11
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vite:
+        specifier: npm:@voidzero-dev/vite-plus-core@8.4.0
+        version: '@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(tsrs@7.1.0-beta.tsrs7)(typescript@7.0.2)'
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@26.6.11)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(tsrs@7.1.0-beta.tsrs7)(typescript@7.0.2))
+
   conformance:
     devDependencies:
       '@effect/platform-node':

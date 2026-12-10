@@ -1,4 +1,5 @@
 packages:
+  - ai-docs
   - conformance
   - packages/*
   - packages/platform/*

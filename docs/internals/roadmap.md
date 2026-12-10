@@ -39,7 +39,7 @@ Roughly in this order.
 - **Sync with a Rust side.** `effect/eventlog` from Rust, so a Rust program keeps a synced copy while it is offline and catches up after. Amberite needs it: a Core's instances must show while that Core is offline.
 - **Workflows.** Rust runs the steps of an `effect/workflow` workflow, so a long job survives a crash.
 - **Static files.** `HttpStaticServer` and `Etag` in `rsfx::http`, for images and downloads.
-- **Docs for humans and agents.** `docs/user/rosetta.md`: each Effect idea next to how you write it in Rust with rsfx, with code that compiles.
+- **Docs for humans and agents.** A rosetta section in `ai-docs`: each Effect idea next to how you write it in Rust with rsfx, with code that compiles.
 
 ## Fast Rust builds
 

@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "ai-docgen": "node scripts/ai-docgen.ts",
     "sync:repos": "node scripts/sync-repos.ts",
     "test-repos": "node scripts/test-repos.ts",
     "eval": "node packages/codegen/eval/run.ts",

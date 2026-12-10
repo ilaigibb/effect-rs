@@ -35,6 +35,10 @@ jobs:
       - run: node scripts/licenses.ts
       - run: cargo fmt --check
       - run: pnpm install --frozen-lockfile
+      # LLMS.md is generated from ai-docs/src, whose `.ts` examples type-check here and whose
+      # `.rs` examples clippy compiles below.
+      - run: node scripts/ai-docgen.ts --check
+      - run: pnpm --filter @acme/contracts check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
       - run: npx vp test run

@@ -15,3 +15,8 @@ tokio = { version = "1", features = ["time"] }
 
 [build-dependencies]
 tauri-build = "2.5"
+
+# The Tauri guide's Rust example. It builds here, where Tauri is, and not in rsfx's workspace.
+[[example]]
+name = "ai-docs-app"
+path = "../../../../../ai-docs/src/80_guides/20_platform-tauri/01_app.rs"

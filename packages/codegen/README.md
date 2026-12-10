@@ -9,4 +9,4 @@ cargo add rsfx
 pnpm add -D @rsfx/codegen --allow-build=esbuild
 ```
 
-See [Install rsfx](https://github.com/ilaigibb/rsfx/blob/main/docs/user/install.md).
+See [Installing rsfx](https://github.com/ilaigibb/rsfx/blob/main/LLMS.md#installing-rsfx).

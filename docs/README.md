@@ -2,12 +2,7 @@
 
 ## Using rsfx
 
-- [LLMS.md](../LLMS.md): writing code with rsfx, by example
-- [Install rsfx](./user/install.md)
-- [Use rsfx from git](./user/from-git.md)
-- [Test a Rust program from TypeScript](./user/testing.md)
-- [Databases with `rsfx::sql`](./user/sql.md)
-- [Build a Tauri app](./user/tauri.md)
+- [LLMS.md](../LLMS.md): installing rsfx and writing code with it, by example. It is generated from [`ai-docs/`](../ai-docs/README.md).
 
 ## Working on rsfx
 

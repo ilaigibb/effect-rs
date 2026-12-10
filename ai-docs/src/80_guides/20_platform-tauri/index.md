@@ -1,0 +1,38 @@
+---
+title: "Tauri apps with @rsfx/platform-tauri"
+description: "The window as an Effect platform: setup and capabilities, TauriServices, the dev browser tab, windows and app events, and what is native or done in Rust."
+---
+
+`rsfx-platform-tauri` makes a Tauri window an Effect platform, as
+`@effect/platform-node` makes Node one. The app's Rust serves its RPC group over
+Tauri's IPC, and the page provides `TauriServices.layer` and uses Effect's own
+services. You write no Tauri command and no `invoke`. The
+[sample app](../../../../packages/platform/tauri/sample) is all of this, working.
+
+Add the crate and `@rsfx/platform-tauri` at rsfx's version, then grant the
+plugin to your windows in a capability:
+
+```json
+{ "identifier": "default", "windows": ["main"], "permissions": ["rsfx:default"] }
+```
+
+`TauriServices.layer` gives the page these services. Each is done in Rust,
+through Tauri's plugins where one exists, so the page needs no other capability.
+
+| Service                    | What it is                                                                 |
+| -------------------------- | -------------------------------------------------------------------------- |
+| `FileSystem`, `HttpClient` | Effect's own, done in Rust. HTTP has no CORS. `FileSystem.watch` fails.    |
+| `Dialog`, `Opener`         | File and message dialogs, and opening web links and files with the system. |
+| `AppWindow`                | The calling window: its state, events, and controls.                       |
+| `AppEvents`                | Deep links and second launches, as streams.                                |
+| `FileUrls`                 | A URL for a local file, for `<img src>` and the like. Ranges work.         |
+| `RpcClient.Protocol`       | For `RpcClient.make` of your app's group.                                  |
+
+What runs where: the page talks to Rust over Tauri's native IPC in the window,
+and over a localhost websocket only in a dev browser tab. Everything behind the
+services runs in the app's Rust process: HTTP on reqwest, files on tokio, and
+dialogs, opening, deep links and second launches through the Rust APIs of
+Tauri's official plugins. The page never calls a Tauri plugin's JavaScript.
+
+Not yet: mobile, file watching, and bytes as binary. Files and HTTP bodies cross
+as base64 inside JSON.

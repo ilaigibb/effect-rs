@@ -12,6 +12,7 @@ export default defineConfig({
     resolve: { conditions: ["rsfx-source", ...defaultServerConditions] },
   },
   test: { exclude: IGNORED.map((pattern) => `**/${pattern}`) },
-  fmt: { ignorePatterns: IGNORED },
+  // `node scripts/ai-docgen.ts` writes every `LLMS.md`, and `--check` holds them to its output.
+  fmt: { ignorePatterns: [...IGNORED, "**/LLMS.md"] },
   lint: { ignorePatterns: IGNORED },
 });

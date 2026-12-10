@@ -47,13 +47,15 @@ We need to be on the same page with terminology. When communicating, use this la
 
 ## Documentation
 
+To use rsfx, read [`LLMS.md`](LLMS.md).
+
 Most code changes do not need an internal documentation change. Agents can read the code.
 
 - `docs/internals/` is for architectural decisions and their reasons, constraints that span components, and implementation traps that are hard to discover from the source. Before adding a paragraph, ask what a maintainer would get wrong without it. If reading the relevant code answers the question, leave it out.
 - Do not document every feature, enumerate fields or methods, narrate control flow, maintain file catalogs, or append PR summaries. Types, tests, and code already record the implementation.
 - A local reason the code can't show goes in a short nearby code comment. Use an internal doc when the reasoning crosses boundaries or needs context the code cannot carry well. Link to the relevant source instead of copying it.
-- [`LLMS.md`](LLMS.md) teaches an agent to write code with rsfx, as Effect's `LLMS.md` teaches Effect. It covers only what rsfx adds and points to Effect's for the rest. When an API it shows changes, update its example and check that it still compiles.
-- `docs/user/` holds guides for users and `docs/operations/` the runbooks for maintainers; [docs/README.md](docs/README.md) indexes them.
+- `LLMS.md` teaches an agent to write code with rsfx, as Effect's `LLMS.md` teaches Effect, and is the only user documentation. It covers only what rsfx adds and links to Effect's for the rest. It is generated from `ai-docs/src`, whose examples cargo and tsc check ([ai-docs/README.md](ai-docs/README.md)). When an API it shows changes, update its example.
+- `docs/operations/` holds the runbooks for maintainers; [docs/README.md](docs/README.md) indexes them.
 - When a documented decision or constraint changes, rewrite or remove the affected text. Do not append another account of the new behavior. A new internal page needs a distinct, durable reason to exist.
 
 ## Plans and work artifacts
@@ -73,8 +75,9 @@ Laid out like Effect's repo: everything under `packages/`, grouped by family (pr
 - `packages/vitest` - `@rsfx/vitest`, as `@effect/vitest`: `RustProgram` runs a Rust program in a TypeScript test.
 - `packages/sql/sqlite` - the crate `rsfx-sql-sqlite`, as `@effect/sql-sqlite-node`.
 - `packages/platform/tauri` - `@effect/platform-node`'s place for a Tauri window: the crate `rsfx-platform-tauri`, a Tauri plugin that serves the app's RPC group and Effect's platform services over Tauri's IPC, and `@rsfx/platform-tauri`, its TypeScript half. Its own Cargo workspace, with the sample app in `sample/`, so building rsfx never builds Tauri.
+- `ai-docs/` - the source of `LLMS.md`, as Effect's `ai-docs`: a section per feature, with `.rs` and `.ts` examples that compile.
 - `conformance/` - TypeScript. The tests against real `effect@4.2.0`.
-- `scripts/` - TypeScript run with plain `node`. Repo tooling.
+- `scripts/` - TypeScript run with plain `node`. Repo tooling, such as `ai-docgen.ts`, which writes `LLMS.md`.
 - `.repos/` - vendored read-only references: `effect`, `tokio`, and Rust's standard library. Look things up in `.repos/effect` (start at `LLMS.md`) before answering about Effect. Never edit or import from them (`vp run sync:repos` updates them; if sparse-checked-out, read via `git show origin/main:.repos/<path>`).
 
 ## Taste
