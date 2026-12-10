@@ -6,7 +6,15 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const codegen = join(import.meta.dirname, "..", "..", "packages", "rsfx", "bin", "rsfx-codegen.js");
+const codegen = join(
+  import.meta.dirname,
+  "..",
+  "..",
+  "packages",
+  "codegen",
+  "bin",
+  "rsfx-codegen.js",
+);
 // Cargo's build script runs it too, for `import`, which it passes on untouched.
 if (process.argv[2] !== "roundtrip") {
   execFileSync(process.execPath, [codegen, ...process.argv.slice(2)], { stdio: "inherit" });

@@ -9,7 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { join, resolve } from "node:path";
 import { Effect, Exit, Schema, type SchemaAST } from "effect";
 import { describe, expect, it } from "vite-plus/test";
-import { toExport } from "../src/codegen/document.ts";
+import { toExport } from "../src/document.ts";
 
 const root = resolve(import.meta.dirname, "../../..");
 

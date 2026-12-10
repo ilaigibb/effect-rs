@@ -23,7 +23,7 @@ struct Todo {
 
 #[tokio::test]
 async fn effect_and_rsfx_agree_on_every_case() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let output = tokio::process::Command::new("node")
         .arg(root.join("conformance/sql/effect.ts"))
         .output()

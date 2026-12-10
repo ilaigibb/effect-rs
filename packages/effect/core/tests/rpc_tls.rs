@@ -27,7 +27,7 @@ async fn clients_reach_effect_over_tls() {
     std::fs::write(&cert, certified.cert.pem()).unwrap();
     std::fs::write(&key, certified.signing_key.serialize_pem()).unwrap();
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mut effect = Command::new("node")
         .arg(root.join("conformance/rpc/server.ts"))
         .arg("ndjson")

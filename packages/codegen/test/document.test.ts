@@ -2,7 +2,7 @@
 
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vite-plus/test";
-import { toExport } from "../src/codegen/document.ts";
+import { toExport } from "../src/document.ts";
 
 const exportOf = (schema: Schema.Top) => () => toExport([{ name: "Root", schema }]);
 

@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it } from "vite-plus/test";
-import { importPackages } from "../src/codegen/import.ts";
+import { importPackages } from "../src/import.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "rsfx-import-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

@@ -7,9 +7,9 @@
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { Arbitrary, Effect, Exit, Schema } from "effect";
-import { collectSchemas } from "../src/codegen/contracts.ts";
-import { toExport } from "../src/codegen/document.ts";
-import { loadModule } from "../src/codegen/load.ts";
+import { collectSchemas } from "../src/contracts.ts";
+import { toExport } from "../src/document.ts";
+import { loadModule } from "../src/load.ts";
 import { mutations, random, type Json } from "./values.ts";
 
 // The repo's workspace packages, linked by the parent so they resolve without an install.

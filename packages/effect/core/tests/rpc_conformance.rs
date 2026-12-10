@@ -41,7 +41,7 @@ struct Server {
 }
 
 async fn effect_server(serialization: RpcSerialization) -> Server {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mut child = Command::new("node")
         .arg(root.join("conformance/rpc/server.ts"))
         .arg(serialization.name())

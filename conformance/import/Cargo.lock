@@ -447,12 +447,11 @@ dependencies = [
 name = "rsfx"
 version = "0.1.0"
 dependencies = [
+ "rsfx-build",
  "rsfx-core",
- "rsfx-http",
  "rsfx-macros",
- "rsfx-rpc",
- "rsfx-socket",
- "rsfx-ts",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -468,32 +467,26 @@ dependencies = [
 name = "rsfx-core"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "futures-core",
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "pin-project-lite",
  "regress",
  "rsfx-macros",
  "ryu",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
  "tracing",
-]
-
-[[package]]
-name = "rsfx-http"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures-core",
- "http",
- "http-body",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rsfx-core",
- "rsfx-socket",
- "tokio",
- "tracing",
+ "windows-sys",
 ]
 
 [[package]]
@@ -503,48 +496,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "rsfx-rpc"
-version = "0.1.0"
-dependencies = [
- "futures-util",
- "rsfx-core",
- "rsfx-http",
- "rsfx-macros",
- "rsfx-socket",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "rsfx-socket"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures-util",
- "thiserror",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "windows-sys",
-]
-
-[[package]]
-name = "rsfx-ts"
-version = "0.1.0"
-dependencies = [
- "rsfx-build",
- "rsfx-core",
- "rsfx-macros",
- "rsfx-rpc",
- "serde",
- "serde_json",
 ]
 
 [[package]]

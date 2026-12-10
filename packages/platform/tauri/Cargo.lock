@@ -3188,10 +3188,10 @@ dependencies = [
 name = "rsfx"
 version = "0.1.0"
 dependencies = [
+ "rsfx-build",
  "rsfx-core",
  "rsfx-macros",
- "rsfx-rpc",
- "rsfx-ts",
+ "serde",
 ]
 
 [[package]]
@@ -3207,32 +3207,26 @@ dependencies = [
 name = "rsfx-core"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "futures-core",
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "pin-project-lite",
  "regress",
  "rsfx-macros",
  "ryu",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
  "tracing",
-]
-
-[[package]]
-name = "rsfx-http"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures-core",
- "http",
- "http-body",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rsfx-core",
- "rsfx-socket",
- "tokio",
- "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3252,7 +3246,6 @@ dependencies = [
  "getrandom 0.3.4",
  "reqwest 0.12.28",
  "rsfx-core",
- "rsfx-rpc",
  "serde",
  "serde_json",
  "tauri",
@@ -3274,47 +3267,6 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tokio",
-]
-
-[[package]]
-name = "rsfx-rpc"
-version = "0.1.0"
-dependencies = [
- "futures-util",
- "rsfx-core",
- "rsfx-http",
- "rsfx-macros",
- "rsfx-socket",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "rsfx-socket"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures-util",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "rsfx-ts"
-version = "0.1.0"
-dependencies = [
- "rsfx-build",
- "rsfx-core",
- "rsfx-macros",
- "rsfx-rpc",
- "serde",
 ]
 
 [[package]]

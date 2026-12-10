@@ -29,7 +29,7 @@ struct EffectServer(Child, u16);
 
 impl EffectServer {
     fn start() -> Self {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let mut child = Command::new("node")
             .arg("conformance/http-api/server.ts")
             .current_dir(root)
