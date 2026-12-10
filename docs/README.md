@@ -2,6 +2,7 @@
 
 ## Using rsfx
 
+- [LLMS.md](../LLMS.md): writing code with rsfx, by example
 - [Install rsfx](./user/install.md)
 - [Use rsfx from git](./user/from-git.md)
 - [Test a Rust program from TypeScript](./user/testing.md)

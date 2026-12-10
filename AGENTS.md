@@ -52,6 +52,7 @@ Most code changes do not need an internal documentation change. Agents can read 
 - `docs/internals/` is for architectural decisions and their reasons, constraints that span components, and implementation traps that are hard to discover from the source. Before adding a paragraph, ask what a maintainer would get wrong without it. If reading the relevant code answers the question, leave it out.
 - Do not document every feature, enumerate fields or methods, narrate control flow, maintain file catalogs, or append PR summaries. Types, tests, and code already record the implementation.
 - A local reason the code can't show goes in a short nearby code comment. Use an internal doc when the reasoning crosses boundaries or needs context the code cannot carry well. Link to the relevant source instead of copying it.
+- [`LLMS.md`](LLMS.md) teaches an agent to write code with rsfx, as Effect's `LLMS.md` teaches Effect. It covers only what rsfx adds and points to Effect's for the rest. When an API it shows changes, update its example and check that it still compiles.
 - `docs/user/` holds guides for users and `docs/operations/` the runbooks for maintainers; [docs/README.md](docs/README.md) indexes them.
 - When a documented decision or constraint changes, rewrite or remove the affected text. Do not append another account of the new behavior. A new internal page needs a distinct, durable reason to exist.
 

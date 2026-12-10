@@ -20,6 +20,7 @@ let server = rsfx::rpc::RpcServer::builder::<TodoRpcs>()
 `Todo` and `TodoRpcs` are generated from the TypeScript schema and RPC group, so changing the contract fails every Rust use of it at compile time.
 
 - [Install rsfx](docs/user/install.md): requirements, features, and what each build error means.
+- [LLMS.md](LLMS.md): writing code with rsfx, for agents and for people.
 - [All docs](docs/README.md), including how rsfx works inside.
 
 Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
