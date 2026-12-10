@@ -38,7 +38,7 @@ Roughly in this order.
 - **Numbers.** `Schema.Int` is `i64` and `Schema.Number` is `f64`. Smaller sizes are opt-in through ready-made schemas (`U8`, `U16`, `U32`). `u64` and `i64` from Rust cross as strings unless marked safe.
 - **A crashing handler** behaves like Effect's default. Crash text is scrubbed unless the user plugs in their own handler.
 - **Wires.** `effect/rpc` and `effect/http-api`.
-- **Transports.** Memory for tests, WebSocket, RPC over HTTP, and any open byte stream. Tauri later.
+- **Transports.** Memory for tests, WebSocket, RPC over HTTP, any open byte stream, and Tauri's IPC ([platform-tauri](./platform-tauri.md)).
 - **Layers.** None in Rust. Traits, structs and `Scope`.
 - **Tooling.** Cargo, not Buck or Bazel. pnpm, not bun: the tests must run real Effect on real Node. No sccache and no shared target folder.
 - **Version skew** is the app's job, not ours.

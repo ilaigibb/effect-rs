@@ -58,7 +58,7 @@ mod websocket {
     impl RpcServer {
         /// Upgrades requests to RPC websockets, as Effect's `RpcServer.toHttpEffectWebsocket`.
         /// Add it to an [`HttpRouter`](rsfx_http::HttpRouter) as a `GET` route.
-        pub fn websocket_handler(&self, serialization: RpcSerialization) -> impl Handler {
+        pub fn websocket_handler(&self, serialization: RpcSerialization) -> impl Handler + use<> {
             websocket_handler(fixed(self), serialization)
         }
 

@@ -5,6 +5,7 @@
 - [Install rsfx](./user/install.md)
 - [Test a Rust program from TypeScript](./user/testing.md)
 - [Databases with `rsfx::sql`](./user/sql.md)
+- [Build a Tauri app](./user/tauri.md)
 
 ## Working on rsfx
 
@@ -18,6 +19,7 @@ Internal docs keep architectural decisions, constraints that span components, an
 - [Schema](./internals/schema.md)
 - [Importing TypeScript contracts](./internals/import.md)
 - [`rsfx::sql`](./internals/sql.md)
+- [Tauri](./internals/platform-tauri.md)
 
 ### Operations
 
