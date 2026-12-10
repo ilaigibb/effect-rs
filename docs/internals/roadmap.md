@@ -1,36 +1,51 @@
 # Roadmap
 
-What we plan to build, and roughly in what order. This is a list of ideas, not an implementation plan.
+What we plan to build, and roughly in what order. This is a list of ideas, not an implementation plan. When something is built, delete it. When a decision changes, rewrite it.
 
 ## The goal
 
-Make Rust and TypeScript Effect work together like one language.
+Make Rust and TypeScript Effect work together like one language, and make everything that uses Rust feel like TypeScript while staying Rust.
 
 1. **Types cross.** Write a schema once, in either language, and get the other language's type with the same rules.
 2. **Calls cross.** TypeScript calls Rust like a normal Effect service. Rust calls TypeScript the same way. Typed errors, streaming, cancel and tracing all work.
 3. **Tests cross.** One test run covers both languages.
+4. **Tools cross.** One trace, one DevTools, one test setup for both languages.
 
-We are not porting code between languages. An agent can do that. We are building the bridge.
+## 0.1
 
-## Planned
+The commit on `main` that Amberite's one-go port starts from. Not a release: Amberite uses it from git.
+
+1. **The first PR:** `import!` with fail-on-use, RPC servers and clients over WebSocket, HTTP and byte streams, typed errors, streaming, cancel, tracing, Effect's schema checks in Rust, and testing a Rust program from an Effect test.
+2. **`@rsfx/platform-tauri`** ([#6](https://github.com/ilaigibb/rsfx/issues/6)): native Tauri IPC in the window, the dev browser tab working with no code, images and files through a custom protocol.
+3. **Live lists** ([#2](https://github.com/ilaigibb/rsfx/issues/2)): the current data, then every change, as one stream.
+4. **`rsfx::sql`** ([#7](https://github.com/ilaigibb/rsfx/issues/7)).
+5. **The differential schema test** ([#5](https://github.com/ilaigibb/rsfx/issues/5)): Rust reading data differently from Effect fails in CI.
+6. **Using rsfx from git** ([#3](https://github.com/ilaigibb/rsfx/issues/3)), with Cargo and pnpm.
+7. **The restructure, last** ([#1](https://github.com/ilaigibb/rsfx/issues/1)): `rs-effect`, Effect's layout, one crate, no CLI, `@rsfx/codegen` and `@rsfx/vitest`.
+
+## Next
 
 Roughly in this order.
 
-- **Repo tooling.** One toolchain: Vite+ (`vp`), pnpm and real Node for TypeScript, Cargo and `cargo-nextest` for Rust. A check that runs only what a change touched. One test run for both languages with one merged result. Test rules as lints (no sleeps, no wall-clock time). A worktree setup script.
-- **Tests against real Effect.** A small real Effect server and client, and one set of cases that can point at either a TypeScript server or a Rust server. Cases are data files, so both languages read the same ones. Expected values come from real Effect.
-- **Tools to look across the bridge.** Make one call by hand and see every message. Compare what the TypeScript server and the Rust server send for the same call.
-- **The wire.** A Rust server that real Effect cannot tell from a TypeScript one.
-- **The schema compiler.** TypeScript schema to Rust type, and Rust type to TypeScript schema, through Effect's own JSON schema document.
-- **Importing contracts.** Rust writes `import!({ Todo } from "@app/contracts/todos")`. Generated code lives only in a readable cache under `target/`, every crate shares one copy, and what cannot cross fails where it is used. TypeScript importing Rust works the same way later.
-- **Cheap generated code.** Generated contracts must cost little to compile, in time and memory.
-- **The Rust client.** Rust calls a real Effect server.
-- **Evals on real apps.** How many of the test repos' real contracts compile and survive a round trip. A score, not a pass or fail.
-- **RPC and contract feel.** The trait, the macro, middleware, and how a handler reads. Someone who writes Effect should be happy writing it, and it should still be good Rust.
-- **Cancel and cleanup.** `Scope`, `uninterruptible`, and leak checks. Stop a call and wait until it has tidied up. Retries come last, and only if we still want them.
-- **Testing for apps built on rsfx.** Helpers so an app can test across both languages as easily as we do.
-- **Observability.** One trace across both languages, exported through OpenTelemetry the way `effect/observability` does, with testing helpers on top.
-- **Docs for humans and agents.** Includes `docs/rosetta.md`: each Effect idea next to how you write it in Rust with rsfx, with code that compiles.
-- **Warm worktrees.** A cold build is 15 seconds today, so we do not seed or share build output. When that passes a minute, bring over Amberite's worktree setup, most likely as its own general tool.
+- **One trace and DevTools that see Rust.** Rust's spans join the TypeScript trace across every call, and Rust speaks Effect's DevTools protocol (`effect/devtools`), so Effect DevTools shows a Rust program next to the TypeScript one as if they were one app. Export through OpenTelemetry the way `effect/observability` does.
+- **Tests across both languages, one setup.** Grow `@rsfx/vitest` until one config and one `@effect/vitest` run drive every program in an app, whatever its language, with one result.
+- **`rsfx::sql`.** `effect/sql` for Rust, wrapping sqlx: rows decode into contract types, every query is a span, a cancelled transaction finishes rolling back before the cancel completes, and migrations run the way `Migrator` does.
+- **Reactivity across the bridge.** When Rust changes data, the TypeScript reads that depend on it rerun, the way `effect/reactivity`'s `Reactivity` works inside TypeScript. An Effect UI `Query` then refreshes on a Rust write with no extra code.
+- **`rsfx-platform-tauri` / `@rsfx/platform-tauri`.** RPC over Tauri's IPC, named like Effect's platform packages. Each Tauri API the app uses is an RPC service, so in development the same app also runs in a normal browser over a local WebSocket, with only the window frame missing.
+- **Rust-home contracts.** Write a regular Rust type with `#[derive(Schema)]` and TypeScript imports it through `@rsfx/codegen`, so the bridge works both ways.
+- **More of Effect's schema in Rust.** `Date`, `ReadonlySet`, `ReadonlyMap`, `URL` and `Duration`, and the 11 checks that fail in the generator today.
+- **Porting logic, one rung at a time.** What cannot cross fails where it is used, so each rung makes more contracts cross:
+  1. Effect's built-in transformations (`NumberFromString`, `Trim`, `DateTimeFromString` and the rest), ported by hand once.
+  2. A user's own small checks and transforms, from a small pure subset of TypeScript translated to Rust.
+  3. Shared pure functions, imported into Rust with `import!` through the same translator.
+- **Sync with a Rust side.** `effect/eventlog` from Rust, so a Rust program keeps a synced copy while it is offline and catches up after. Amberite needs it: a Core's instances must show while that Core is offline.
+- **Workflows.** Rust runs the steps of an `effect/workflow` workflow, so a long job survives a crash.
+- **Static files.** `HttpStaticServer` and `Etag` in `rsfx::http`, for images and downloads.
+- **Docs for humans and agents.** `docs/user/rosetta.md`: each Effect idea next to how you write it in Rust with rsfx, with code that compiles.
+
+## Fast Rust builds
+
+rustc is slow, and that is the biggest cost of choosing Rust. Beyond keeping our own generated code cheap, find out what makes an app's edit-to-run loop fast and make it the default for apps on rsfx: measure the Cranelift backend for dev builds, faster linkers, hot-patching, and how an app splits its crates. Start by measuring Amberite's loop. Theo's [lust](https://github.com/t3dotgg/lust-lang) checks a subset of Rust far faster than `cargo check`, but has no async, proc macros or `unsafe`, so it cannot build an app like Amberite yet. Sharing build output across worktrees, like Amberite's dev runner does, is its own project, not part of rsfx.
 
 ## Locked
 
@@ -42,6 +57,18 @@ Roughly in this order.
 - **Layers.** None in Rust. Traits, structs and `Scope`.
 - **Tooling.** Cargo, not Buck or Bazel. pnpm, not bun: the tests must run real Effect on real Node. No sccache and no shared target folder.
 - **Version skew** is the app's job, not ours.
+
+## Not building
+
+- A CLI. `cargo check` is the check, and the TypeScript side runs through `@rsfx/codegen`.
+
+- Rust in Cloudflare Workers through WebAssembly. Effect is already the fast path there.
+- A `Layer` type, a custom executor, or an `Effect<A, E, R>` type in Rust.
+- Translating whole Effect programs to Rust.
+
+## Open
+
+- Does Rust report to Effect DevTools itself, or hand its spans to the TypeScript side to forward?
 
 ## Test repos
 
@@ -55,13 +82,3 @@ Roughly in this order.
 Test repos are not reference repos. Reference repos (`.repos/`) are read to write rsfx. Test repos (`.test-repos/`) are what we run rsfx against.
 
 We never patch or upgrade a test repo. The held-out repo is run by ilai at the end and is never fetched into an agent's worktree.
-
-## Not building
-
-- A compiler or porter for logic.
-- A `Layer` type, a custom executor, or an `Effect<A, E, R>` type in Rust.
-- WebAssembly. Parked until something needs it.
-
-## Open
-
-- Do the shared pure functions in an app (path safety and friends) get written twice with one shared test file, or compiled once to WebAssembly?

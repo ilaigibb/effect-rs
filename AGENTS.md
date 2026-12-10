@@ -80,7 +80,7 @@ Each crate mirrors one Effect package or subpath (principle 4):
 - `packages/platform-tauri` - `@rsfx/platform-tauri`, the TypeScript half of `rsfx-platform-tauri`, and its sample app in `sample/`.
 - `conformance/` - TypeScript. The tests against real `effect@4.2.0`.
 - `scripts/` - TypeScript run with plain `node`. Repo tooling.
-- `.repos/` - vendored read-only references: `effect`, `tokio`, and Rust's standard library. Never edit or import from them (`vp run sync:repos` updates them; if sparse-checked-out, read via `git show origin/main:.repos/<path>`).
+- `.repos/` - vendored read-only references: `effect`, `tokio`, and Rust's standard library. Look things up in `.repos/effect` (start at `LLMS.md`) before answering about Effect. Never edit or import from them (`vp run sync:repos` updates them; if sparse-checked-out, read via `git show origin/main:.repos/<path>`).
 
 ## Taste
 
