@@ -14,9 +14,9 @@ Generic code cannot name `&mut DB::Connection: Executor` without the bound sprea
 
 sqlx rolls back a dropped transaction by queueing the `ROLLBACK` on the connection; the drop returns before the database has run it. `with_transaction` instead keeps the open transaction in a slot that the body borrows and an [`ensuring`](../../crates/rsfx-core/src/fiber.rs) finalizer owns. An interrupted fiber drops the body, then runs the finalizer, which rolls back, and only then reports its exit. `BEGIN`, commit and the error-path rollback run `uninterruptible`; only waiting for a connection can be interrupted, as in Effect. Outside a fiber (a losing `select!` branch), the finalizer is detached onto the runtime, so the rollback still runs but nothing waits for it.
 
-## Rows are JSON before they are contracts
+## Rows decode as JavaScript values
 
-`SqlSchema` decodes a row through the type's schema with [`schema::decode`](../../crates/rsfx-core/src/schema.rs), which reads Effect's JSON form, not the JavaScript values `node:sqlite` hands Effect. Each dialect turns a row into the JSON those values would encode to: integers and reals are numbers (an infinite real is `"Infinity"`), text is a string, a blob is base64. So a blob decodes as a string too, and a `Schema.String` column accepts one where Effect rejects the `Uint8Array`.
+Effect's `SqlSchema` decodes the JavaScript values `node:sqlite` hands it with the schema itself, not its JSON codec: a text value in a `Schema.Number` column says `Expected number`, and a `Schema.Date` never takes text. So `SqlSchema` here decodes with [`schema::decode_js`](../../crates/rsfx-core/src/schema.rs), the parser's `Input::Js`. Each dialect turns a row into JSON: integers and reals are numbers, text is a string, and what JSON can't hold comes as its JSON codec's string, an infinite real as `"Infinity"` and a blob as base64. A text value that spells one of those reads as one, where Effect would reject it.
 
 ## Accepted gaps
 

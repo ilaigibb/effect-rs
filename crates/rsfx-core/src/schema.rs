@@ -37,7 +37,7 @@ use serde_json::Value;
 
 pub use codec::{Embedded, JsonCodec, generated};
 pub use date_time::DateTimeUtc;
-pub use parser::{Parser, SchemaError, SchemaIssue};
+pub use parser::{Input, Parser, SchemaError, SchemaIssue};
 pub use representation::{
     Annotations, Check, Decoding, Document, IndexSignature, LiteralValue, MultiDocument,
     PropertySignature, References, Representation,
@@ -283,8 +283,10 @@ impl Export {
     }
 }
 
-fn parsers() -> &'static Mutex<HashMap<TypeId, Arc<Parser>>> {
-    static PARSERS: OnceLock<Mutex<HashMap<TypeId, Arc<Parser>>>> = OnceLock::new();
+type Parsers = Mutex<HashMap<(TypeId, Input), Arc<Parser>>>;
+
+fn parsers() -> &'static Parsers {
+    static PARSERS: OnceLock<Parsers> = OnceLock::new();
     PARSERS.get_or_init(Default::default)
 }
 
@@ -297,18 +299,26 @@ pub fn parser<T: Schema + ?Sized + 'static>() -> Result<Arc<Parser>, SchemaError
 }
 
 fn cached_parser(id: TypeId, document: fn() -> Document) -> Result<Arc<Parser>, SchemaError> {
+    cached_parser_for(id, document, Input::Json)
+}
+
+fn cached_parser_for(
+    id: TypeId,
+    document: fn() -> Document,
+    input: Input,
+) -> Result<Arc<Parser>, SchemaError> {
     if let Some(parser) = parsers()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
-        .get(&id)
+        .get(&(id, input))
     {
         return Ok(parser.clone());
     }
-    let parser = Arc::new(Parser::new(document())?);
+    let parser = Arc::new(Parser::with_input(document(), input)?);
     parsers()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
-        .insert(id, parser.clone());
+        .insert((id, input), parser.clone());
     Ok(parser)
 }
 
@@ -320,6 +330,16 @@ fn serde_error(error: serde_json::Error) -> SchemaError {
 /// the value must satisfy every rule of `T`'s schema, then serde builds it.
 pub fn decode<T: Schema + DeserializeOwned + 'static>(value: Value) -> Result<T, SchemaError> {
     T::decode_value(value)
+}
+
+/// Decodes JavaScript's own values the way Effect's `Schema.decodeUnknown(schema)` would, as
+/// `SqlSchema` decodes the rows a driver returns: see [`Input::Js`] for how they come as JSON.
+pub fn decode_js<T: Schema + DeserializeOwned + 'static>(value: Value) -> Result<T, SchemaError> {
+    decode(accepted_js(TypeId::of::<T>(), document::<T>, value)?)
+}
+
+fn accepted_js(id: TypeId, document: fn() -> Document, value: Value) -> Result<Value, SchemaError> {
+    cached_parser_for(id, document, Input::Js)?.decode(value)
 }
 
 /// What Effect keeps of `value`, if `T`'s schema accepts it.

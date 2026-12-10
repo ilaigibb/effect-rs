@@ -42,7 +42,7 @@ where
         .iter()
         .map(|row| DB::row_to_json(row).map(Value::Object))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(schema::decode(Value::Array(rows))?)
+    Ok(schema::decode_js(Value::Array(rows))?)
 }
 
 /// The first row, decoded as `T`, or [`SqlSchemaError::NoSuchElement`], as Effect's `findOne`.
@@ -75,5 +75,7 @@ where
     else {
         return Ok(None);
     };
-    Ok(Some(schema::decode(Value::Object(DB::row_to_json(&row)?))?))
+    Ok(Some(schema::decode_js(Value::Object(DB::row_to_json(
+        &row,
+    )?))?))
 }

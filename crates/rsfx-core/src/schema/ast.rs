@@ -1,11 +1,13 @@
-//! What Effect's `SchemaAST` derives from a node of a `toCodecJson` codec, read off the node's
-//! representation: the text an error expects (`getExpected`), and which members of a union an
-//! input can be (`getCandidateIndex`), which decides the error a failed union reports.
+//! What Effect's `SchemaAST` derives from a node of a `toCodecJson` codec, or of the schema itself
+//! for JavaScript input, read off the node's representation: the text an error expects
+//! (`getExpected`), and which members of a union an input can be (`getCandidateIndex`), which
+//! decides the error a failed union reports.
 
 use std::borrow::Cow;
 
 use serde_json::Value;
 
+use super::parser::Input;
 use super::representation::{Check, LiteralValue, References, Representation};
 
 /// Follows references, and suspensions too when `suspend` is set.
@@ -75,33 +77,67 @@ fn same_literal(literal: &Value, input: &Value) -> bool {
     }
 }
 
-/// `getExpected` of a literal: strings quoted, numbers as JavaScript writes them.
-pub(super) fn literal_expected(literal: &LiteralValue) -> String {
+/// `getExpected` of a literal: strings quoted, numbers as JavaScript writes them, and a bigint
+/// as its JSON codec's string, or its digits in the schema itself.
+fn literal_expected(literal: &LiteralValue, input: Input) -> String {
     match literal {
         LiteralValue::Number(number) => crate::json::number_to_string(*number),
         LiteralValue::Boolean(boolean) => boolean.to_string(),
+        LiteralValue::Bigint(digits) if input == Input::Js => digits.clone(),
         LiteralValue::String(text) | LiteralValue::Bigint(text) => {
             serde_json::to_string(text).unwrap_or_default()
         }
     }
 }
 
-/// `getExpected` of the node's JSON codec, as an error says it after "Expected ".
-pub(super) fn expected<'n>(references: &'n References, node: &'n Representation) -> Cow<'n, str> {
+/// The `expected` annotation Effect gives a declaration, for those declared in Rust without one.
+fn declaration_expected(id: &str) -> &str {
+    match id {
+        "effect/schema/Date" => "a valid Date",
+        "effect/schema/DateTimeUtc" => "DateTime.Utc",
+        "effect/schema/Json" | "effect/schema/MutableJson" => "JSON value",
+        other => other
+            .strip_prefix("effect/schema/")
+            .unwrap_or("<Declaration>"),
+    }
+}
+
+/// `getExpected` of the node, as an error says it after "Expected ".
+pub(super) fn expected<'n>(
+    references: &'n References,
+    node: &'n Representation,
+    input: Input,
+) -> Cow<'n, str> {
     let node = follow(references, node, true);
     let own = |key: &str| annotation(node, key).and_then(Value::as_str);
+    if input == Input::Js {
+        let text = match node {
+            Representation::Number(_) => Some("number"),
+            Representation::BigInt(_) => Some("bigint"),
+            Representation::Undefined(_) => Some("undefined"),
+            Representation::Void(_) => Some("void"),
+            Representation::Declaration { representation, .. } => {
+                Some(own("expected").unwrap_or(declaration_expected(&representation.id)))
+            }
+            _ => None,
+        };
+        if let Some(text) = text {
+            return Cow::Borrowed(own("identifier").unwrap_or(text));
+        }
+    }
     // Nodes whose JSON codec replaces them lose their identifier with them.
-    let replaced = match node {
-        Representation::Number(_) => !is_plain_number(node),
-        _ => matches!(
-            node,
-            Representation::BigInt(_)
-                | Representation::Undefined(_)
-                | Representation::Void(_)
-                | Representation::Unknown(_)
-                | Representation::ObjectKeyword(_)
-        ),
-    };
+    let replaced = input == Input::Json
+        && match node {
+            Representation::Number(_) => !is_plain_number(node),
+            _ => matches!(
+                node,
+                Representation::BigInt(_)
+                    | Representation::Undefined(_)
+                    | Representation::Void(_)
+                    | Representation::Unknown(_)
+                    | Representation::ObjectKeyword(_)
+            ),
+        };
     if let Some(identifier) = own("identifier").filter(|_| !replaced) {
         return Cow::Borrowed(identifier);
     }
@@ -117,8 +153,8 @@ pub(super) fn expected<'n>(references: &'n References, node: &'n Representation)
                 return Cow::Borrowed("never");
             }
             let mut members: Vec<Cow<str>> = Vec::new();
-            for (_, member) in codec_order(references, types) {
-                let member = member_expected(references, member);
+            for (_, member) in codec_order(references, types, input) {
+                let member = member_expected(references, member, input);
                 if !members.contains(&member) {
                     members.push(member);
                 }
@@ -137,11 +173,13 @@ pub(super) fn expected<'n>(references: &'n References, node: &'n Representation)
         Representation::Boolean(_) => "boolean",
         Representation::Symbol(_) | Representation::UniqueSymbol { .. } => "symbol",
         Representation::ObjectKeyword(_) => "array | object",
-        Representation::Literal { literal, .. } => return Cow::Owned(literal_expected(literal)),
+        Representation::Literal { literal, .. } => {
+            return Cow::Owned(literal_expected(literal, input));
+        }
         Representation::Enum { enums, .. } => {
             let values: Vec<String> = enums
                 .iter()
-                .map(|(_, literal)| literal_expected(literal))
+                .map(|(_, literal)| literal_expected(literal, input))
                 .collect();
             return Cow::Owned(values.join(" | "));
         }
@@ -161,7 +199,11 @@ pub(super) fn expected<'n>(references: &'n References, node: &'n Representation)
 
 /// A union member as the union's `getExpected` writes it: a tuple or struct with literal parts
 /// shows them, so tagged members tell apart.
-fn member_expected<'n>(references: &'n References, member: &'n Representation) -> Cow<'n, str> {
+fn member_expected<'n>(
+    references: &'n References,
+    member: &'n Representation,
+    input: Input,
+) -> Cow<'n, str> {
     let literal = |node: &'n Representation| match follow(references, node, false) {
         literal @ Representation::Literal { .. } => Some(literal),
         _ => None,
@@ -173,7 +215,7 @@ fn member_expected<'n>(references: &'n References, member: &'n Representation) -
                 .iter()
                 .filter_map(|element| {
                     let node = literal(&element.ty)?;
-                    let expected = expected(references, node);
+                    let expected = expected(references, node, input);
                     Some(format!("{expected}{}", optional(element.is_optional)))
                 })
                 .collect();
@@ -194,7 +236,7 @@ fn member_expected<'n>(references: &'n References, member: &'n Representation) -
                         if property.is_mutable { "" } else { "readonly " },
                         serde_json::to_string(&property.name.as_json_key()).unwrap_or_default(),
                         optional(property.is_optional),
-                        expected(references, node),
+                        expected(references, node, input),
                     ))
                 })
                 .collect();
@@ -204,22 +246,25 @@ fn member_expected<'n>(references: &'n References, member: &'n Representation) -
         }
         _ => {}
     }
-    expected(references, member)
+    expected(references, member, input)
 }
 
 /// A union's members in the order its JSON codec tries them: those that decode a string to a
-/// bigint come first (`toCodecJson` sorts them so), the rest keep their order.
-pub(super) fn codec_order<'n>(
+/// bigint come first (`toCodecJson` sorts them so), the rest keep their order. The schema itself
+/// keeps them all in order.
+fn codec_order<'n>(
     references: &'n References,
     types: &'n [Representation],
+    input: Input,
 ) -> impl Iterator<Item = (usize, &'n Representation)> {
-    let first = |member: &Representation| {
-        matches!(
-            follow(references, member, false),
-            Representation::BigInt(_)
-                | Representation::Symbol(_)
-                | Representation::UniqueSymbol { .. }
-        )
+    let first = move |member: &Representation| {
+        input == Input::Json
+            && matches!(
+                follow(references, member, false),
+                Representation::BigInt(_)
+                    | Representation::Symbol(_)
+                    | Representation::UniqueSymbol { .. }
+            )
     };
     let members = types.iter().enumerate();
     let bigints = members.clone().filter(move |(_, member)| first(member));
@@ -268,10 +313,26 @@ fn candidate<'n>(references: &'n References, node: &'n Representation) -> Candid
     }
 }
 
-fn candidate_types(references: &References, member: &Candidate<'_>) -> Types {
+fn candidate_types(references: &References, member: &Candidate<'_>, input: Input) -> Types {
     let Candidate::Node(node) = member else {
         return Types::ALL;
     };
+    if input == Input::Js {
+        // JavaScript's own types: no JSON value is a bigint, a symbol or `undefined`.
+        match node {
+            Representation::Number(_) => return Types(Types::NUMBER),
+            Representation::Void(_) => return Types::ALL,
+            Representation::BigInt(_)
+            | Representation::Undefined(_)
+            | Representation::Symbol(_)
+            | Representation::UniqueSymbol { .. }
+            | Representation::Literal {
+                literal: LiteralValue::Bigint(_),
+                ..
+            } => return Types(0),
+            _ => {}
+        }
+    }
     Types(match node {
         Representation::Null(_) | Representation::Undefined(_) | Representation::Void(_) => {
             Types::NULL
@@ -297,7 +358,7 @@ fn candidate_types(references: &References, member: &Candidate<'_>) -> Types {
             types | Types::of(&codec_literal(literal))
         }),
         Representation::Union { types, .. } => types.iter().fold(0, |all, member| {
-            all | candidate_types(references, &candidate(references, member)).0
+            all | candidate_types(references, &candidate(references, member), input).0
         }),
         _ => Types::ALL.0,
     })
@@ -387,6 +448,7 @@ struct Member {
 /// codec tries them. Built once per union when a parser compiles its document.
 #[derive(Debug)]
 pub(super) struct CandidateIndex {
+    input: Input,
     members: Vec<Member>,
     only_literals: bool,
     has_literals: bool,
@@ -397,21 +459,30 @@ pub(super) struct CandidateIndex {
 }
 
 impl CandidateIndex {
-    pub(super) fn new(references: &References, types: &[Representation]) -> Self {
+    pub(super) fn new(references: &References, types: &[Representation], input: Input) -> Self {
         let mut members = Vec::new();
         let mut only_literals = true;
-        for (index, member) in codec_order(references, types) {
+        for (index, member) in codec_order(references, types, input) {
             let candidate = candidate(references, member);
             if matches!(candidate, Candidate::Never) {
                 continue;
             }
-            let literal = candidate_literal(references, member);
+            let literal = candidate_literal(references, member).filter(|_| {
+                let bigint = matches!(
+                    follow(references, member, false),
+                    Representation::Literal {
+                        literal: LiteralValue::Bigint(_),
+                        ..
+                    }
+                );
+                !(input == Input::Js && bigint)
+            });
             only_literals &= literal.is_some();
             members.push(Member {
                 index,
                 literal,
                 sentinels: sentinels(references, &candidate),
-                types: candidate_types(references, &candidate),
+                types: candidate_types(references, &candidate, input),
             });
         }
         let mut keys: Vec<String> = Vec::new();
@@ -423,6 +494,7 @@ impl CandidateIndex {
         let has_literals = members.iter().any(|member| member.literal.is_some());
         let common = common_key(&members, &keys);
         Self {
+            input,
             members,
             only_literals,
             has_literals,
@@ -433,7 +505,11 @@ impl CandidateIndex {
 
     /// The members `input` can be, as indexes into the union as written.
     pub(super) fn candidates(&self, input: &Value) -> Vec<usize> {
-        let kind = Types::of(input);
+        let mut kind = Types::of(input);
+        // A JavaScript number JSON can't hold comes as a string.
+        if self.input == Input::Js && super::parser::json_number(input).is_some() {
+            kind |= Types::NUMBER;
+        }
         let discriminated = |member: &Member| !member.sentinels.is_empty();
         // Members without sentinels are picked by the input's runtime type.
         let fallback = |member: &Member| !discriminated(member) && member.types.0 & kind != 0;

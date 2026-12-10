@@ -264,3 +264,33 @@ fn failed_checks_read_as_effect_reads_them() {
         );
     }
 }
+
+#[test]
+fn javascript_values_decode_as_the_schema_itself_decodes_them() {
+    let message = |error: schema::SchemaError| error.to_string();
+    // Expected texts from Effect 4.2.0's `Schema.decodeUnknown(schema)`.
+    assert_eq!(
+        message(schema::decode_js::<f64>(json!("yes")).unwrap_err()),
+        "Expected number"
+    );
+    assert_eq!(
+        message(schema::decode_js::<BigInt>(json!("1")).unwrap_err()),
+        "Expected bigint"
+    );
+    assert_eq!(
+        message(schema::decode_js::<DateTimeUtc>(json!("2020-01-01T00:00:00Z")).unwrap_err()),
+        "Expected DateTime.Utc"
+    );
+    assert_eq!(
+        message(schema::decode_js::<Option<String>>(json!(1)).unwrap_err()),
+        "Expected string | null"
+    );
+    // What JSON can't hold comes as its JSON codec's string.
+    let reading: Reading =
+        schema::decode_js(json!({ "value": "Infinity", "history": [] })).unwrap();
+    assert_eq!(reading.value, f64::INFINITY);
+    assert_eq!(
+        schema::decode_js::<Uint8Array>(json!("AQI=")).unwrap(),
+        Uint8Array(vec![1, 2])
+    );
+}

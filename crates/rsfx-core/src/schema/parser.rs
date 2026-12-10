@@ -1,5 +1,6 @@
 //! Decides whether a JSON value is accepted by a schema, with the rules of Effect's
-//! `Schema.toCodecJson` decoder (mirrors `SchemaParser.ts`).
+//! `Schema.toCodecJson` decoder, or of the schema itself for JavaScript values (mirrors
+//! `SchemaParser.ts`).
 //!
 //! Serde builds the Rust value; this module decides acceptance first, so Rust rejects exactly what
 //! Effect rejects even where serde would be more lenient (a `null` for an optional key, a missing
@@ -124,9 +125,21 @@ impl fmt::Display for SchemaError {
 
 impl std::error::Error for SchemaError {}
 
+/// What a parser's input is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Input {
+    /// JSON from the wire, as `Schema.toCodecJson(schema)` decodes it.
+    Json,
+    /// JavaScript's own values, as `schema` itself decodes them: what a SQL driver hands Effect.
+    /// JSON can't hold bytes or non-finite numbers, so they come as their JSON codec's strings,
+    /// and a string that spells one reads as one.
+    Js,
+}
+
 /// A compiled schema document that checks JSON values.
 #[derive(Debug)]
 pub struct Parser {
+    input: Input,
     /// Boxed so its nodes keep their addresses, which key `templates` and `unions`.
     document: Box<Document>,
     /// `isPattern` regexes by source, then flags.
@@ -193,9 +206,16 @@ fn at<T>(segment: impl FnOnce() -> String, outcome: Result<T, Issue>) -> Result<
 }
 
 impl Parser {
-    /// Compiles a document. Fails if it uses a check, declaration or pattern Rust cannot enforce.
+    /// Compiles a document for JSON input. Fails if it uses a check, declaration or pattern Rust
+    /// cannot enforce.
     pub fn new(document: Document) -> Result<Self, SchemaError> {
+        Self::with_input(document, Input::Json)
+    }
+
+    /// [`Parser::new`], for the given input.
+    pub fn with_input(document: Document, input: Input) -> Result<Self, SchemaError> {
         let mut parser = Parser {
+            input,
             document: Box::new(document),
             patterns: HashMap::new(),
             templates: HashMap::new(),
@@ -206,8 +226,10 @@ impl Parser {
             patterns,
             templates,
             unions,
+            ..
         } = &mut parser;
         let mut prepare = Prepare {
+            input,
             references: &document.references,
             patterns,
             templates,
@@ -295,7 +317,7 @@ impl Parser {
             Some(message) => invalid(message.to_string()),
             None => invalid(format!(
                 "Expected {}",
-                ast::expected(&self.document.references, node)
+                ast::expected(&self.document.references, node, self.input)
             )),
         }
     }
@@ -383,6 +405,8 @@ impl Parser {
                 unreachable!("resolved")
             }
             Representation::Null(_) => self.same(node, value.is_null()),
+            Representation::Void(_) if self.input == Input::Js => Ok(Parsed::Same),
+            Representation::Undefined(_) if self.input == Input::Js => self.mismatch(node),
             Representation::Undefined(_) | Representation::Void(_) => match value.is_null() {
                 true if way != Way::Encode => Ok(Parsed::Undefined),
                 ok => same(ok, "Expected null"),
@@ -395,6 +419,9 @@ impl Parser {
             Representation::String { .. } => self.same(node, value.is_string()),
             // Effect's JSON codec writes a number that may not be finite as a number or one of
             // three strings, and one checked finite as a number only.
+            Representation::Number(_) if self.input == Input::Js => {
+                self.same(node, json_number(value).is_some())
+            }
             Representation::Number(_) => match (value, ast::is_plain_number(node)) {
                 (Value::Number(_), _) => Ok(Parsed::Same),
                 (_, true) => self.mismatch(node),
@@ -403,6 +430,8 @@ impl Parser {
                 (_, false) => invalid(format!("Expected number | {}", ast::NON_FINITE)),
             },
             Representation::Boolean(_) => self.same(node, value.is_boolean()),
+            // No JavaScript value a driver hands over as JSON is a bigint.
+            Representation::BigInt(_) if self.input == Input::Js => self.mismatch(node),
             // Effect's JSON codec reads a bigint from a string, checked to spell one.
             Representation::BigInt(_) => match value.as_str() {
                 Some(text) if is_bigint_string(text) => Ok(match way {
@@ -415,9 +444,11 @@ impl Parser {
             Representation::Symbol(_) | Representation::UniqueSymbol { .. } => {
                 invalid("Expected symbol")
             }
-            Representation::Literal { literal, .. } => {
-                self.same(node, literal_matches(literal, value))
-            }
+            Representation::Literal { literal, .. } => self.same(
+                node,
+                literal_matches(literal, value)
+                    && !(self.input == Input::Js && matches!(literal, LiteralValue::Bigint(_))),
+            ),
             Representation::Enum { enums, .. } => self.same(
                 node,
                 enums
@@ -456,7 +487,10 @@ impl Parser {
                 representation,
                 type_parameters,
                 ..
-            } => self.declaration(&representation.id, type_parameters, value, way),
+            } => match self.input {
+                Input::Json => self.declaration(&representation.id, type_parameters, value, way),
+                Input::Js => self.js_declaration(node, &representation.id, value),
+            },
         };
         parsed.map(|parsed| (parsed, node))
     }
@@ -633,6 +667,23 @@ impl Parser {
                 .parse(parameter, Some(&Value::from(key)), Way::Decode)
                 .is_ok(),
         }
+    }
+
+    /// A declaration's JavaScript value: only bytes and JSON values come from a driver.
+    fn js_declaration(
+        &self,
+        node: &Representation,
+        id: &str,
+        value: &Value,
+    ) -> Result<Parsed, Issue> {
+        let ok = match id {
+            "effect/schema/Uint8Array" => value
+                .as_str()
+                .is_some_and(|text| super::types::base64_decode(text).is_some()),
+            "effect/schema/Json" | "effect/schema/MutableJson" => true,
+            _ => false,
+        };
+        self.same(node, ok)
     }
 
     fn declaration(
@@ -890,6 +941,7 @@ impl Parser {
 
 /// Compiles the regexes a document needs, before any value is parsed.
 struct Prepare<'a> {
+    input: Input,
     references: &'a References,
     patterns: &'a mut HashMap<String, HashMap<String, Regex>>,
     templates: &'a mut HashMap<usize, Regex>,
@@ -948,8 +1000,10 @@ impl Prepare<'_> {
                 for member in types {
                     self.node(member)?;
                 }
-                self.unions
-                    .insert(address(node), CandidateIndex::new(self.references, types));
+                self.unions.insert(
+                    address(node),
+                    CandidateIndex::new(self.references, types, self.input),
+                );
             }
             Representation::Symbol(_) | Representation::UniqueSymbol { .. } => {
                 return Err("symbols have no JSON form Rust can share".into());
