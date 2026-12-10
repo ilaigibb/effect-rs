@@ -1,23 +1,29 @@
 {
-	"$schema": "https://t3.codes/schema/t3.json",
-	"scripts": [
-		{
-			"name": "Sync reference repos",
-			"command": "node scripts/sync-repos.ts",
-			"icon": "configure",
-			"runOnWorktreeCreate": true
-		},
-		{
-			"name": "Test",
-			"command": "cargo test --workspace",
-			"icon": "test",
-			"runOnWorktreeCreate": false
-		},
-		{
-			"name": "Check",
-			"command": "cargo clippy --workspace --all-targets -- -D warnings",
-			"icon": "lint",
-			"runOnWorktreeCreate": false
-		}
-	]
+  "$schema": "https://t3.codes/schema/t3.json",
+  "scripts": [
+    {
+      "name": "Sync reference repos",
+      "command": "node scripts/sync-repos.ts",
+      "icon": "configure",
+      "runOnWorktreeCreate": true
+    },
+    {
+      "name": "Test",
+      "command": "cargo test --workspace",
+      "icon": "test",
+      "runOnWorktreeCreate": false
+    },
+    {
+      "name": "RPC diff",
+      "command": "node conformance/rpc/diff.ts",
+      "icon": "test",
+      "runOnWorktreeCreate": false
+    },
+    {
+      "name": "Check",
+      "command": "cargo clippy --workspace --all-targets -- -D warnings",
+      "icon": "lint",
+      "runOnWorktreeCreate": false
+    }
+  ]
 }

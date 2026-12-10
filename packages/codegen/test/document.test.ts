@@ -1,0 +1,55 @@
+// The document `toExport` writes for steps Effect runs in JavaScript, and how it refuses the rest.
+
+import { Effect, Schema } from "effect";
+import { describe, expect, it } from "vite-plus/test";
+import { toExport } from "../src/document.ts";
+
+const exportOf = (schema: Schema.Top) => () => toExport([{ name: "Root", schema }]);
+
+describe("toExport", () => {
+  it("keeps a named schema under a decoding default or catchDecoding one reference", () => {
+    const Named = Schema.Struct({ x: Schema.String }).annotate({ identifier: "Named" });
+    class Klass extends Schema.Class<Klass>("Klass")({ y: Schema.String }) {}
+    const { references } = exportOf(
+      Schema.Struct({
+        named: Named,
+        namedKey: Named.pipe(Schema.withDecodingDefaultKey(Effect.succeed({ x: "d" }))),
+        namedValue: Named.pipe(Schema.withDecodingDefault(Effect.succeed({ x: "d" }))),
+        klass: Klass,
+        klassKey: Klass.pipe(Schema.withDecodingDefaultKey(Effect.succeed({ y: "d" }))),
+        namedCatch: Named.pipe(Schema.catchDecoding(() => Effect.succeedSome({ x: "c" }))),
+        klassCatch: Klass.pipe(
+          Schema.catchDecoding(() => Effect.succeedSome(new Klass({ y: "c" }))),
+        ),
+      }),
+    )();
+    const structs = Object.entries(references).filter(
+      ([, node]) => (node as { _tag: string })._tag === "Objects",
+    );
+    expect(structs.map(([name]) => name)).toEqual(["Named", "KlassEncoded"]);
+    expect(Object.keys(references)).toEqual(["Named", "KlassEncoded"]);
+  });
+
+  it("says to put catchDecoding after a decoding default", () => {
+    expect(
+      exportOf(
+        Schema.Struct({
+          a: Schema.String.pipe(
+            Schema.catchDecoding(() => Effect.succeedSome("c")),
+            Schema.withDecodingDefault(Effect.succeed("d")),
+          ),
+        }),
+      ),
+    ).toThrow("Fix: put `catchDecoding` after `withDecodingDefault`");
+  });
+
+  it("says a default or fallback that fails its schema's checks does so", () => {
+    const Short = Schema.String.check(Schema.isMinLength(2));
+    for (const schema of [
+      Short.pipe(Schema.withDecodingDefault(Effect.succeed("d"))),
+      Short.pipe(Schema.catchDecoding(() => Effect.succeedSome("c"))),
+    ]) {
+      expect(exportOf(Schema.Struct({ a: schema }))).toThrow("fails the schema's checks");
+    }
+  });
+});

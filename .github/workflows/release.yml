@@ -1,0 +1,35 @@
+name: Release
+
+# Every crate and the npm packages `@rsfx/codegen` and `@rsfx/vitest` share one version and ship
+# together from its tag.
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - run: node scripts/version.ts "$GITHUB_REF_NAME"
+      - run: pnpm install --frozen-lockfile
+      # In dependency order, each verified against the ones before it.
+      - run: cargo publish --workspace
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      - run: pnpm publish --filter @rsfx/codegen --filter @rsfx/vitest --access public --no-git-checks
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

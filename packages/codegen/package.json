@@ -1,0 +1,46 @@
+{
+  "name": "@rsfx/codegen",
+  "version": "0.1.0",
+  "description": "The TypeScript half of `rsfx::import!`: loads TypeScript Effect contracts and describes them for the rsfx crate to generate Rust from.",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ilaigibb/rsfx.git",
+    "directory": "packages/codegen"
+  },
+  "bin": {
+    "rsfx-codegen": "./bin/rsfx-codegen.js"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "rsfx-source": "./src/index.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "node build.ts",
+    "prepack": "node build.ts",
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "esbuild": "0.28.2"
+  },
+  "devDependencies": {
+    "effect": "4.2.0",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
+    "vitest": "5.1.2"
+  },
+  "peerDependencies": {
+    "effect": "~4.2.0"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

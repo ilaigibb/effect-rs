@@ -1,0 +1,26 @@
+{
+  "name": "@acme/contracts",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./todos": "./src/10_contracts/01_todos.ts",
+    "./admin": "./src/22_errors/01_admin.ts"
+  },
+  "scripts": {
+    "check": "tsc -p ."
+  },
+  "dependencies": {
+    "@effect/platform-node": "4.2.0",
+    "@effect/vitest": "4.2.0",
+    "@rsfx/platform-tauri": "workspace:*",
+    "@rsfx/platform-tauri-sample": "workspace:*",
+    "@rsfx/vitest": "workspace:*",
+    "effect": "4.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
+    "vitest": "5.1.2"
+  }
+}

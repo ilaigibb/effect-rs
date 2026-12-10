@@ -1,11 +1,15 @@
 {
-	"name": "rsfx-conformance",
-	"private": true,
-	"type": "module",
-	"scripts": {
-		"test": "vp test run"
-	},
-	"devDependencies": {
-		"effect": "4.2.0"
-	}
+  "name": "rsfx-conformance",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vp test run"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "4.2.0",
+    "@effect/sql-sqlite-node": "4.2.0",
+    "@rsfx/codegen": "workspace:*",
+    "@rsfx/vitest": "workspace:*",
+    "effect": "4.2.0"
+  }
 }

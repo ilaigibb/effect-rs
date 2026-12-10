@@ -1,0 +1,38 @@
+//! `effect/http`: the HTTP server, router, client and trace propagation that `http_api` and RPC
+//! over HTTP build on. Thin glue over hyper.
+//!
+//! Without the `http` feature, when `rpc` alone brings this module, only what the wire itself
+//! needs is left: [`Headers`], routing, cookies, query strings and trace headers.
+
+#[cfg(feature = "http")]
+mod body;
+pub mod cookies;
+pub mod find_my_way;
+mod headers;
+#[cfg(feature = "http")]
+mod http_client;
+#[cfg(feature = "http")]
+mod http_router;
+#[cfg(feature = "http")]
+mod http_server;
+pub mod http_trace_context;
+#[cfg(feature = "websocket")]
+mod upgrade;
+pub mod url_params;
+
+#[cfg(feature = "http")]
+pub use body::{Body, BoxError};
+#[cfg(feature = "http")]
+pub use bytes::Bytes;
+pub use headers::Headers;
+pub use http;
+#[cfg(feature = "http")]
+pub use http_client::HttpClient;
+#[cfg(feature = "http")]
+pub use http_router::HttpRouter;
+#[cfg(feature = "http")]
+pub use http_server::{Handler, HttpServer, RemoteAddress, empty_response};
+#[cfg(feature = "tls")]
+pub use rustls;
+#[cfg(feature = "websocket")]
+pub use upgrade::WebSocketUpgrade;

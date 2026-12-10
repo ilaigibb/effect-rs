@@ -1,0 +1,66 @@
+{
+  "description": "Unary success: a struct, JS number formatting, void as null, and a string request id.",
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": "1",
+        "tag": "Echo",
+        "payload": {
+          "message": "hi"
+        },
+        "headers": []
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 2,
+        "tag": "Add",
+        "payload": {
+          "a": 0.1,
+          "b": 0.2
+        },
+        "headers": []
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 3,
+        "tag": "Add",
+        "payload": {
+          "a": 1e21,
+          "b": 0
+        },
+        "headers": []
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 4,
+        "tag": "Add",
+        "payload": {
+          "a": -1e-7,
+          "b": 0
+        },
+        "headers": []
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 5,
+        "tag": "Void",
+        "payload": null,
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": ["1", 2, 3, 4, 5]
+      }
+    }
+  ]
+}

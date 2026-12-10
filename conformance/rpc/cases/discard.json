@@ -1,0 +1,38 @@
+{
+  "description": "discard: the server acks with a void Exit and still runs the handler.",
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Record",
+        "payload": {
+          "key": "$RUN"
+        },
+        "headers": [],
+        "discard": true
+      }
+    },
+    {
+      "await": {
+        "exits": [1]
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 2,
+        "tag": "GetLog",
+        "payload": {
+          "key": "$RUN"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [2]
+      }
+    }
+  ]
+}

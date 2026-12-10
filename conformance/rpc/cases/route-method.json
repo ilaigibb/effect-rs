@@ -1,0 +1,11 @@
+{
+  "description": "A GET to the HTTP route matches no route, as in Effect's router, where the route only takes POST.",
+  "transports": ["http"],
+  "serializations": ["json"],
+  "method": "GET",
+  "steps": [
+    {
+      "sendRaw": ""
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "description": "A typed error crosses as a Fail reason.",
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Fail",
+        "payload": {
+          "message": "bad"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [1]
+      }
+    }
+  ]
+}

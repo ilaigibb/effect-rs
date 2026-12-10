@@ -1,0 +1,1164 @@
+# rsfx documentation
+
+rsfx is the bridge between Rust and TypeScript Effect. A TypeScript Effect app
+calls a Rust service like any other Effect service, Rust calls TypeScript the
+same way, and both share one set of contracts, written once in TypeScript.
+
+Use rsfx when one app has both languages: an Effect frontend or server with a
+Rust core, a Tauri app, or a Rust program a TypeScript service drives. Rust
+gets Effect's typed errors, streams, cancel, tracing and schema rules where they
+cross; inside Rust you write plain `async` Rust with `Result` and `?`.
+
+This documentation covers only what rsfx adds. For writing Effect code itself
+(`Effect.gen`, `Schema`, services, errors, streams, RPC groups), read Effect's
+[`LLMS.md`](https://github.com/Effect-TS/effect/blob/effect%404.2.0/LLMS.md).
+Everything it says about the TypeScript side holds unchanged when the other side
+is Rust.
+
+**Note**: The examples in this documentation contain comments for illustration
+purposes. In practice, you would not include these comments in your code.
+
+## Installing rsfx
+
+rsfx ships as halves that always share one version, the way Tauri does: the
+`rsfx` crate for Rust, and on npm `@rsfx/codegen` (the codegen `import!` runs)
+and `@rsfx/vitest` (tests). `@rsfx/platform-tauri` and its crate come from git
+for now.
+
+You need Rust 1.95 or newer, Node 22.18 or newer on `PATH` when cargo builds,
+and a JavaScript workspace (pnpm, npm, yarn or bun) that holds your TypeScript
+contracts. Until the first release, [install from git](#using-rsfx-from-git).
+
+```sh
+# In the crate that imports contracts.
+cargo add rsfx --features websocket
+# At the root of the JavaScript workspace. `effect` is its peer, at `~4.2.0`.
+pnpm add -D @rsfx/codegen --allow-build=esbuild
+```
+
+The default features import contracts and serve or call their RPC groups over
+any byte stream. Each other feature adds one of Effect's subpaths as a module,
+or a transport:
+
+| Feature      | Brings                                                          |
+| ------------ | --------------------------------------------------------------- |
+| `import`     | `rsfx::import!`, `rsfx::rpc` and `#[derive(Schema)]`. Default.  |
+| `socket`     | `rsfx::socket`, as `effect/socket`.                             |
+| `http`       | `rsfx::http`, as `effect/http`, and RPC over HTTP.              |
+| `websocket`  | Websockets, and RPC over them.                                  |
+| `tls`        | `https://` clients with `http`, and `wss://` with `websocket`.  |
+| `http-api`   | `rsfx::http_api`, as `effect/http-api`.                         |
+| `sql`        | `rsfx::sql`, as `effect/sql`, on sqlx.                          |
+| `sql-sqlite` | `rsfx::sql_sqlite`, as `@effect/sql-sqlite-node`.               |
+| `testing`    | A TypeScript test drives the program, through `@rsfx/vitest`.   |
+| `roundtrip`  | `rsfx::testing::roundtrip`, for a test. Turn it on in dev-deps. |
+
+The first build runs Node to load the contracts. Later builds run it only when a
+TypeScript file it read changes. When the build stops, it says why:
+
+| Error                                                                                       | What to do                                                            |
+| ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `` `@acme/shared` is new to rsfx, which generates it on the next build. Fix: build again `` | The first import of a package after a build. Build again.             |
+| `rsfx crate is 0.2.0 but the npm package @rsfx/codegen is 0.1.0. Fix: ...`                  | The two halves must be the same version. Run the command it names.    |
+| `cannot find the npm package @rsfx/codegen`                                                 | Run the command it names at the root of the JavaScript workspace.     |
+| `cannot run node`                                                                           | Install Node 22.18 or newer. The next build retries.                  |
+| `cannot find the package`                                                                   | Check the name, or install the package. The install reruns the build. |
+| ``cannot find macro `import` in this scope``                                                | Add `use rsfx::import;` to the file.                                  |
+
+## Using rsfx from git
+
+Until rsfx is on crates.io and npm, take every half from GitHub, on the same
+commit. Every commit before the first release is `0.1.0`, so the version check
+cannot catch a mismatch.
+
+```sh
+cargo add --git https://github.com/ilaigibb/rsfx rsfx
+pnpm add -D "@rsfx/codegen@github:ilaigibb/rsfx#path:/packages/codegen" --allow-build=esbuild
+# The same way for the others: path:/packages/vitest, path:/packages/platform/tauri.
+pnpm add -D "@rsfx/vitest@github:ilaigibb/rsfx#path:/packages/vitest"
+```
+
+pnpm builds a package it installs from git, and stops until you allow that. Its
+error names an `allowBuilds` key that ends in the commit. Add it to
+`pnpm-workspace.yaml` and install again:
+
+```yaml
+allowBuilds:
+  "@rsfx/codegen@https://codeload.github.com/ilaigibb/rsfx/tar.gz/<commit>#path:/packages/codegen": true
+```
+
+To try a branch, name it on both sides: `branch = "my-branch"` in Cargo, and
+`#my-branch&path:/packages/codegen` in pnpm. For a fixed commit, use
+`rev = "<commit>"` and `#<commit>&path:/packages/codegen`.
+
+`Cargo.lock` and `pnpm-lock.yaml` each pin a commit, so a build never moves on
+its own. Update both together with `cargo update -p rsfx` and
+`pnpm update @rsfx/codegen`; pnpm's error then names the new `allowBuilds` key.
+
+## Importing TypeScript contracts
+
+A contract is an Effect `Schema` or `RpcGroup`, written once in TypeScript as
+Effect's LLMS.md teaches in
+[Defining schemas](https://github.com/Effect-TS/effect/blob/effect%404.2.0/LLMS.md#defining-schemas-and-domain-models).
+Rust imports it with `import!`. Never write the Rust copy by hand: when the
+contract changes, every Rust use of it fails at compile time.
+
+Nothing lists the packages. rsfx reads the `import!` calls in the cargo
+workspace and finds each package the way Node would from the importing crate:
+linked in a `node_modules` folder above it, or a package of the JavaScript
+workspace. The package's `exports` decide what a specifier means, and a relative
+path to a `.ts` file works too. The generated Rust is readable under
+`target/rsfx/`.
+
+What Rust cannot run (a JavaScript filter, a function, a schema built on one)
+still imports. It fails where you use it, with the reason and the fix. An RPC
+group with such an RPC imports too: clients call the rest, and a server's
+`build` names what it cannot serve.
+
+### Writing a contract in TypeScript
+
+A contract is plain Effect: a `Schema` or an `RpcGroup`, exported from a package. Nothing in it
+is specific to rsfx. This one is the `./todos` export of the `@acme/contracts` package, and
+the examples below import it.
+
+```ts
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+
+export class Todo extends Schema.Class<Todo>("Todo")({
+  id: Schema.String,
+  // Checks cross too: Rust rejects an empty title with Effect's own message.
+  title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
+  done: Schema.Boolean,
+}) {}
+
+export class TodoNotFound extends Schema.TaggedError<TodoNotFound>()("TodoNotFound", {
+  id: Schema.String,
+}) {}
+
+export class TodoLocked extends Schema.TaggedError<TodoLocked>()("TodoLocked", {
+  id: Schema.String,
+  by: Schema.String,
+}) {}
+
+export const TodoRpcs = RpcGroup.make(
+  Rpc.make("GetTodo", { payload: { id: Schema.String }, success: Todo, error: TodoNotFound }),
+  Rpc.make("AddTodo", { payload: { title: Schema.String }, success: Todo }),
+  // A union error: Rust gets an enum, `CompleteTodoError`, with a variant for each.
+  Rpc.make("CompleteTodo", {
+    payload: { id: Schema.String },
+    success: Todo,
+    error: Schema.Union([TodoNotFound, TodoLocked]),
+  }),
+  // A stream: the list now, then the list after every change.
+  Rpc.make("WatchTodos", { success: Schema.Array(Todo), stream: true }),
+);
+```
+
+### Importing a contract into Rust
+
+`import!` names the package export as a TypeScript import would. The types it brings are plain
+Rust, and they hold values to Effect's rules, not serde's.
+
+```rust
+use rsfx::rpc::RpcGroup;
+use rsfx::{import, schema};
+use serde_json::json;
+
+import!({ Todo, TodoRpcs } from "@acme/contracts/todos");
+
+// A group brings a module named after it, with one payload type per RPC.
+use todo_rpcs::{AddTodo, GetTodo};
+
+fn main() {
+    // `Todo` is a struct with the schema's fields, in Rust's case. When the TypeScript `Todo`
+    // changes, this literal stops compiling: the type checker is the drift check.
+    let todo = Todo {
+        id: "1".into(),
+        title: "Ship it".into(),
+        done: false,
+    };
+
+    // An RPC is its payload type.
+    let _get = GetTodo {
+        id: todo.id.clone(),
+    };
+    let _add = AddTodo {
+        title: todo.title.clone(),
+    };
+
+    // `schema::decode` runs the contract's checks, so an empty title fails with the text
+    // Effect would print.
+    let error = schema::decode::<Todo>(json!({ "id": "2", "title": "", "done": false }))
+        .expect_err("the title is too short");
+    println!("{error}");
+
+    // The group lists its RPCs by tag, as Effect's `RpcGroup` does.
+    for rpc in TodoRpcs::RPCS {
+        println!("{}", rpc.tag);
+    }
+}
+```
+
+## Rust types with Effect's rules
+
+`#[derive(Schema)]` gives a Rust type the schema Effect would write for it, read
+from serde's attributes, for data that never leaves Rust but should follow
+Effect's rules: a settings file, a database row, a message on disk. Imported
+types already have it.
+
+`#[schema(...)]` adds what serde cannot say: `check(...)` with Effect's check
+names in snake case, `safe_int`, `optional_key`, and `as = OtherType` for a
+field serde writes with `with`. An attribute the derive cannot describe, such as
+`deny_unknown_fields`, fails at compile time.
+
+TypeScript cannot import a Rust type yet, so a contract that crosses the bridge
+is written in TypeScript. A group used only between Rust programs can be written
+in Rust with `#[rpc(...)]` on each payload type and `rpc_group!`; see the
+[conformance contract](./packages/effect/core/examples/rpc_conformance/contract.rs).
+
+### Decoding a settings file through a derived schema
+
+`#[derive(Schema)]` next to serde's derives gives a Rust type the schema Effect would write
+for it, read from serde's attributes. `schema::decode` then holds JSON to Effect's rules:
+checks run, unknown keys are dropped, and errors read as Effect's.
+
+```rust
+use rsfx::schema::{self, Schema};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+/// A setting the app reads from a file a user can edit, so it is checked as Effect checks.
+#[derive(Debug, Schema, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncSettings {
+    // `Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64))`
+    #[schema(check(is_min_length(1), is_max_length(64)))]
+    device_name: String,
+    // `i64` crosses as a string unless marked safe: `Schema.Int` with a safe-integer check.
+    #[schema(safe_int)]
+    interval_seconds: i64,
+    // `Schema.optionalKey(Schema.String)`: the key may be missing, but not `null`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(optional_key)]
+    proxy: Option<String>,
+    mode: SyncMode,
+}
+
+/// A union of string literals: `Schema.Literals(["manual", "automatic"])`.
+#[derive(Debug, Schema, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SyncMode {
+    Manual,
+    Automatic,
+}
+
+/// A tagged error, as `Schema.TaggedError` encodes one.
+#[derive(Debug, Schema, Serialize, Deserialize)]
+#[serde(tag = "_tag")]
+struct SettingsInvalid {
+    message: String,
+}
+
+fn load(text: &str) -> Result<SyncSettings, SettingsInvalid> {
+    schema::decode_str(text).map_err(|error| SettingsInvalid {
+        message: error.to_string(),
+    })
+}
+
+fn main() {
+    let settings = load(r#"{ "deviceName": "laptop", "intervalSeconds": 60, "mode": "manual" }"#);
+    println!("{settings:?}");
+
+    // Fails as Effect fails: `Expected a value with a length of at least 1 at ["deviceName"]`.
+    let empty = json!({ "deviceName": "", "intervalSeconds": 60, "mode": "manual" });
+    println!("{:?}", load(&empty.to_string()));
+
+    // The schema document, as Effect's `SchemaRepresentation` writes it.
+    println!(
+        "{}",
+        schema::Export::new()
+            .schema::<SyncSettings>("SyncSettings")
+            .to_json()
+    );
+}
+```
+
+## Serving an RPC group from Rust
+
+An imported `RpcGroup` is served by `RpcServer`, and a TypeScript Effect client
+cannot tell it from an Effect server. Every transport Effect's server has works:
+a websocket, HTTP, and any byte stream (see
+[HTTP and sockets](#http-and-sockets)).
+
+### Serving an RPC group over a websocket
+
+Keep the logic in a plain struct, as an Effect app keeps it in a service, and route each RPC
+to it with `RpcServer::builder`. `build` fails if an RPC has no handler.
+
+```rust
+use std::future::ready;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use futures_util::{Stream, StreamExt};
+use rsfx::http::http::Method;
+use rsfx::http::{HttpRouter, HttpServer};
+use rsfx::rpc::{RpcSerialization, RpcServer};
+use rsfx::{SubscriptionRef, import};
+
+import!({ Todo, TodoNotFound, TodoRpcs } from "@acme/contracts/todos");
+
+use todo_rpcs::*;
+
+/// The todo list. Cheap to clone, so each handler holds its own handle.
+#[derive(Clone)]
+struct Todos {
+    list: SubscriptionRef<Vec<Todo>>,
+    next_id: Arc<AtomicU64>,
+}
+
+impl Todos {
+    fn new() -> Self {
+        Self {
+            list: SubscriptionRef::new(Vec::new()),
+            next_id: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    fn get(&self, id: String) -> Result<Todo, TodoNotFound> {
+        let found = self.list.get().into_iter().find(|todo| todo.id == id);
+        found.ok_or(TodoNotFound { id })
+    }
+
+    fn add(&self, title: String) -> Todo {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
+        let todo = Todo {
+            id,
+            title,
+            done: false,
+        };
+        self.list.update(|list| list.push(todo.clone()));
+        todo
+    }
+
+    // The RPC's error is a union, so its type is the generated enum. `?` converts each member.
+    fn complete(&self, id: String) -> Result<Todo, CompleteTodoError> {
+        self.list.update(|list| {
+            let todo = list.iter_mut().find(|todo| todo.id == id);
+            let todo = todo.ok_or(TodoNotFound { id: id.clone() })?;
+            todo.done = true;
+            Ok(todo.clone())
+        })
+    }
+
+    /// The list now, then the list after every change.
+    fn watch(&self) -> impl Stream<Item = Vec<Todo>> + use<> {
+        self.list.changes()
+    }
+}
+
+/// One handler per RPC. A handler takes the payload and an `RpcContext`, and returns a future of
+/// the success or the RPC's typed error. A typed error reaches the Effect caller as its own class.
+fn server(todos: Todos) -> RpcServer {
+    RpcServer::builder::<TodoRpcs>()
+        .handle({
+            let todos = todos.clone();
+            move |GetTodo { id }, _| ready(todos.get(id))
+        })
+        .handle({
+            let todos = todos.clone();
+            move |AddTodo { title }, _| ready(Ok(todos.add(title)))
+        })
+        .handle({
+            let todos = todos.clone();
+            move |CompleteTodo { id }, _| ready(todos.complete(id))
+        })
+        .handle_stream(move |_: WatchTodos, _| todos.watch().map(Ok))
+        .build()
+        .expect("every RPC has a handler")
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let server = server(Todos::new());
+    // Effect's `RpcClient.layerProtocolSocket` with `Socket.layerWebSocket` connects here.
+    let router = HttpRouter::new()
+        .add(
+            Method::GET,
+            "/rpc",
+            server.websocket_handler(RpcSerialization::Json),
+        )
+        .expect("a valid route");
+    tokio::select! {
+        served = HttpServer::bind("127.0.0.1:3000").await?.serve(router) => served?,
+        () = rsfx::shutdown_signal() => {}
+    }
+    // Waits for running handlers to finish, as Effect's server does when its scope closes.
+    server.shutdown().await;
+    Ok(())
+}
+```
+
+### Calling the Rust server from Effect
+
+Nothing changes on the Effect side: a Rust server is an Effect RPC server. Build the client
+exactly as for a TypeScript one, here as a service other code depends on.
+
+```ts
+import { TodoRpcs } from "@acme/contracts/todos";
+import { Context, Effect, Layer } from "effect";
+import { RpcClient, RpcSerialization } from "effect/rpc";
+import { Socket } from "effect/socket";
+
+export class TodoClient extends Context.Service<TodoClient>()("acme/TodoClient", {
+  make: RpcClient.make(TodoRpcs),
+}) {
+  static readonly layer = Layer.effect(this, this.make).pipe(
+    Layer.provide(RpcClient.layerProtocolSocket()),
+    Layer.provide(Socket.layerWebSocket("ws://127.0.0.1:3000/rpc")),
+    Layer.provide(Socket.layerWebSocketConstructorGlobal),
+    Layer.provide(RpcSerialization.layerJson),
+  );
+}
+
+export const completeFirst = Effect.gen(function* () {
+  const todos = yield* TodoClient;
+  const todo = yield* todos.AddTodo({ title: "Ship it" });
+  return yield* todos.CompleteTodo({ id: todo.id });
+}).pipe(
+  // The Rust handler's `TodoNotFound` arrives as the same class a TypeScript server would send.
+  Effect.catchTag("TodoNotFound", () => Effect.succeed(undefined)),
+  Effect.provide(TodoClient.layer),
+);
+```
+
+## Calling TypeScript from Rust
+
+`RpcClient` calls an Effect RPC server the way Effect's own client does. A call
+returns the success, or an `RpcError` whose `Failure` is the RPC's typed error.
+`call_with` and `stream_with` take `CallOptions`, for headers and a parent span.
+`RpcClient::http` and `RpcClient::socket` connect over the other transports.
+
+### Calling an Effect RPC server from Rust
+
+`RpcClient` calls any Effect RPC server, written in TypeScript or Rust. Wrap it in a struct
+that speaks your domain, the way an Effect service wraps its `RpcClient`.
+
+```rust
+use futures_util::StreamExt;
+use rsfx::import;
+use rsfx::rpc::{CallOptions, RpcClient, RpcError, RpcSerialization};
+
+import!({ Todo, TodoNotFound, TodoRpcs } from "@acme/contracts/todos");
+
+use todo_rpcs::*;
+
+/// The TypeScript todo service, as Rust code sees it. Cheap to clone: clones share one connection.
+#[derive(Clone)]
+struct TodoService {
+    client: RpcClient<TodoRpcs>,
+}
+
+impl TodoService {
+    async fn connect(url: &str) -> Result<Self, rsfx::rpc::RpcClientError> {
+        // Reconnects with Effect's default retry policy if the socket drops.
+        let client = RpcClient::websocket(url, RpcSerialization::Json).await?;
+        Ok(Self { client })
+    }
+
+    /// `None` when there is no such todo. The other errors are not the caller's to handle.
+    async fn find(&self, id: &str) -> Result<Option<Todo>, RpcError<TodoNotFound>> {
+        match self.client.call(GetTodo { id: id.into() }).await {
+            Ok(todo) => Ok(Some(todo)),
+            // The RPC's typed error, decoded into the imported type.
+            Err(RpcError::Failure(TodoNotFound { .. })) => Ok(None),
+            // `Defect`, `Interrupted` or `Client`: the server died, the call was interrupted,
+            // or the transport failed.
+            Err(other) => Err(other),
+        }
+    }
+
+    async fn add(&self, title: &str, request_id: &str) -> Result<Todo, Box<dyn std::error::Error>> {
+        // Headers reach the server's middleware, as `RpcClient`'s `withHeaders` sends them.
+        let options = CallOptions::default().header("x-request-id", request_id);
+        let title = title.into();
+        Ok(self.client.call_with(AddTodo { title }, options).await?)
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let todos = TodoService::connect("ws://127.0.0.1:3000/rpc").await?;
+    let added = todos.add("Ship it", "first").await?;
+    println!("found again: {:?}", todos.find(&added.id).await?);
+
+    // A stream RPC returns a `Stream`. Dropping it interrupts the stream on the server.
+    let mut lists = todos.client.stream(WatchTodos).take(3);
+    while let Some(list) = lists.next().await {
+        println!("{} todos", list?.len());
+    }
+    Ok(())
+}
+```
+
+## Typed errors
+
+An RPC's errors are Rust types: the imported error itself when there is one, or
+an enum named after the RPC (`CompleteTodoError`) when its error is a union or
+its group has middleware with errors. The enum has a `From` for each member, so
+`?` and `.into()` work on the shared error types. Middleware errors join it as
+they join Effect's `Rpc.exitSchema`.
+
+Return a typed error with `Err`. A broken invariant is a defect: call
+`rsfx::die`, as `Effect.die`. A panic is a defect too, and crosses as Effect's
+default handler sends a thrown error. Handle the TypeScript side as in
+[Error handling](https://github.com/Effect-TS/effect/blob/effect%404.2.0/LLMS.md#error-handling).
+
+### A contract with middleware
+
+The `./admin` export of `@acme/contracts`. `AdminAuth` can reject any call with
+`Unauthorized`, so Effect's `Rpc.exitSchema` adds it to every RPC's errors, and so does rsfx.
+
+```ts
+import { Schema } from "effect";
+import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc";
+import { TodoNotFound } from "../10_contracts/01_todos.ts";
+
+export class Unauthorized extends Schema.TaggedError<Unauthorized>()("Unauthorized", {
+  reason: Schema.String,
+}) {}
+
+export class AdminAuth extends RpcMiddleware.Service<AdminAuth>()("acme/AdminAuth", {
+  error: Unauthorized,
+}) {}
+
+export const AdminRpcs = RpcGroup.make(
+  // Rust gets `DeleteTodoError` with a variant for `TodoNotFound` and one for `Unauthorized`.
+  Rpc.make("DeleteTodo", { payload: { id: Schema.String }, error: TodoNotFound }),
+  // No error of its own, so only `Unauthorized`.
+  Rpc.make("ClearDone", { success: Schema.Number }),
+).middleware(AdminAuth);
+```
+
+### Serving a group with middleware
+
+Implement each middleware of the group with `RpcMiddleware`. It runs before the handler, can
+reject the call with its typed error, and can `provide` a value the handler reads.
+
+```rust
+use std::future::ready;
+
+use rsfx::http::http::Method;
+use rsfx::http::{HttpRouter, HttpServer};
+use rsfx::rpc::{RpcContext, RpcMiddleware, RpcSerialization, RpcServer};
+
+use rsfx::{SubscriptionRef, import};
+
+import!({ AdminRpcs, Unauthorized } from "@acme/contracts/admin");
+import!({ Todo, TodoNotFound } from "@acme/contracts/todos");
+
+use admin_rpcs::*;
+
+/// Who `AdminAuth` let in, for handlers to read.
+#[derive(Clone)]
+struct Admin(String);
+
+/// The Rust side of the contract's `AdminAuth`.
+struct AdminAuth {
+    token: String,
+}
+
+impl RpcMiddleware for AdminAuth {
+    type Error = Unauthorized;
+
+    async fn call(&self, context: &mut RpcContext) -> Result<(), Unauthorized> {
+        let header = context.headers().get("authorization");
+        if header.and_then(|value| value.strip_prefix("Bearer ")) != Some(self.token.as_str()) {
+            // The caller's Effect sees its own `Unauthorized`, whichever RPC it called.
+            return Err(Unauthorized {
+                reason: "a valid admin token".into(),
+            });
+        }
+        context.provide(Admin("root".into()));
+        Ok(())
+    }
+}
+
+fn server(token: String, todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
+    RpcServer::builder::<AdminRpcs>()
+        .middleware(AdminAuth { token })
+        .handle({
+            let todos = todos.clone();
+            move |DeleteTodo { id }, context: RpcContext| {
+                // The middleware ran first, so a handler can count on what it provides.
+                let Some(Admin(admin)) = context.get::<Admin>() else {
+                    unreachable!("AdminAuth provides Admin");
+                };
+                let removed = todos.update(|list| {
+                    let before = list.len();
+                    list.retain(|todo| todo.id != id);
+                    list.len() < before
+                });
+                println!("{admin} deleted {id}: {removed}");
+                // `DeleteTodoError` holds the RPC's error and the middleware's. Each member has
+                // a `From`, so `.into()` and `?` work on the shared types.
+                ready(match removed {
+                    true => Ok(()),
+                    false => Err(TodoNotFound { id }.into()),
+                })
+            }
+        })
+        .handle(move |_: ClearDone, _| {
+            let cleared = todos.update(|list| {
+                let before = list.len();
+                list.retain(|todo| !todo.done);
+                before - list.len()
+            });
+            // `Schema.Number` keeps a newtype, which reads and writes `NaN` as Effect does.
+            ready(Ok(ClearDoneSuccess(cleared as f64)))
+        })
+        .build()
+        .expect("every RPC has a handler")
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let token = std::env::var("ADMIN_TOKEN").unwrap_or_default();
+    let server = server(token, SubscriptionRef::new(Vec::new()));
+    // RPC over HTTP, for Effect's `RpcClient.layerProtocolHttp`: one POST per batch of calls.
+    let router = HttpRouter::new()
+        .add(
+            Method::POST,
+            "/admin",
+            server.http_handler(RpcSerialization::Json),
+        )
+        .expect("a valid route");
+    HttpServer::bind("127.0.0.1:3001")
+        .await?
+        .serve(router)
+        .await
+}
+```
+
+### More examples
+
+- **[Handling a Rust server's errors in Effect](./ai-docs/src/22_errors/10_handle-errors.ts)**:
+  Every typed error the Rust side returns arrives as the contract's own class, so `catchTag`
+  works unchanged. A Rust panic arrives as a defect, as a thrown error in an Effect handler does.
+
+## Streams and cancel
+
+An RPC with `stream: true` is a Rust `Stream` on both sides. Cancel is Rust's
+`Drop`: when the Effect caller interrupts, rsfx drops the handler's future or
+stream, and dropping a client's stream interrupts it on the server.
+
+- `rsfx::ensuring(future, cleanup)` is `Effect.ensuring`: async cleanup the
+  interrupt waits for.
+- `rsfx::uninterruptible(future)` is `Effect.uninterruptible`: an interrupt
+  waits until it ends.
+- Start background work with `rsfx::Fiber::spawn`, not `tokio::spawn`: a fiber
+  is interrupted with its parent and waits for its cleanup, and tests can see
+  it.
+
+### Streams, cancel and cleanup
+
+A stream handler returns any `Stream` of results. When the Effect caller interrupts, rsfx
+drops the handler's future or stream, so `Drop` runs where Effect would run a finalizer.
+
+```rust
+use std::future::ready;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use rsfx::http::http::Method;
+use rsfx::http::{HttpRouter, HttpServer};
+use rsfx::rpc::{RpcSerialization, RpcServer};
+use rsfx::{SubscriptionRef, clock, ensuring, import};
+
+import!({ Todo, TodoNotFound, TodoRpcs } from "@acme/contracts/todos");
+
+use todo_rpcs::*;
+
+/// How many callers watch the list. A watcher counts until its stream is dropped.
+#[derive(Clone, Default)]
+struct Watchers(Arc<AtomicUsize>);
+
+struct Watching(Arc<AtomicUsize>);
+
+impl Watchers {
+    fn enter(&self) -> Watching {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Watching(Arc::clone(&self.0))
+    }
+}
+
+// Runs when the caller interrupts the stream, or the connection closes.
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+async fn save(todos: &SubscriptionRef<Vec<Todo>>, todo: Todo) -> Todo {
+    // `rsfx::clock`, not `tokio::time`, so a test's `TestClock` drives it.
+    clock::sleep(Duration::from_millis(50)).await;
+    todos.update(|list| list.push(todo.clone()));
+    todo
+}
+
+fn server(todos: SubscriptionRef<Vec<Todo>>, watchers: Watchers) -> RpcServer {
+    RpcServer::builder::<TodoRpcs>()
+        .handle_stream({
+            let todos = todos.clone();
+            move |_: WatchTodos, _| {
+                let watching = watchers.enter();
+                // The stream owns `watching`, so dropping the stream drops it.
+                todos.changes().map(move |list| {
+                    let _ = &watching;
+                    Ok(list)
+                })
+            }
+        })
+        .handle({
+            let todos = todos.clone();
+            move |AddTodo { title }, _| {
+                let todos = todos.clone();
+                let todo = Todo {
+                    id: title.clone(),
+                    title,
+                    done: false,
+                };
+                // Async cleanup that the interrupt waits for, as `Effect.ensuring`. `Drop`
+                // cannot await, so use this when the cleanup does I/O.
+                let saved = async move { Ok(save(&todos, todo).await) };
+                ensuring(saved, async {
+                    println!("AddTodo finished or was interrupted")
+                })
+            }
+        })
+        .handle({
+            let todos = todos.clone();
+            move |GetTodo { id }, _| {
+                let found = todos.get().into_iter().find(|todo| todo.id == id);
+                ready(found.ok_or(TodoNotFound { id }))
+            }
+        })
+        .handle(move |CompleteTodo { id }, _| {
+            let found = todos.get().into_iter().find(|todo| todo.id == id);
+            ready(found.ok_or(TodoNotFound { id }.into()))
+        })
+        .build()
+        .expect("every RPC has a handler")
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let server = server(SubscriptionRef::new(Vec::new()), Watchers::default());
+    let router = HttpRouter::new()
+        .add(
+            Method::GET,
+            "/rpc",
+            server.websocket_handler(RpcSerialization::Json),
+        )
+        .expect("a valid route");
+    // A test passes `PORT=0` for a free port, and `RustProgram` reads which one it got.
+    let port = std::env::var("PORT").unwrap_or_else(|_| "3000".into());
+    tokio::select! {
+        served = HttpServer::bind(("127.0.0.1", port.parse().unwrap_or(3000))).await?.serve(router) => served?,
+        () = rsfx::shutdown_signal() => {}
+    }
+    // Drops every open stream, so each `Watching` runs its `Drop`.
+    server.shutdown().await;
+    Ok(())
+}
+```
+
+## Tracing
+
+Rust spans are `tracing` spans. Each RPC call runs in one named `rpc.server`
+that carries the Effect caller's `trace_id` and `span_id`, so spans opened in a
+handler nest under it, and an `RpcClient` call inside a handler continues the
+caller's trace. Each `rsfx::sql` statement is a span too. Export them with any
+`tracing` subscriber. For the TypeScript side, see Effect's
+[Observability](https://github.com/Effect-TS/effect/blob/effect%404.2.0/LLMS.md#observability).
+
+### One trace across both languages
+
+A Rust gateway in front of a TypeScript todo service. The Effect caller's trace runs through
+the Rust handler and on into the TypeScript server, with no code to carry it.
+
+```rust
+use futures_util::StreamExt;
+use rsfx::import;
+use rsfx::rpc::{Member, Rpc, RpcClient, RpcContext, RpcError, RpcSerialization, RpcServer, Unary};
+use tracing::Instrument;
+
+import!({ TodoRpcs } from "@acme/contracts/todos");
+
+use todo_rpcs::*;
+
+/// Forwards one call upstream. An upstream failure that is not the RPC's typed error is a
+/// defect, as it would be in an Effect handler that let it through.
+async fn forward<R>(upstream: &RpcClient<TodoRpcs>, payload: R) -> Result<R::Success, R::Error>
+where
+    R: Rpc<Kind = Unary> + Member<TodoRpcs>,
+    R::Error: std::fmt::Debug,
+{
+    match upstream.call(payload).await {
+        Ok(success) => Ok(success),
+        Err(RpcError::Failure(error)) => Err(error),
+        Err(other) => rsfx::die(other.to_string()),
+    }
+}
+
+fn gateway(upstream: RpcClient<TodoRpcs>) -> RpcServer {
+    RpcServer::builder::<TodoRpcs>()
+        .handle({
+            let upstream = upstream.clone();
+            move |payload: GetTodo, context: RpcContext| {
+                let upstream = upstream.clone();
+                // The call runs in a `tracing` span named `rpc.server`, which carries the Effect
+                // caller's `trace_id` and `span_id`. `context.span()` reads the same ids.
+                let trace_id = context.span().map(|span| span.trace_id.clone());
+                async move {
+                    tracing::info!(?trace_id, id = %payload.id, "forwarding GetTodo");
+                    // Spans opened here nest under `rpc.server`. The upstream call's span is a
+                    // child of the caller's, so one trace covers all three processes.
+                    forward(&upstream, payload)
+                        .instrument(tracing::info_span!("todos.upstream"))
+                        .await
+                }
+            }
+        })
+        .handle({
+            let upstream = upstream.clone();
+            move |payload: AddTodo, _| {
+                let upstream = upstream.clone();
+                async move { forward(&upstream, payload).await }
+            }
+        })
+        .handle({
+            let upstream = upstream.clone();
+            move |payload: CompleteTodo, _| {
+                let upstream = upstream.clone();
+                async move { forward(&upstream, payload).await }
+            }
+        })
+        // A stream forwards as a stream: dropping it here interrupts it upstream.
+        .handle_stream(move |payload: WatchTodos, _| {
+            upstream
+                .stream(payload)
+                .map(|list| list.map_err(|error| rsfx::die(error.to_string())))
+        })
+        .build()
+        .expect("every RPC has a handler")
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let upstream = RpcClient::websocket("ws://127.0.0.1:3000/rpc", RpcSerialization::Json).await?;
+    // Serve it as "Serving an RPC group over a websocket" does. Export the spans with any
+    // `tracing` subscriber, such as `tracing-opentelemetry`.
+    let _gateway = gateway(upstream);
+    Ok(())
+}
+```
+
+## Fibers, the clock and SubscriptionRef
+
+Rust already has `async`, tasks and channels. rsfx adds the pieces of Effect's
+runtime that make cancel and tests behave as they do in Effect:
+
+- `Fiber::spawn` is `Effect.forkChild`: `interrupt` stops the fiber and waits
+  for its cleanup, and `join` returns its `Exit`.
+- `rsfx::clock` (`sleep`, `timeout`, `now`) is `Clock`. Outside a test it is
+  tokio's; under `@rsfx/vitest` it follows the test's `TestClock`.
+- `SubscriptionRef` is Effect's: a value with `get`, `set` and `update`, whose
+  `changes` stream starts with the current value. Streamed from an RPC, it is a
+  live list on the Effect side.
+- `rsfx::shutdown_signal()` resolves on Ctrl-C, or when a test stops the
+  program.
+
+### A background job with Fiber, clock and SubscriptionRef
+
+A service that refreshes a value in the background. `Fiber::spawn` is `Effect.forkChild`:
+interrupting the fiber waits for its cleanup. `SubscriptionRef` is Effect's: a value whose
+changes are a stream. `rsfx::clock` is the `Clock` a test can drive.
+
+```rust
+use std::time::{Duration, SystemTime};
+
+use futures_util::StreamExt;
+use rsfx::{Exit, Fiber, Never, SubscriptionRef, clock, ensuring};
+
+/// When the todos were last synced. Readers watch `last_sync.changes()`.
+struct SyncService {
+    last_sync: SubscriptionRef<Option<SystemTime>>,
+    job: Fiber<(), Never>,
+}
+
+impl SyncService {
+    fn start(every: Duration) -> Self {
+        let last_sync = SubscriptionRef::new(None);
+        let job = Fiber::spawn({
+            let last_sync = last_sync.clone();
+            let work = async move {
+                loop {
+                    // Under `@rsfx/vitest`, this sleep follows the test's `TestClock`.
+                    clock::sleep(every).await;
+                    last_sync.set(Some(clock::now()));
+                }
+            };
+            // Runs however the fiber ends, and `interrupt` waits for it, as `Effect.ensuring`.
+            ensuring(work, async { println!("sync stopped") })
+        });
+        Self { last_sync, job }
+    }
+
+    /// Interrupts the job and waits until its cleanup has run, as `Fiber.interrupt`.
+    async fn stop(self) {
+        // The job never ends on its own, so its `Exit` is always an interrupt.
+        if let Exit::Failure { cause } = self.job.interrupt().await {
+            assert!(cause.is_interrupted_only());
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let sync = SyncService::start(Duration::from_millis(10));
+    // `changes` starts with the current value, then each new one.
+    let seen: Vec<_> = sync.last_sync.changes().take(3).collect().await;
+    println!("saw {} values", seen.len());
+    sync.stop().await;
+}
+```
+
+## Testing across both languages
+
+`@rsfx/vitest` runs a Rust program inside an Effect test, the way
+`@effect/vitest` runs Effect code, and hands real `effect/rpc` clients to it.
+Write the test as Effect's
+[Testing](https://github.com/Effect-TS/effect/blob/effect%404.2.0/LLMS.md#testing-effect-programs)
+section shows.
+
+Install `@rsfx/vitest` beside `@rsfx/codegen`, at the same version. Give the
+program a feature that turns on rsfx's `testing` feature, and build with it for
+tests. It costs nothing until a test starts the program; leave it off for
+release builds.
+
+```toml
+[features]
+testing = ["rsfx/testing"]
+```
+
+`program.settle` waits until the program is idle and what it sent has arrived.
+It sees requests and work started with `Fiber::spawn`, not a bare
+`tokio::spawn`. Under `TestHost.layer()`, `TestHost.settle` waits for every
+program as well as the UI. Sleep with `rsfx::clock`, so `TestClock.adjust`
+drives the program's sleeps in time order with the test's own. To catch a sleep
+that skips it, add this to `clippy.toml`:
+
+```toml
+disallowed-methods = [
+  { path = "tokio::time::sleep", reason = "use rsfx::clock::sleep, which tests can drive" },
+  { path = "tokio::time::timeout", reason = "use rsfx::clock::timeout, which tests can drive" },
+  { path = "std::time::SystemTime::now", reason = "use rsfx::clock::now, which tests can drive" },
+]
+```
+
+### Testing a Rust server from an Effect test
+
+`RustProgram.make` starts the program with `RSFX_TEST=1` and waits until it listens. Closing
+the test's scope stops it. Build it first with the feature that turns on `rsfx/testing`:
+`cargo build -p ai-docs --features testing --example streams`.
+
+```ts
+import { NodeServices } from "@effect/platform-node";
+import { assert, describe, it } from "@effect/vitest";
+import { RustProgram } from "@rsfx/vitest";
+import { TodoRpcs } from "@acme/contracts/todos";
+import { Effect, Fiber, Stream } from "effect";
+import { TestClock } from "effect/testing";
+
+// A program from `cargo build`. Pass the port through the environment, so tests never clash.
+const todoServer = RustProgram.make({
+  command: "target/debug/examples/streams",
+  env: { PORT: "0" },
+});
+
+describe("the Rust todo server", () => {
+  it.effect("adds a todo that watchers see", () =>
+    Effect.gen(function* () {
+      const program = yield* todoServer;
+      // A real Effect client, as `RpcTest.makeClient` gives for a TypeScript server.
+      const todos = yield* program.client(TodoRpcs);
+      const lists = yield* Effect.forkChild(Stream.runCollect(Stream.take(todos.WatchTodos(), 2)));
+      // `AddTodo` sleeps on `rsfx::clock`. Settle so the sleep is on the clock, then move it.
+      const added = yield* Effect.forkChild(todos.AddTodo({ title: "Ship it" }));
+      yield* program.settle;
+      yield* TestClock.adjust("50 millis");
+      assert.strictEqual((yield* Fiber.join(added)).title, "Ship it");
+      const [before, after] = yield* Fiber.join(lists);
+      assert.deepStrictEqual([before?.length, after?.length], [0, 1]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("fails with the contract's error", () =>
+    Effect.gen(function* () {
+      const program = yield* todoServer;
+      const todos = yield* program.client(TodoRpcs);
+      const error = yield* Effect.flip(todos.GetTodo({ id: "missing" }));
+      // The Rust handler's `TodoNotFound` is the contract's class, not a copy of it.
+      assert.strictEqual(error._tag, "TodoNotFound");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+```
+
+### More examples
+
+- **[Checking that every contract means the same in both languages](./ai-docs/src/40_testing/10_roundtrip.rs)**:
+  Effect's `Arbitrary` makes random values of every type the workspace imports, Rust decodes
+  and encodes each, and the test fails on the first that comes back different. Turn on rsfx's
+  `roundtrip` feature in `[dev-dependencies]`. The seed is fixed, so a failure repeats; set
+  `RSFX_ROUNDTRIP_SEED` to try other values.
+
+## HTTP and sockets
+
+`rsfx::http` is `effect/http` on hyper: `HttpServer`, `HttpRouter` with
+Effect's path syntax, `HttpClient`, and trace headers. `rsfx::socket` is
+`effect/socket`: a `Socket` over a websocket or any byte stream, such as a TCP
+or QUIC stream. An `RpcServer` serves over all of them at once.
+
+`rsfx::http_api` is `effect/http-api`: declare an `HttpApi` in Rust and serve it
+so Effect's `HttpApiClient` cannot tell it from `HttpApiBuilder`. `import!`
+cannot bring an `HttpApi` from TypeScript yet, so for now an RPC group is the
+contract to share. See the
+[conformance `HttpApi`](./packages/effect/core/examples/http_api_conformance/api.rs)
+for every feature it supports.
+
+### One RPC server on every transport
+
+An `RpcServer` serves any number of transports at once: a websocket and RPC over HTTP on one
+`HttpRouter`, next to plain HTTP routes, and raw TCP (or QUIC) streams with `serve_socket`.
+
+```rust
+use std::future::ready;
+
+use futures_util::StreamExt;
+use rsfx::http::http::{Method, Request, Response};
+use rsfx::http::{Body, HttpRouter, HttpServer};
+use rsfx::rpc::{RpcClient, RpcSerialization, RpcServer, serve_socket};
+use rsfx::socket::Socket;
+use rsfx::{SubscriptionRef, import};
+use tokio::net::{TcpListener, TcpStream};
+
+import!({ Todo, TodoNotFound, TodoRpcs } from "@acme/contracts/todos");
+
+use todo_rpcs::*;
+
+fn server(todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
+    let find = |todos: &SubscriptionRef<Vec<Todo>>, id: String| {
+        let found = todos.get().into_iter().find(|todo| todo.id == id);
+        found.ok_or(TodoNotFound { id })
+    };
+    RpcServer::builder::<TodoRpcs>()
+        .handle({
+            let todos = todos.clone();
+            move |GetTodo { id }, _| ready(find(&todos, id))
+        })
+        .handle({
+            let todos = todos.clone();
+            move |AddTodo { title }, _| {
+                let todo = Todo {
+                    id: title.clone(),
+                    title,
+                    done: false,
+                };
+                todos.update(|list| list.push(todo.clone()));
+                ready(Ok(todo))
+            }
+        })
+        .handle({
+            let todos = todos.clone();
+            move |CompleteTodo { id }, _| ready(find(&todos, id).map_err(Into::into))
+        })
+        .handle_stream(move |_: WatchTodos, _| todos.changes().map(Ok))
+        .build()
+        .expect("every RPC has a handler")
+}
+
+/// A plain route: any `Fn(Request<Body>) -> impl Future<Output = Response<Body>>` is a handler.
+async fn health(_: Request<Body>) -> Response<Body> {
+    Response::new(Body::full("ok"))
+}
+
+/// Accepts TCP connections and serves RPC on each, as Effect's `layerProtocolSocketServer`.
+/// A byte stream has no message boundaries, so it needs a framed serialization such as NDJSON.
+async fn serve_tcp(server: RpcServer, listener: TcpListener) -> std::io::Result<()> {
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let socket = Socket::from_stream(stream);
+        tokio::spawn(serve_socket(
+            server.clone(),
+            socket,
+            RpcSerialization::Ndjson,
+        ));
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let server = server(SubscriptionRef::new(Vec::new()));
+    // Paths use Effect's router syntax, such as `/todos/:id`.
+    let router = HttpRouter::new()
+        .add(Method::GET, "/health", health)?
+        .add(
+            Method::GET,
+            "/rpc",
+            server.websocket_handler(RpcSerialization::Json),
+        )?
+        // Effect's `RpcClient.layerProtocolHttp` posts here.
+        .add(
+            Method::POST,
+            "/rpc",
+            server.http_handler(RpcSerialization::Json),
+        )?;
+    let http = HttpServer::bind("127.0.0.1:0").await?;
+    let http_address = http.local_addr()?;
+    let tcp = TcpListener::bind("127.0.0.1:0").await?;
+    let tcp_address = tcp.local_addr()?;
+    tokio::spawn(http.serve(router));
+    tokio::spawn(serve_tcp(server.clone(), tcp));
+
+    // The same calls from Rust, over each transport.
+    let over_http: RpcClient<TodoRpcs> = RpcClient::http(
+        &format!("http://{http_address}/rpc"),
+        RpcSerialization::Json,
+    )?;
+    let over_tcp: RpcClient<TodoRpcs> = RpcClient::socket(
+        Socket::from_stream(TcpStream::connect(tcp_address).await?),
+        RpcSerialization::Ndjson,
+    );
+    let added = over_http
+        .call(AddTodo {
+            title: "Ship it".into(),
+        })
+        .await?;
+    let found = over_tcp.call(GetTodo { id: added.id }).await?;
+    println!("{} over TCP", found.title);
+    server.shutdown().await;
+    Ok(())
+}
+```
+
+## Guides
+
+Bigger topics have a guide of their own. Read the one for the task at hand.
+
+- **[Databases with rsfx::sql](./ai-docs/src/80_guides/10_sql/LLMS.md)**: rsfx::sql on sqlx: queries, transactions that roll back on cancel, rows decoded through a schema, and Effect's migrations.
+- **[Tauri apps with @rsfx/platform-tauri](./ai-docs/src/80_guides/20_platform-tauri/LLMS.md)**: The window as an Effect platform: setup and capabilities, TauriServices, the dev browser tab, windows and app events, and what is native or done in Rust.

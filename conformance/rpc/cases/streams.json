@@ -1,0 +1,74 @@
+{
+  "description": "Streams that succeed, end empty and fail midway. Over websockets each chunk waits for an Ack.",
+  "transports": ["websocket", "socket"],
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "StreamCount",
+        "payload": {
+          "count": 3
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "messages": 1
+      }
+    },
+    {
+      "send": {
+        "_tag": "Ack",
+        "requestId": 1
+      }
+    },
+    {
+      "await": {
+        "exits": [1]
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 2,
+        "tag": "StreamEmpty",
+        "payload": null,
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [2]
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 3,
+        "tag": "StreamFail",
+        "payload": {
+          "count": 2
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "messages": 1
+      }
+    },
+    {
+      "send": {
+        "_tag": "Ack",
+        "requestId": 3
+      }
+    },
+    {
+      "await": {
+        "exits": [3]
+      }
+    }
+  ]
+}

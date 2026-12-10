@@ -71,7 +71,14 @@ function sync(id: RepoId): void {
   // Clone next to the target, then swap, so a failed clone never leaves a half-written repo.
   const staging = join(reposDir, `.sync-${id}`);
   rmSync(staging, { recursive: true, force: true });
-  const clone = ["clone", "--quiet", "--depth=1", "--no-tags", "--single-branch", `--branch=${ref}`];
+  const clone = [
+    "clone",
+    "--quiet",
+    "--depth=1",
+    "--no-tags",
+    "--single-branch",
+    `--branch=${ref}`,
+  ];
   if (repo.sparse) clone.push("--filter=blob:none", "--sparse");
   git(reposDir, "-c", "advice.detachedHead=false", ...clone, repo.url, staging);
   if (repo.sparse) git(staging, "sparse-checkout", "set", ...repo.sparse);
@@ -86,11 +93,15 @@ function sync(id: RepoId): void {
 const requested = process.argv.slice(2);
 const unknown = requested.filter((id) => !isRepoId(id));
 if (unknown.length > 0) {
-  console.error(`Unknown repo: ${unknown.join(", ")}. Expected one of: ${Object.keys(repos).join(", ")}.`);
+  console.error(
+    `Unknown repo: ${unknown.join(", ")}. Expected one of: ${Object.keys(repos).join(", ")}.`,
+  );
   process.exit(1);
 }
 
 mkdirSync(reposDir, { recursive: true });
-for (const id of requested.length > 0 ? requested.filter(isRepoId) : Object.keys(repos).filter(isRepoId)) {
+for (const id of requested.length > 0
+  ? requested.filter(isRepoId)
+  : Object.keys(repos).filter(isRepoId)) {
   sync(id);
 }

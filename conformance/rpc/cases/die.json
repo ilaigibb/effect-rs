@@ -1,0 +1,19 @@
+{
+  "description": "Effect.die with fatal defects on: the client gets a Defect message.",
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Die",
+        "payload": null,
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "messages": 1
+      }
+    }
+  ]
+}

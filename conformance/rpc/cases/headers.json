@@ -1,0 +1,23 @@
+{
+  "description": "Request headers reach the handler lowercased and in order.",
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Headers",
+        "payload": null,
+        "headers": [
+          ["X-A", "1"],
+          ["x-b", "2"],
+          ["other", "3"]
+        ]
+      }
+    },
+    {
+      "await": {
+        "exits": [1]
+      }
+    }
+  ]
+}

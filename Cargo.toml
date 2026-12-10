@@ -1,26 +1,52 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/rsfx",
-    "crates/rsfx-macros",
-    "crates/rsfx-rpc",
+  "ai-docs",
+  "packages/codegen",
+  "packages/effect",
+  "packages/effect/core",
+  "packages/effect/macros",
+  "packages/sql/sqlite",
 ]
 # Reference sources contain their own Cargo workspaces. Keep cargo out of them.
-exclude = [".repos"]
+exclude = [".repos", ".test-repos", "conformance/import", "packages/platform/tauri"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ilaigibb/rsfx"
 homepage = "https://github.com/ilaigibb/rsfx"
 
 [workspace.dependencies]
-rsfx = { path = "crates/rsfx", version = "0.1.0" }
-rsfx-macros = { path = "crates/rsfx-macros", version = "0.1.0" }
-rsfx-rpc = { path = "crates/rsfx-rpc", version = "0.1.0" }
+# rsfx's own crates name the runtime `rsfx`, as users do through `packages/effect`, so code and
+# macro output read `rsfx::...` everywhere. Users depend on `packages/effect` alone.
+rsfx = { package = "rsfx-core", path = "packages/effect/core", version = "0.1.0", default-features = false }
+rsfx-core = { path = "packages/effect/core", version = "0.1.0", default-features = false }
+rsfx-macros = { path = "packages/effect/macros", version = "0.1.0" }
+rsfx-sql-sqlite = { path = "packages/sql/sqlite", version = "0.1.0" }
+rsfx-build = { path = "packages/codegen", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["full"] }
+# No features: each crate asks for the ones it uses, so a user's build gets no more.
+tokio = "1"
 tokio-util = { version = "0.7", features = ["rt"] }
-tracing = "0.1"
+# No `attributes`: we never use `#[instrument]`, and tracing-attributes would build a second syn.
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+bytes = "1"
+futures-core = "0.3"
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "http1"] }
+# TLS clients, on ring as Amberite's are.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+hyper-rustls = { version = "0.27", default-features = false, features = [
+  "http1",
+  "ring",
+  "tls12",
+  "webpki-tokio",
+] }

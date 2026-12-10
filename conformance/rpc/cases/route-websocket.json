@@ -1,0 +1,23 @@
+{
+  "description": "The websocket route is matched as Effect's router matches it: case-insensitive, with a trailing slash ignored.",
+  "transports": ["websocket"],
+  "path": "/RPC/",
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Echo",
+        "payload": {
+          "message": "hi"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [1]
+      }
+    }
+  ]
+}

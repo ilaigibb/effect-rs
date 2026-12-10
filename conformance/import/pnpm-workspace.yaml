@@ -1,0 +1,3 @@
+# The JavaScript side of this workspace: `import!` finds `@acme/contracts` here by name.
+packages:
+  - contracts

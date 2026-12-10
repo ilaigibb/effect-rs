@@ -1,0 +1,87 @@
+{
+  "description": "An interrupted uninterruptible handler finishes its work, then reports the interrupt.",
+  "transports": ["websocket", "socket"],
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Uninterruptible",
+        "payload": {
+          "key": "$RUN"
+        },
+        "headers": []
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 2,
+        "tag": "Wait",
+        "payload": {
+          "key": "$RUN:started"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [2]
+      }
+    },
+    {
+      "send": {
+        "_tag": "Interrupt",
+        "requestId": 1
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 9,
+        "tag": "Echo",
+        "payload": {
+          "message": "still waiting"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [9]
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 3,
+        "tag": "Release",
+        "payload": {
+          "key": "$RUN:release"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [1, 3]
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 4,
+        "tag": "GetLog",
+        "payload": {
+          "key": "$RUN"
+        },
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [4]
+      }
+    }
+  ]
+}

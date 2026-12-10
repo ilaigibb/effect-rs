@@ -1,0 +1,10 @@
+{
+  "name": "@acme/contracts",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ids": "./src/ids.ts",
+    "./todos": "./src/todos.ts"
+  }
+}

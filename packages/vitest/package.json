@@ -1,0 +1,44 @@
+{
+  "name": "@rsfx/vitest",
+  "version": "0.1.0",
+  "description": "Test helpers for rsfx, as @effect/vitest is for Effect: `RustProgram` runs a Rust program in a TypeScript test and drives its clock.",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ilaigibb/rsfx.git",
+    "directory": "packages/vitest"
+  },
+  "files": [
+    "dist",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "rsfx-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "node build.ts",
+    "prepack": "node build.ts",
+    "test": "vp test run"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "4.2.0",
+    "@effect/vitest": "4.2.0",
+    "effect": "4.2.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
+    "vitest": "5.1.2"
+  },
+  "peerDependencies": {
+    "effect": "~4.2.0"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

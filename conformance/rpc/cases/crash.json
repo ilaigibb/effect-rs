@@ -1,0 +1,19 @@
+{
+  "description": "A thrown error (a panic in Rust) with fatal defects on.",
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Crash",
+        "payload": null,
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "messages": 1
+      }
+    }
+  ]
+}

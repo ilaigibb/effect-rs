@@ -1,0 +1,32 @@
+{
+  "description": "A sent span becomes the handler span's parent; without one the handler continues the span its connection runs in, if any.",
+  "transports": ["websocket", "socket"],
+  "steps": [
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 1,
+        "tag": "Span",
+        "payload": null,
+        "headers": [],
+        "traceId": "aaaabbbbccccddddeeeeffff00001111",
+        "spanId": "1234567812345678",
+        "sampled": true
+      }
+    },
+    {
+      "send": {
+        "_tag": "Request",
+        "id": 2,
+        "tag": "Span",
+        "payload": null,
+        "headers": []
+      }
+    },
+    {
+      "await": {
+        "exits": [1, 2]
+      }
+    }
+  ]
+}

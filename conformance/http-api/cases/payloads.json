@@ -1,0 +1,224 @@
+[
+  {
+    "name": "json create",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": { "name": "Cy", "email": "cy@example.com" }
+  },
+  {
+    "name": "json create without email",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": { "name": "Cy" }
+  },
+  {
+    "name": "json without content-type",
+    "method": "POST",
+    "path": "/users",
+    "bodyJson": { "name": "Cy" }
+  },
+  {
+    "name": "json with charset",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "application/json; charset=utf-8" },
+    "bodyJson": { "name": "Cy" }
+  },
+  {
+    "name": "json uppercase content-type",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "Application/JSON" },
+    "bodyJson": { "name": "Cy" }
+  },
+  {
+    "name": "json extra field",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": { "name": "Cy", "extra": 1 }
+  },
+  {
+    "name": "json wrong type",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": { "name": 5 }
+  },
+  {
+    "name": "json null email",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": { "name": "Cy", "email": null },
+    "knownDiff": "schema: Rust Option<T> accepts null, Effect Schema.optionalKey rejects it"
+  },
+  {
+    "name": "json missing field",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": {}
+  },
+  {
+    "name": "json invalid",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "application/json" },
+    "body": "{not json"
+  },
+  {
+    "name": "json empty body",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "application/json" },
+    "body": ""
+  },
+  {
+    "name": "json array body",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": []
+  },
+  {
+    "name": "unsupported content-type",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "text/plain" },
+    "body": "hi"
+  },
+  {
+    "name": "typed error from payload",
+    "method": "POST",
+    "path": "/users",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": { "name": "Cy", "email": "taken@example.com" }
+  },
+  {
+    "name": "text payload",
+    "method": "POST",
+    "path": "/misc/text",
+    "headers": { "content-type": "text/plain" },
+    "body": "héllo"
+  },
+  {
+    "name": "text payload with charset",
+    "method": "POST",
+    "path": "/misc/text",
+    "headers": { "content-type": "text/plain; charset=utf-8" },
+    "body": "x"
+  },
+  {
+    "name": "text payload empty",
+    "method": "POST",
+    "path": "/misc/text",
+    "headers": { "content-type": "text/plain" },
+    "body": ""
+  },
+  {
+    "name": "text payload as json",
+    "method": "POST",
+    "path": "/misc/text",
+    "headers": { "content-type": "application/json" },
+    "body": "\"x\""
+  },
+  {
+    "name": "bytes payload",
+    "method": "POST",
+    "path": "/misc/bytes",
+    "headers": { "content-type": "application/octet-stream" },
+    "bodyBase64": "AAEC/w=="
+  },
+  {
+    "name": "bytes payload empty",
+    "method": "POST",
+    "path": "/misc/bytes",
+    "headers": { "content-type": "application/octet-stream" },
+    "body": ""
+  },
+  {
+    "name": "form payload",
+    "method": "POST",
+    "path": "/misc/form",
+    "headers": { "content-type": "application/x-www-form-urlencoded" },
+    "body": "a=1&b=two+words"
+  },
+  {
+    "name": "form payload missing a",
+    "method": "POST",
+    "path": "/misc/form",
+    "headers": { "content-type": "application/x-www-form-urlencoded" },
+    "body": "b=2"
+  },
+  {
+    "name": "form payload repeated a",
+    "method": "POST",
+    "path": "/misc/form",
+    "headers": { "content-type": "application/x-www-form-urlencoded" },
+    "body": "a=1&a=2"
+  },
+  {
+    "name": "form payload percent",
+    "method": "POST",
+    "path": "/misc/form",
+    "headers": { "content-type": "application/x-www-form-urlencoded" },
+    "body": "a=%C3%A9%26"
+  },
+  {
+    "name": "form payload as json",
+    "method": "POST",
+    "path": "/misc/form",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": { "a": "1" }
+  },
+  {
+    "name": "multi payload json",
+    "method": "POST",
+    "path": "/misc/multi",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": { "n": 3 }
+  },
+  {
+    "name": "multi payload form",
+    "method": "POST",
+    "path": "/misc/multi",
+    "headers": { "content-type": "application/x-www-form-urlencoded" },
+    "body": "a=z"
+  },
+  {
+    "name": "multi payload text",
+    "method": "POST",
+    "path": "/misc/multi",
+    "headers": { "content-type": "text/plain" },
+    "body": "z"
+  },
+  { "name": "GET payload from query", "method": "GET", "path": "/misc/search?q=hi&page=2" },
+  { "name": "GET payload missing q", "method": "GET", "path": "/misc/search?page=2" },
+  { "name": "GET payload bad page", "method": "GET", "path": "/misc/search?q=hi&page=x" },
+  {
+    "name": "GET payload ignores body content-type",
+    "method": "GET",
+    "path": "/misc/search?q=hi",
+    "headers": { "content-type": "application/json" }
+  },
+  { "name": "DELETE no content", "method": "DELETE", "path": "/users/1" },
+  { "name": "DELETE not found", "method": "DELETE", "path": "/users/9" },
+  { "name": "POST accepted no body", "method": "POST", "path": "/misc/accepted" },
+  {
+    "name": "POST accepted with body",
+    "method": "POST",
+    "path": "/misc/accepted",
+    "headers": { "content-type": "application/json" },
+    "bodyJson": { "x": 1 }
+  },
+  {
+    "name": "raw handler",
+    "method": "POST",
+    "path": "/misc/hook/abc",
+    "headers": { "content-type": "text/plain" },
+    "body": "raw body"
+  }
+]

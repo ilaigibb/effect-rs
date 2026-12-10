@@ -1,0 +1,17 @@
+{
+  "description": "Interrupting a request that does not exist sends nothing.",
+  "transports": ["websocket", "socket"],
+  "steps": [
+    {
+      "send": {
+        "_tag": "Interrupt",
+        "requestId": 99
+      }
+    },
+    {
+      "await": {
+        "pong": true
+      }
+    }
+  ]
+}

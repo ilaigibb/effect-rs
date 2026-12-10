@@ -1,0 +1,596 @@
+// The TypeScript half of `rsfx::import!`: loads every module of the configured contract packages
+// in one bundle and describes what each module exports. Rust's `rsfx-build` turns the description
+// into the cache crate, one Rust file per TypeScript file.
+//
+// A value one module re-exports from another is one item with one home, the file that defines it,
+// so `Todo` imported from a barrel and from its own file is the same Rust type.
+
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { build } from "esbuild";
+import { Predicate, Schema, SchemaAST, SchemaRepresentation } from "effect";
+import { RpcSchema, type Rpc, type RpcGroup } from "effect/rpc";
+import { isConstant, wireForm } from "./document.ts";
+import { loadModules } from "./load.ts";
+
+export interface ImportJson {
+  readonly packages: ReadonlyArray<PackageInfo>;
+  readonly files: ReadonlyArray<FileInfo>;
+  /** What Rust can generate: schemas, constants and RPC groups, each defined once in its home file. */
+  readonly items: ReadonlyArray<Item>;
+  /** The representations schema items and RPC parts point at, sharing `references`. */
+  readonly representations: ReadonlyArray<unknown>;
+  readonly references: Record<string, unknown>;
+  /**
+   * Every file the load read, outside `effect`, and each directory a wildcard export lists: the
+   * cache is stale when one changes.
+   */
+  readonly inputs: ReadonlyArray<string>;
+}
+
+export interface PackageInfo {
+  readonly name: string;
+  readonly dir: string;
+  /** Export subpath (`.`, `./todos`) to the file it resolves to, relative to `dir`. */
+  readonly exports: Record<string, string>;
+}
+
+export interface FileInfo {
+  readonly package: number;
+  /** Relative to the package directory, with `/` separators. */
+  readonly file: string;
+  readonly exports: ReadonlyArray<ExportInfo>;
+}
+
+export type ExportInfo =
+  | { readonly name: string; readonly item: number }
+  | ({ readonly name: string; readonly home: number } & Unsupported);
+
+/** What an export Rust never generates is, and where it is defined. */
+interface Unsupported {
+  readonly unsupported: "schema" | "function" | "http-api" | "value";
+  readonly detail: string;
+}
+
+export type Item = { readonly name: string; readonly home: number } & (
+  | { readonly kind: "schema"; readonly representation: number }
+  | { readonly kind: "constant"; readonly value: unknown }
+  | { readonly kind: "rpc-group"; readonly rpcs: ReadonlyArray<RpcItem> }
+);
+
+/**
+ * One RPC of a group, as Effect's client and server encode it. Each part is a representation, or
+ * null for a void payload or success and for an RPC that cannot fail. `error` is every failure the
+ * RPC's `Exit` can carry: its error, its stream's error and its middleware's errors. An RPC Rust
+ * cannot make has no parts, only the `problem`.
+ */
+export interface RpcItem {
+  readonly tag: string;
+  readonly stream: boolean;
+  readonly payload: number | null;
+  readonly success: number | null;
+  readonly error: number | null;
+  readonly problem?: string;
+}
+
+const SOURCE = /\.(?:ts|tsx|mts|cts)$/;
+const NOT_SOURCE = /\.d\.[cm]?ts$|\.(?:test|spec)\.[cm]?tsx?$/;
+// Conditions read when an export points at different files: the TypeScript source wins.
+const CONDITIONS = new Set(["source", "types", "import", "module", "node", "default"]);
+
+/** Describes the configured packages for the Rust cache crate. */
+export async function importPackages(directories: ReadonlyArray<string>): Promise<ImportJson> {
+  // Directories a wildcard export reads: a file added to one is a new export.
+  const watched = new Set<string>();
+  const packages = directories.map((directory) => readPackage(resolve(directory), watched));
+  const entries = packages.flatMap((pkg) =>
+    Object.values(pkg.exports).map((file) => join(pkg.dir, file)),
+  );
+  if (entries.length === 0) throw new Error("the configured packages export no TypeScript files");
+  const sources = await firstPartyFiles(entries, packages);
+  const { modules, graph } = await loadModules(sources);
+
+  const packageOf = (path: string) =>
+    packages.findIndex((pkg) => path.startsWith(pkg.dir + sep) || path === pkg.dir);
+  const reaches = reachability(graph);
+
+  // Group every export by the value it holds; the group's home is the file deepest in the
+  // import graph, the one the others re-export from.
+  interface Group {
+    readonly value: unknown;
+    readonly holders: Array<{ readonly file: number; readonly name: string }>;
+  }
+  const groups = new Map<unknown, Group>();
+  const files: Array<{ package: number; file: string; exports: Array<ExportInfo> }> = [];
+  const pending: Array<{ readonly file: number; readonly name: string; readonly group: Group }> =
+    [];
+  sources.forEach((path, index) => {
+    const exports: Array<ExportInfo> = [];
+    files.push({
+      package: packageOf(path),
+      file: relative(packages[packageOf(path)]!.dir, path).split(sep).join("/"),
+      exports,
+    });
+    for (const [name, value] of Object.entries(modules[index]!)) {
+      const key = isObject(value) ? value : `${name}\0${typeof value}\0${String(value)}`;
+      let group = groups.get(key);
+      if (!group) groups.set(key, (group = { value, holders: [] }));
+      group.holders.push({ file: index, name });
+      pending.push({ file: index, name, group });
+    }
+  });
+
+  const items: Array<Item> = [];
+  const itemOf = new Map<Group, number>();
+  const unsupported = new Map<Group, Unsupported & { readonly home: number }>();
+  const schemas: Array<{ readonly name: string; readonly schema: Schema.Top }> = [];
+  // RPC parts follow the schemas in the document, unnamed so inline ones stay inline, so RPC
+  // groups come last.
+  const parts: Array<SchemaAST.AST> = [];
+  const exported = new Set<SchemaAST.AST>();
+  for (const group of groups.values())
+    if (Schema.isSchema(group.value)) exported.add(group.value.ast);
+  const ordered = [...groups.values()].sort(
+    (a, b) => Number(isRpcGroup(a.value)) - Number(isRpcGroup(b.value)),
+  );
+  const homeOf = (group: Group) =>
+    group.holders.find(
+      (holder) =>
+        !group.holders.some(
+          (other) =>
+            other.file !== holder.file && reaches(sources[holder.file]!, sources[other.file]!),
+        ),
+    ) ?? group.holders[0]!;
+  // Exported schemas Effect cannot describe, so a schema that uses one names it: the fix is there.
+  const broken = new Map<SchemaAST.AST, { readonly name: string; readonly problem: string }>();
+  for (const group of groups.values()) {
+    if (!Schema.isSchema(group.value)) continue;
+    const problem = jsonProblem(group.value);
+    if (problem !== undefined) broken.set(group.value.ast, { name: homeOf(group).name, problem });
+  }
+  // An RPC part that is itself a broken export names it too; an export never names itself.
+  const problemOf = (schema: Schema.Top, part = false) => {
+    const problem = jsonProblem(schema);
+    if (problem === undefined) return undefined;
+    const used = brokenReached(schema.ast, broken);
+    if (part && broken.has(schema.ast)) used.push(schema.ast);
+    // The first one that uses no other broken schema itself.
+    const root = used.find((ast) => brokenReached(ast, broken).length === 0) ?? used[0];
+    const cause = root && broken.get(root)!;
+    return cause ? `uses \`${cause.name}\`, which ${cause.problem}` : problem;
+  };
+  for (const group of ordered) {
+    const home = homeOf(group);
+    const classified = classify(group.value);
+    if (classified) {
+      unsupported.set(group, { ...classified, home: home.file });
+    } else if (Schema.isSchema(group.value)) {
+      const problem = problemOf(group.value);
+      if (problem !== undefined) {
+        unsupported.set(group, { unsupported: "schema", detail: problem, home: home.file });
+        continue;
+      }
+      itemOf.set(group, items.length);
+      items.push({
+        name: home.name,
+        home: home.file,
+        kind: "schema",
+        representation: schemas.length,
+      });
+      schemas.push({ name: home.name, schema: group.value });
+    } else if (isRpcGroup(group.value)) {
+      const rpcs = describeGroup(group.value, exported, problemOf);
+      const part = (ast: SchemaAST.AST | null) => {
+        if (ast === null) return null;
+        parts.push(ast);
+        return schemas.length + parts.length - 1;
+      };
+      itemOf.set(group, items.length);
+      items.push({
+        name: home.name,
+        home: home.file,
+        kind: "rpc-group",
+        rpcs: rpcs.map((rpc) =>
+          "problem" in rpc
+            ? { ...rpc, payload: null, success: null, error: null }
+            : {
+                tag: rpc.tag,
+                stream: rpc.stream,
+                payload: part(rpc.payload),
+                success: part(rpc.success),
+                error: part(rpc.error),
+              },
+        ),
+      });
+    } else {
+      itemOf.set(group, items.length);
+      items.push({ name: home.name, home: home.file, kind: "constant", value: group.value });
+    }
+  }
+  for (const { file, name, group } of pending) {
+    const item = itemOf.get(group);
+    files[file]!.exports.push(
+      item === undefined ? { name, ...unsupported.get(group)! } : { name, item },
+    );
+  }
+
+  const document = toDocument(schemas, parts);
+  const inputs = new Set<string>([
+    ...packages.map((pkg) => join(pkg.dir, "package.json")),
+    ...watched,
+  ]);
+  for (const path of graph.keys()) {
+    const modulesAt = path.lastIndexOf(`${sep}node_modules${sep}`);
+    if (modulesAt === -1) inputs.add(path);
+    else inputs.add(join(packageRoot(path), "package.json"));
+  }
+  return {
+    packages,
+    files,
+    items,
+    ...document,
+    inputs: [...inputs].sort(),
+  };
+}
+
+/** Exports Rust never generates, with what they are. Schemas and plain constants return nothing. */
+function classify(value: unknown): Unsupported | undefined {
+  if (Schema.isSchema(value) || isRpcGroup(value)) return undefined;
+  // The ids `isHttpApi` and `isHttpApiGroup` check; importing them loads `effect/http-api` each run.
+  if (
+    Predicate.hasProperty(value, "~effect/http-api/HttpApi") ||
+    Predicate.hasProperty(value, "~effect/http-api/HttpApiGroup")
+  )
+    return { unsupported: "http-api", detail: "an HttpApi" };
+  if (typeof value === "function") return { unsupported: "function", detail: "a function" };
+  if (isConstant(value)) return undefined;
+  return { unsupported: "value", detail: describe(value) };
+}
+
+// `RpcGroup`'s type id exists only in its type: at runtime a group is a bare function with
+// `requests`, and Effect exports no guard.
+function isRpcGroup(value: unknown): value is RpcGroup.Any {
+  return isObject(value) && value.requests instanceof Map;
+}
+
+interface RpcParts {
+  readonly tag: string;
+  readonly stream: boolean;
+  readonly payload: SchemaAST.AST | null;
+  readonly success: SchemaAST.AST | null;
+  readonly error: SchemaAST.AST | null;
+}
+
+/**
+ * Each RPC of a group as the schemas that cross for it, or why it cannot cross. The error is the
+ * union Effect's `Rpc.exitSchema` decodes, with inline unions flattened and repeats dropped.
+ */
+function describeGroup(
+  group: RpcGroup.Any,
+  exported: ReadonlySet<SchemaAST.AST>,
+  problemOf: (schema: Schema.Top, part: boolean) => string | undefined,
+): Array<RpcParts | { readonly tag: string; readonly stream: boolean; readonly problem: string }> {
+  return [...(group.requests.values() as Iterable<Rpc.AnyWithProps>)].map((rpc) => {
+    const described = describeRpc(rpc, exported, problemOf);
+    return typeof described === "string"
+      ? { tag: rpc._tag, stream: RpcSchema.isStreamSchema(rpc.successSchema), problem: described }
+      : described;
+  });
+}
+
+function describeRpc(
+  rpc: Rpc.AnyWithProps,
+  exported: ReadonlySet<SchemaAST.AST>,
+  problemOf: (schema: Schema.Top, part: boolean) => string | undefined,
+): RpcParts | string {
+  const tag = `\`${rpc._tag}\``;
+  if (encodedSide(rpc.defectSchema.ast) !== ANY_JSON)
+    return `RPC ${tag} has a defect schema whose encoded side is not any JSON value, and a Rust defect can be any JSON value. Fix: remove its \`defect\` option, or use \`Schema.Defect()\``;
+  const middlewares = [...rpc.middlewares];
+  const clientSide = middlewares.find((middleware) => middleware.requiredForClient);
+  if (clientSide)
+    return `RPC ${tag} uses the middleware \`${clientSide.key}\`, which every client must run, and a Rust client cannot run TypeScript middleware. Fix: drop \`requiredForClient\` and send what it adds as headers`;
+  const stream = RpcSchema.isStreamSchema(rpc.successSchema) ? rpc.successSchema : undefined;
+  const failures: Array<SchemaAST.AST> = [];
+  const fail = (ast: SchemaAST.AST) => {
+    if (SchemaAST.isNever(ast)) return;
+    const inline =
+      ast.annotations === undefined &&
+      ast.checks === undefined &&
+      ast.encoding === undefined &&
+      !exported.has(ast);
+    if (SchemaAST.isUnion(ast) && inline && ast.options?.mode !== "oneOf") ast.types.forEach(fail);
+    else if (!failures.includes(ast)) failures.push(ast);
+  };
+  fail(rpc.errorSchema.ast);
+  if (stream) fail(stream.error.ast);
+  for (const middleware of middlewares) fail(middleware.error.ast);
+  const success = (stream?.success ?? rpc.successSchema).ast;
+  const parts = {
+    payload: isVoid(rpc.payloadSchema.ast) ? null : rpc.payloadSchema.ast,
+    success: isVoid(success) ? null : success,
+    error:
+      failures.length === 0
+        ? null
+        : failures.length === 1
+          ? failures[0]!
+          : Schema.Union(failures.map((ast) => Schema.make(ast))).ast,
+  };
+  for (const [part, ast] of Object.entries(parts)) {
+    const problem = ast && problemOf(Schema.make(ast), true);
+    if (problem) return `the ${part} of RPC ${tag} ${problem}`;
+  }
+  return { tag: rpc._tag, stream: stream !== undefined, ...parts };
+}
+
+const encodedSide = (ast: SchemaAST.AST) =>
+  JSON.stringify(
+    SchemaRepresentation.toJsonMultiDocument(SchemaRepresentation.toRepresentations([ast])),
+  );
+// `Schema.Defect()`, with any options, encodes to any JSON value.
+const ANY_JSON = encodedSide(Schema.Defect().ast);
+
+const isVoid = (ast: SchemaAST.AST) => SchemaAST.isVoid(ast) || SchemaAST.isUndefined(ast);
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return (typeof value === "object" && value !== null) || typeof value === "function";
+}
+
+function describe(value: unknown): string {
+  if (typeof value === "number") return `the number ${value}`;
+  if (typeof value !== "object" || value === null) return `a ${typeof value}`;
+  const name = Object.getPrototypeOf(value)?.constructor?.name;
+  return name && name !== "Object"
+    ? `a ${name}`
+    : "an object holding values that are not constants";
+}
+
+/**
+ * One document for every schema item. Each exported schema becomes a named reference, so a
+ * schema used inside another one points at it instead of being copied.
+ */
+function toDocument(
+  schemas: ReadonlyArray<{ readonly name: string; readonly schema: Schema.Top }>,
+  unnamed: ReadonlyArray<SchemaAST.AST>,
+): {
+  readonly representations: ReadonlyArray<unknown>;
+  readonly references: Record<string, unknown>;
+} {
+  const recorded = wireForm();
+  const [first, ...rest] = [...schemas.map((entry) => entry.schema.ast), ...unnamed].map(recorded);
+  if (first === undefined) return { representations: [], references: {} };
+  const exported = new Map<SchemaAST.AST, string>();
+  for (const { name, schema } of schemas) {
+    const ast = recorded(schema.ast);
+    if (ownsNode(ast) && !exported.has(ast)) exported.set(ast, name);
+  }
+  const document = SchemaRepresentation.toRepresentations([first, ...rest], {
+    referencePolicy: ({ ast, identifier }) => identifier ?? exported.get(ast),
+  });
+  return SchemaRepresentation.toJsonMultiDocument(document) as {
+    representations: Array<unknown>;
+    references: Record<string, unknown>;
+  };
+}
+
+/** The keys of `broken` that `root` reaches, other than itself. */
+function brokenReached(
+  root: SchemaAST.AST,
+  broken: ReadonlyMap<SchemaAST.AST, unknown>,
+): Array<SchemaAST.AST> {
+  const found: Array<SchemaAST.AST> = [];
+  const seen = new Set<unknown>();
+  const visit = (value: unknown): void => {
+    if (typeof value !== "object" || value === null || seen.has(value)) return;
+    seen.add(value);
+    if (value !== root && broken.has(value as SchemaAST.AST)) found.push(value as SchemaAST.AST);
+    for (const [key, child] of Object.entries(value)) if (key !== "annotations") visit(child);
+  };
+  visit(root);
+  return found;
+}
+
+/**
+ * Why Effect cannot write a schema's document, if it cannot. A filter made from a JavaScript
+ * function has no representation, so neither has any schema that uses it.
+ */
+function jsonProblem(schema: Schema.Top): string | undefined {
+  let ast: SchemaAST.AST;
+  try {
+    ast = wireForm()(schema.ast);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  try {
+    SchemaRepresentation.toJsonMultiDocument(SchemaRepresentation.toRepresentations([ast]));
+    return undefined;
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error);
+    const at = /at (\[.*\])/.exec(text)?.[1] ?? "";
+    if (/\["checks"\]\[\d+\]\["representation"\]/.test(at)) {
+      const where = [...at.matchAll(/\["([^"]+)"\]/g)]
+        .map((match) => match[1]!)
+        .filter(
+          (key) =>
+            ![
+              "representations",
+              "references",
+              "checks",
+              "representation",
+              "propertySignatures",
+              "type",
+              "name",
+              "value",
+            ].includes(key),
+        );
+      return `uses a JavaScript filter function${where.length > 0 ? ` (in ${where.join(".")})` : ""}`;
+    }
+    if (at.endsWith('["representation"]'))
+      return "encodes through a custom declaration (`Schema.declare`) with no JSON form, so Rust cannot know its wire form. Fix: give it a `toCodecJson` annotation, or encode it with Schema's built-in transformations";
+    return `has no Effect schema document: ${text.split("\n")[0]}`;
+  }
+}
+
+// Effect's bare keywords (`Schema.String`, ...) are shared by every schema built on them.
+const KEYWORDS = new Set([
+  "String",
+  "Number",
+  "Boolean",
+  "BigInt",
+  "Symbol",
+  "Unknown",
+  "Any",
+  "Never",
+  "Null",
+  "Undefined",
+  "Void",
+  "ObjectKeyword",
+]);
+
+/**
+ * Whether naming a reference after this export names only it. `toRepresentations` keys references
+ * by the encoded end of a schema, which a transformation shares with whatever it decodes from,
+ * and a bare keyword shares with every schema.
+ */
+function ownsNode(ast: SchemaAST.AST): boolean {
+  if (ast.encoding !== undefined) return false;
+  return !(KEYWORDS.has(ast._tag) && ast.checks === undefined && ast.annotations === undefined);
+}
+
+function reachability(graph: ReadonlyMap<string, ReadonlyArray<string>>) {
+  const memo = new Map<string, Set<string>>();
+  const reachable = (from: string): Set<string> => {
+    let seen = memo.get(from);
+    if (seen) return seen;
+    seen = new Set();
+    memo.set(from, seen);
+    const stack = [...(graph.get(from) ?? [])];
+    while (stack.length > 0) {
+      const next = stack.pop()!;
+      if (seen.has(next)) continue;
+      seen.add(next);
+      stack.push(...(graph.get(next) ?? []));
+    }
+    return seen;
+  };
+  return (from: string, to: string) => reachable(from).has(to);
+}
+
+/**
+ * The TypeScript files of the configured packages that their exports reach. Only esbuild runs
+ * here; other packages stay external so nothing outside the packages is read.
+ */
+async function firstPartyFiles(
+  entries: ReadonlyArray<string>,
+  packages: ReadonlyArray<PackageInfo>,
+): Promise<Array<string>> {
+  const result = await build({
+    entryPoints: [...entries],
+    bundle: true,
+    write: false,
+    metafile: true,
+    packages: "external",
+    platform: "node",
+    format: "esm",
+    logLevel: "silent",
+    outdir: "rsfx-discover",
+    absWorkingDir: process.cwd(),
+  });
+  const files = new Set(entries);
+  for (const input of Object.keys(result.metafile.inputs)) {
+    const path = resolve(process.cwd(), input);
+    if (SOURCE.test(path) && packages.some((pkg) => path.startsWith(pkg.dir + sep)))
+      files.add(path);
+  }
+  return [...files].sort();
+}
+
+function readPackage(dir: string, watched: Set<string>): PackageInfo {
+  const path = join(dir, "package.json");
+  if (!existsSync(path)) throw new Error(`${dir} has no package.json`);
+  const json = JSON.parse(readFileSync(path, "utf8")) as {
+    name?: string;
+    exports?: unknown;
+    main?: string;
+  };
+  if (!json.name) throw new Error(`${path} has no "name"`);
+  const exports: Record<string, string> = {};
+  const map = exportMap(json.exports ?? json.main);
+  for (const [subpath, target] of Object.entries(map)) {
+    const file = pickTarget(target);
+    if (file === undefined) continue;
+    if (subpath.includes("*")) {
+      for (const [match, path] of expandPattern(dir, file, watched))
+        exports[subpath.replace("*", match)] = path;
+    } else if (SOURCE.test(file) && !NOT_SOURCE.test(file) && existsSync(join(dir, file))) {
+      exports[subpath] = normalize(file);
+    }
+  }
+  return { name: json.name, dir, exports };
+}
+
+function exportMap(exports: unknown): Record<string, unknown> {
+  if (typeof exports === "string" || Array.isArray(exports)) return { ".": exports };
+  if (!isObject(exports)) return {};
+  return Object.keys(exports).every((key) => key.startsWith(".")) ? exports : { ".": exports };
+}
+
+/** The file an export target resolves to, preferring TypeScript sources as `CONDITIONS` reads. */
+function pickTarget(target: unknown): string | undefined {
+  if (typeof target === "string") return target;
+  if (Array.isArray(target)) return target.map(pickTarget).find((file) => file !== undefined);
+  if (!isObject(target)) return undefined;
+  let fallback: string | undefined;
+  for (const [condition, value] of Object.entries(target)) {
+    if (!CONDITIONS.has(condition)) continue;
+    const file = pickTarget(value);
+    if (file === undefined) continue;
+    if (SOURCE.test(file) && !NOT_SOURCE.test(file)) return file;
+    fallback ??= file;
+  }
+  return fallback;
+}
+
+/**
+ * Files an export pattern such as `./src/*.ts` matches, with what `*` stands for. Adds each
+ * directory it reads to `watched`, except one holding `node_modules`, which cargo would rescan
+ * whole on every build.
+ */
+function expandPattern(
+  dir: string,
+  pattern: string,
+  watched: Set<string>,
+): Array<readonly [string, string]> {
+  const [prefix, suffix] = normalize(pattern).split("*") as [string, string];
+  const out: Array<readonly [string, string]> = [];
+  const walk = (relativeDir: string) => {
+    const absolute = join(dir, relativeDir);
+    if (!existsSync(absolute)) return;
+    const names = readdirSync(absolute);
+    if (!names.includes("node_modules")) watched.add(absolute);
+    for (const name of names) {
+      if (name === "node_modules") continue;
+      const path = relativeDir ? `${relativeDir}/${name}` : name;
+      if (statSync(join(dir, path)).isDirectory()) walk(path);
+      else if (
+        path.startsWith(prefix) &&
+        path.endsWith(suffix) &&
+        SOURCE.test(path) &&
+        !NOT_SOURCE.test(path)
+      )
+        out.push([path.slice(prefix.length, path.length - suffix.length), path]);
+    }
+  };
+  walk(dirname(`${prefix}x`) === "." ? "" : dirname(`${prefix}x`));
+  return out;
+}
+
+function normalize(file: string): string {
+  return file.replace(/^\.\//, "");
+}
+
+function packageRoot(file: string): string {
+  let dir = dirname(file);
+  while (!existsSync(join(dir, "package.json")) && dirname(dir) !== dir) dir = dirname(dir);
+  return dir;
+}

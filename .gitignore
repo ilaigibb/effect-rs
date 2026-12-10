@@ -6,3 +6,7 @@
 *.log
 .DS_Store
 Thumbs.db
+/.test-repos
+/packages/codegen/test/.generated
+/packages/codegen/dist
+/packages/vitest/dist

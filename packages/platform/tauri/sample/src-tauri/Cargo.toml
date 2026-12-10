@@ -1,0 +1,22 @@
+[package]
+name = "rsfx-platform-tauri-sample"
+version = "0.0.0"
+edition = "2024"
+publish = false
+# Built in the plugin's workspace, so it shares the plugin's target.
+workspace = "../.."
+
+[dependencies]
+futures-util = "0.3"
+rsfx = { path = "../../../../effect" }
+rsfx-platform-tauri = { path = "../.." }
+tauri = "2.11"
+tokio = { version = "1", features = ["time"] }
+
+[build-dependencies]
+tauri-build = "2.5"
+
+# The Tauri guide's Rust example. It builds here, where Tauri is, and not in rsfx's workspace.
+[[example]]
+name = "ai-docs-app"
+path = "../../../../../ai-docs/src/80_guides/20_platform-tauri/01_app.rs"

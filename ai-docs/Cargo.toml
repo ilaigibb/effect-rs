@@ -1,0 +1,71 @@
+# The `.rs` examples in src/, which ai-docs/README.md describes. Each is an `[[example]]` so
+# `cargo check --all-targets` compiles it, and `node scripts/ai-docgen.ts` fails on one that isn't.
+[package]
+name = "ai-docs"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[features]
+# What `@rsfx/vitest` needs: a test drives `rsfx::clock` and waits until the program is idle.
+testing = ["rsfx/testing"]
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+rsfx = { path = "../packages/effect", features = ["websocket", "http", "sql-sqlite"] }
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
+tokio = { workspace = true, features = ["full"] }
+tracing.workspace = true
+
+[dev-dependencies]
+rsfx = { path = "../packages/effect", features = ["roundtrip"] }
+
+[[example]]
+name = "contracts-import"
+path = "src/10_contracts/02_import.rs"
+
+[[example]]
+name = "rpc-server"
+path = "src/20_rpc-server/01_server.rs"
+
+[[example]]
+name = "rpc-client"
+path = "src/21_rpc-client/01_client.rs"
+
+[[example]]
+name = "errors-middleware"
+path = "src/22_errors/02_middleware.rs"
+
+[[example]]
+name = "streams"
+path = "src/23_streams/01_streams.rs"
+
+[[example]]
+name = "tracing"
+path = "src/30_tracing/01_tracing.rs"
+
+[[example]]
+name = "fibers"
+path = "src/31_concurrency/01_fibers.rs"
+
+[[test]]
+name = "roundtrip"
+path = "src/40_testing/10_roundtrip.rs"
+
+[[example]]
+name = "transports"
+path = "src/50_http/01_transports.rs"
+
+[[example]]
+name = "schema-derive"
+path = "src/11_schema/01_derive.rs"
+
+[[example]]
+name = "sql-repository"
+path = "src/80_guides/10_sql/01_repository.rs"

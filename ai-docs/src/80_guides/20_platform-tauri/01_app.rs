@@ -1,0 +1,54 @@
+//! @title The app's Rust
+//!
+//! The app's own RPC group, imported from TypeScript and served to its windows by the `rsfx`
+//! plugin, next to the services behind `TauriServices.layer`. No Tauri command, no `invoke`.
+//! These guide examples use the sample app's contract, `SampleRpcs`.
+use std::time::Duration;
+
+use futures_util::stream;
+use rsfx::import;
+use rsfx::rpc::{RpcContext, RpcServer};
+use rsfx_platform_tauri::CallerWindow;
+
+import!({ SampleRpcs } from "@rsfx/platform-tauri-sample/contract");
+
+use sample_rpcs::*;
+
+fn server() -> RpcServer {
+    RpcServer::builder::<SampleRpcs>()
+        .handle(|Greet { name }, context: RpcContext| async move {
+            // Which window called. A dev browser tab is no window, so it has none.
+            let from = match context.client().get::<CallerWindow>() {
+                Some(CallerWindow(label)) => format!("the window {label}"),
+                None => "a browser tab".to_owned(),
+            };
+            Ok(format!("Hello, {name}, from {from}"))
+        })
+        // Closing the page, or interrupting the stream in Effect, drops this stream.
+        .handle_stream(|_: Ticks, _| {
+            stream::unfold(0.0, |tick| async move {
+                rsfx::clock::sleep(Duration::from_secs(1)).await;
+                Some((Ok(TicksSuccess(tick + 1.0)), tick + 1.0))
+            })
+        })
+        // A path the page shows through `FileUrls`, which serves local files to `<img src>`.
+        .handle(|_: Logo, _| async {
+            Ok(concat!(env!("CARGO_MANIFEST_DIR"), "/icons/icon.png").to_owned())
+        })
+        .build()
+        .expect("a handler for each of SampleRpcs")
+}
+
+fn main() {
+    // `rsfx_platform_tauri::init(server())` with the defaults, or the `Builder` to change them.
+    let rsfx = rsfx_platform_tauri::Builder::new(server())
+        // The localhost port that serves a dev browser tab, in debug builds only.
+        .dev_port(1430)
+        // A second launch hands its arguments to this one, as `AppEvents.openedAgain`.
+        .single_instance(true)
+        .build();
+    tauri::Builder::default()
+        .plugin(rsfx)
+        .run(tauri::generate_context!())
+        .expect("the app runs");
+}
