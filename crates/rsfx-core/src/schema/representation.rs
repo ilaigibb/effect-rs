@@ -597,6 +597,19 @@ impl Representation {
             .or_else(on_check)
     }
 
+    /// The schema under this node's fallback or default. rsfx's export holds it in a union of
+    /// one, so a named schema stays one type; any other node is its own.
+    pub fn held(&self) -> &Representation {
+        match self {
+            Self::Union { types, checks, .. }
+                if types.len() == 1 && checks.is_empty() && self.decoding().is_some() =>
+            {
+                &types[0]
+            }
+            _ => self,
+        }
+    }
+
     /// This node without what [`Representation::decoding`] reads.
     pub fn without_decoding(&self) -> Representation {
         let mut node = self.clone();

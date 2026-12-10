@@ -275,12 +275,53 @@ impl Parser {
     /// schema, checks included, accepts it. `None` when the root is no union or no member accepts.
     pub fn union_member(&self, value: &Value) -> Option<usize> {
         let node = self.resolve(&self.document.representation).ok()?;
+        // Codegen makes the enum from the union a fallback holds.
+        let node = node.held();
         let Representation::Union { types, .. } = node else {
             return None;
         };
         self.candidates(node, value)
             .into_iter()
             .find(|&index| self.parse(&types[index], Some(value), Way::Decode).is_ok())
+    }
+
+    /// A parser for `node` that compiles only the references it reaches, so a schema it never
+    /// reaches cannot fail it.
+    #[cfg(feature = "codegen")]
+    pub(crate) fn reaching(
+        node: &Representation,
+        references: &References,
+    ) -> Result<Self, SchemaError> {
+        let mut reached = References::new();
+        let mut pending = vec![node.clone()];
+        while let Some(mut next) = pending.pop() {
+            next.for_each_reference(&mut |reference| {
+                if let Some(target) = references.get(reference)
+                    && !reached.contains_key(reference)
+                {
+                    reached.insert(reference.clone(), target.clone());
+                    pending.push(target.clone());
+                }
+            });
+        }
+        Parser::new(Document {
+            representation: node.clone(),
+            references: reached,
+        })
+    }
+
+    /// Whether Effect decodes a present `null` for the root as `undefined`, which only an
+    /// `Undefined` member takes, rather than as a value of the root's other members.
+    #[cfg(feature = "codegen")]
+    pub(crate) fn reads_null_as_undefined(&self) -> bool {
+        matches!(
+            self.parse(
+                &self.document.representation,
+                Some(&Value::Null),
+                Way::Decode
+            ),
+            Ok(Parsed::Undefined)
+        )
     }
 
     fn resolve<'n>(&'n self, node: &'n Representation) -> Result<&'n Representation, String> {
@@ -328,6 +369,13 @@ impl Parser {
             true => Ok(Parsed::Same),
             false => self.mismatch(node),
         }
+    }
+
+    /// Whether a key or element the encoded form may leave out is required once decoded: a
+    /// decoding default makes it so, and then a `catchDecoding` that leaves it out fails.
+    fn defaulted(&self, node: &Representation) -> bool {
+        self.resolve(node)
+            .is_ok_and(|node| node.decoding_default().is_some())
     }
 
     fn parse(
@@ -537,7 +585,7 @@ impl Parser {
                 let parsed = self.parse(&element.ty, items.get(index), way);
                 out.push(
                     index,
-                    element.is_optional,
+                    element.is_optional && !self.defaulted(&element.ty),
                     at(|| index_segment(index), parsed)?,
                 )?;
             }
@@ -556,7 +604,10 @@ impl Parser {
         let mut out = Items::new(items);
         for index in 0..end {
             let (item, optional) = match elements.get(index) {
-                Some(element) => (&element.ty, element.is_optional),
+                Some(element) => (
+                    &element.ty,
+                    element.is_optional && !self.defaulted(&element.ty),
+                ),
                 None if index >= tail => (&post[index - tail], false),
                 None => (rest_item, false),
             };
@@ -582,7 +633,7 @@ impl Parser {
             taken += usize::from(item.is_some());
             let parsed = at(|| quote(&key), self.parse(&property.ty, item, way))?;
             match (parsed, item) {
-                (Parsed::Missing, _) if !property.is_optional => {
+                (Parsed::Missing, _) if !property.is_optional || self.defaulted(&property.ty) => {
                     return at(|| quote(&key), invalid("Missing key"));
                 }
                 (Parsed::Missing, Some(_)) => changes.push((slot, None)),
@@ -1393,20 +1444,20 @@ fn is_bigint_string(text: &str) -> bool {
 /// Compares two decimal integer strings by value.
 pub(crate) fn compare_bigint(left: &str, right: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
-    let split = |text: &str| -> (bool, String) {
+    fn split(text: &str) -> (bool, &str) {
         let (negative, digits) = match text.strip_prefix('-') {
             Some(digits) => (true, digits),
             None => (false, text),
         };
         let digits = digits.trim_start_matches('0');
-        (negative && !digits.is_empty(), digits.to_string())
-    };
+        (negative && !digits.is_empty(), digits)
+    }
     let (left_negative, left_digits) = split(left);
     let (right_negative, right_digits) = split(right);
     let magnitude = left_digits
         .len()
         .cmp(&right_digits.len())
-        .then_with(|| left_digits.cmp(&right_digits));
+        .then_with(|| left_digits.cmp(right_digits));
     match (left_negative, right_negative) {
         (false, true) => Ordering::Greater,
         (true, false) => Ordering::Less,

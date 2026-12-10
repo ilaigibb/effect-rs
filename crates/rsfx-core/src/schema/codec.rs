@@ -5,8 +5,9 @@
 //! this struct), and embeds its schema as JSON in an [`Embedded`] document instead of building it
 //! in code. Serde reaches the codec through [`generated!`](crate::schema::generated), so generated
 //! types still work anywhere serde does. Acceptance stays with [`super::Parser`]: every way in
-//! (`schema::decode`, serde) runs it over the embedded schema first, so these decoders only shape
-//! values it accepted. Every way out checks the written JSON the same way.
+//! (`schema::decode`, serde) runs it over the embedded schema first, so these decoders only read
+//! the value it gives, with fallbacks and defaults already in place and nothing to apply again.
+//! Every way out checks the written JSON the same way.
 
 use std::any::TypeId;
 use std::collections::BTreeMap;
@@ -88,7 +89,8 @@ impl Object {
         }
     }
 
-    /// `Schema.optional(T)`: a missing key and `null` (JSON's `undefined`) are both `None`.
+    /// `Schema.optional(T)` where `T` takes no `null`: a missing key and `null` (JSON's
+    /// `undefined`) are both `None`.
     pub fn optional<T: JsonCodec>(&mut self, key: &str) -> Option<Option<T>> {
         match self.entries.remove(key) {
             None | Some(Value::Null) => Some(None),
@@ -96,55 +98,13 @@ impl Object {
         }
     }
 
-    /// `Schema.optionalKey(T)`: only a missing key is `None`; a present `null` is `T`'s.
+    /// `Schema.optionalKey(T)`, or `Schema.optional(T)` where `T` takes `null`: only a missing
+    /// key is `None`; a present `null` is `T`'s.
     pub fn optional_key<T: JsonCodec>(&mut self, key: &str) -> Option<Option<T>> {
         match self.entries.remove(key) {
             None => Some(None),
             Some(json) => self.present(key, json),
         }
-    }
-
-    /// A required key under Effect's `catchDecoding`: a present value that fails to decode is
-    /// `fallback`'s instead. A missing key still fails, as in Effect.
-    pub fn required_caught<T: JsonCodec>(&mut self, key: &str, fallback: &str) -> Option<T> {
-        match self.entries.remove(key) {
-            Some(json) => match T::from_json(json) {
-                Ok(value) => Some(value),
-                Err(_) => self.present(key, recorded(fallback)).flatten(),
-            },
-            None => {
-                self.fail(at(invalid("Missing key"), &key_segment(key)));
-                None
-            }
-        }
-    }
-
-    /// An optional key under Effect's `catchDecoding`: a present value that fails to decode,
-    /// `null` included, is `fallback`'s instead, or leaves the key out when there is none.
-    pub fn optional_caught<T: JsonCodec>(
-        &mut self,
-        key: &str,
-        fallback: Option<&str>,
-    ) -> Option<Option<T>> {
-        let Some(json) = self.entries.remove(key) else {
-            return Some(None);
-        };
-        match (T::from_json(json), fallback) {
-            (Ok(value), _) => Some(Some(value)),
-            (Err(_), Some(fallback)) => self.present(key, recorded(fallback)),
-            (Err(_), None) => Some(None),
-        }
-    }
-
-    /// A key under Effect's `withDecodingDefault` or `withDecodingDefaultKey`: a missing key
-    /// decodes `default` instead. A `null` Effect reads as missing never gets here: the parser
-    /// already put the default in.
-    pub fn defaulted<T: JsonCodec>(&mut self, key: &str, default: &str) -> Option<T> {
-        let json = match self.entries.remove(key) {
-            None => recorded(default),
-            Some(json) => json,
-        };
-        self.present(key, json).flatten()
     }
 
     fn present<T: JsonCodec>(&mut self, key: &str, json: Value) -> Option<Option<T>> {
@@ -193,12 +153,6 @@ impl Object {
         self.error
             .unwrap_or_else(|| invalid("Expected an object of this shape"))
     }
-}
-
-/// A value rsfx recorded from Effect (a `catchDecoding` fallback or a decoding default), which
-/// generated code holds as JSON text.
-pub fn recorded(text: &str) -> Value {
-    serde_json::from_str(text).expect("rsfx records values as valid JSON")
 }
 
 /// An empty struct: like Effect's `Struct({})`, it takes any value but `null`.

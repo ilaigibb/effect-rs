@@ -1,10 +1,12 @@
 // Rust's schema parser against real Effect: for each schema and JSON text, Rust takes the value
 // exactly when Effect's `toCodecJson` codec does, decoding what arrives and encoding what Rust
 // sends. A decoded value reaches serde as Effect's decoded value encodes again. The text is the
-// same on both sides, so `1.0` and `-0` reach Rust as written.
+// same on both sides, so `1.0` and `-0` reach Rust as written. Then each schema's generated Rust
+// type decodes the same text through serde and writes it back, which must match Effect too.
 
-import { execFileSync } from "node:child_process";
-import { resolve } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { Effect, Exit, Schema, type SchemaAST } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { toExport } from "../src/codegen/document.ts";
@@ -38,6 +40,9 @@ const Defaulted = Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("
 const LenientOpens = Schema.NullOr(Schema.Struct({ openedAt: Schema.Finite })).pipe(
   Schema.catchDecoding(() => Effect.succeedSome(null)),
 );
+
+const NamedX = Schema.Struct({ x: Schema.String }).annotate({ identifier: "NamedX" });
+class ClassX extends Schema.Class<ClassX>("ClassX")({ x: Schema.String }) {}
 
 const cases: Record<string, ReadonlyArray<Case>> = {
   isBase64Url: text(Schema.isBase64Url(), "a", "abcde", "ab=", "abc", "ab==", "abcd"),
@@ -322,6 +327,64 @@ const cases: Record<string, ReadonlyArray<Case>> = {
       json: "[]",
     },
   ],
+  // `catchDecoding` around `optional(T)` never sees `null`: its `undefined` member takes it.
+  catchAroundOptional: ['{"k": null}', '{"k": 1}', '{"k": "x"}', "{}"].flatMap((json) => [
+    {
+      schema: Schema.Struct({
+        k: Schema.optional(Schema.String).pipe(
+          Schema.catchDecoding(() => Effect.succeedSome("fallback")),
+        ),
+      }),
+      json,
+    },
+    {
+      schema: Schema.Struct({
+        k: Schema.optional(
+          Schema.String.pipe(Schema.catchDecoding(() => Effect.succeedSome("fallback"))),
+        ),
+      }),
+      json,
+    },
+  ]),
+  // `optional(T)` keeps a present `null` as `T`'s when `T` takes it, and as `undefined` otherwise.
+  optionalNull: ['{"a": null}', "{}"].flatMap((json) =>
+    [
+      Schema.Unknown,
+      Schema.Json,
+      Schema.Null,
+      Schema.NullOr(Schema.String),
+      Schema.NullOr(Schema.Number).check(Schema.isFinite()),
+      Schema.Union([Schema.Undefined, Schema.Null]),
+    ].map((a) => ({ schema: Schema.Struct({ a: Schema.optional(a) }), json })),
+  ),
+  // A default's key is required once decoded, so a fallback of nothing fails as a missing key.
+  defaultThenAbsent: [
+    ...['{"a": 1}', '{"a": "x"}', "{}", '{"a": null}'].map((json) => ({
+      schema: Schema.Struct({
+        a: Schema.String.pipe(
+          Schema.withDecodingDefault(Effect.succeed("d")),
+          Schema.catchDecoding(() => Effect.succeedNone),
+        ),
+      }),
+      json,
+    })),
+    ...["[1]", '["x"]', "[]"].map((json) => ({
+      schema: Schema.Tuple([
+        Schema.String.pipe(
+          Schema.withDecodingDefaultKey(Effect.succeed("d")),
+          Schema.catchDecoding(() => Effect.succeedNone),
+        ),
+      ]),
+      json,
+    })),
+  ],
+  // A default of `undefined` decodes to `undefined`.
+  undefinedDefault: ["{}", '{"a": null}'].map((json) => ({
+    schema: Schema.Struct({
+      a: Schema.Undefined.pipe(Schema.withDecodingDefault(Effect.succeed(undefined))),
+    }),
+    json,
+  })),
   // A node's checks see its decoded value: excess and unmatched keys dropped, fallbacks and
   // defaults applied.
   decodedChecks: [
@@ -362,6 +425,28 @@ const cases: Record<string, ReadonlyArray<Case>> = {
       json: '["", "x"]',
     },
   ],
+  // A named schema or class under `catchDecoding` stays the one type it is elsewhere.
+  namedCatch: ['{"a": {"x": "a"}, "b": 1}', '{"a": {"x": "a"}, "b": {"x": "b"}}'].map((json) => ({
+    schema: Schema.Struct({
+      a: NamedX,
+      b: NamedX.pipe(Schema.catchDecoding(() => Effect.succeedSome({ x: "f" }))),
+    }),
+    json,
+  })),
+  classCatch: ['{"a": {"x": "a"}, "b": 1}', '{"a": {"x": "a"}, "b": {"x": "b"}}'].map((json) => ({
+    schema: Schema.Struct({
+      a: ClassX,
+      b: ClassX.pipe(Schema.catchDecoding(() => Effect.succeedSome(new ClassX({ x: "f" })))),
+    }),
+    json,
+  })),
+  // `NullOr(Null)` is `null`, and a union of nothing takes nothing, as `Never` does.
+  emptyUnion: [
+    { schema: Schema.Struct({ a: Schema.NullOr(Schema.Null) }), json: '{"a": null}' },
+    { schema: Schema.Struct({ a: Schema.NullOr(Schema.Null) }), json: '{"a": 1}' },
+    { schema: Schema.Struct({ a: Schema.Union([]) }), json: '{"a": 1}' },
+    { schema: Schema.Union([]), json: "1" },
+  ],
 };
 
 /** What a codec makes of a value: `undefined` when it rejects it, else the JSON text it hands on. */
@@ -400,16 +485,148 @@ function effectTakes({ schema, json, encode }: Case): Outcome {
       ? JSON.stringify(value)
       : undefined;
   }
-  const decoded = Schema.decodeUnknownExit(codec)(value);
-  if (Exit.isFailure(decoded)) return undefined;
-  const encoded = Schema.encodeUnknownExit(codec)(decoded.value);
-  return Exit.isSuccess(encoded) ? JSON.stringify(encoded.value) : undefined;
+  return effectAnswers({ schema, json })[0];
 }
 
-describe("Rust's parser takes what Effect takes", () => {
-  const all = Object.entries(cases).flatMap(([name, list]) =>
-    list.map((entry) => ({ name, ...entry })),
+/**
+ * Effect's decode of a value, encoded again, and what Rust may write instead: Rust's `Option<T>`
+ * leaves out a key Effect decoded as `undefined` (a known, chosen gap).
+ */
+function effectAnswers({ schema, json }: Case): ReadonlyArray<Outcome> {
+  const codec = Schema.toCodecJson(schema as Schema.Codec<unknown, unknown>);
+  const decoded = Schema.decodeUnknownExit(codec)(JSON.parse(json));
+  if (Exit.isFailure(decoded)) return [undefined];
+  const write = (value: unknown) => {
+    const encoded = Schema.encodeUnknownExit(codec)(value);
+    return Exit.isSuccess(encoded) ? JSON.stringify(encoded.value) : undefined;
+  };
+  const missing = write(withoutUndefinedKeys(decoded.value));
+  return missing === undefined ? [write(decoded.value)] : [write(decoded.value), missing];
+}
+
+function withoutUndefinedKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutUndefinedKeys);
+  if (typeof value !== "object" || value === null) return value;
+  if (Object.getPrototypeOf(value) !== Object.prototype) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, item]) => item !== undefined)
+      .map(([key, item]) => [key, withoutUndefinedKeys(item)]),
   );
+}
+
+const seam = join(root, "target", "rsfx-checks");
+const exe = process.platform === "win32" ? ".exe" : "";
+
+/**
+ * What each decoded case's generated Rust type makes of its text through serde, written back
+ * through serde. `null` where rsfx generates no type: the generator refuses the schema loudly.
+ */
+function serdeTakes(all: ReadonlyArray<Case>): Array<Outcome | null> {
+  const units = all.flatMap(({ schema, encode }, index) =>
+    encode === true
+      ? []
+      : [{ unit: `c${index}`, index, export: toExport([{ name: "Checked", schema }]) }],
+  );
+  mkdirSync(seam, { recursive: true });
+  const input = join(seam, "generate.json");
+  writeFileSync(input, JSON.stringify(units));
+  const refused = new Set(
+    (
+      JSON.parse(
+        execFileSync(
+          "cargo",
+          [
+            "run",
+            "--quiet",
+            "-p",
+            "rsfx-cli",
+            "--example",
+            "eval_codegen",
+            "--",
+            input,
+            join(seam, "units"),
+          ],
+          { cwd: root, encoding: "utf8" },
+        ),
+      ) as Array<{ unit: string }>
+    ).map(({ unit }) => unit),
+  );
+  const generated = units.filter(({ unit }) => !refused.has(unit));
+  // Its own workspace, sharing the repo's lockfile and target folder so dependencies build once.
+  const manifest = `[package]
+name = "rsfx-checks-seam"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+rsfx-core = { path = ${JSON.stringify(join(root, "crates", "rsfx-core").replaceAll("\\", "/"))} }
+serde = "1"
+serde_json = "1"
+`;
+  const main = `extern crate rsfx_core as rsfx;
+use std::io::{BufRead, Write};
+
+${generated.map(({ unit }) => `#[path = "../units/${unit}.rs"]\nmod ${unit};`).join("\n")}
+
+fn run<T: serde::Serialize + serde::de::DeserializeOwned>(text: &str) -> Option<String> {
+    serde_json::to_string(&serde_json::from_str::<T>(text).ok()?).ok()
+}
+
+fn main() {
+    let mut out = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let request: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let text = request["json"].as_str().unwrap();
+        let result = match request["unit"].as_str().unwrap() {
+${generated.map(({ unit }) => `            "${unit}" => run::<${unit}::Checked>(text),`).join("\n")}
+            _ => unreachable!(),
+        };
+        writeln!(out, "{}", serde_json::json!({ "ok": result })).unwrap();
+    }
+}
+`;
+  mkdirSync(join(seam, "src"), { recursive: true });
+  for (const [path, text] of [
+    ["Cargo.toml", manifest],
+    [join("src", "main.rs"), main],
+  ] as const) {
+    const file = join(seam, path);
+    if (!existsSync(file) || readFileSync(file, "utf8") !== text) writeFileSync(file, text);
+  }
+  // Cargo prunes the copy to the seam's packages, so it never matches; a fresh copy keeps it current.
+  copyFileSync(join(root, "Cargo.lock"), join(seam, "Cargo.lock"));
+  const build = spawnSync("cargo", ["build", "--quiet"], {
+    cwd: seam,
+    encoding: "utf8",
+    env: { ...process.env, CARGO_TARGET_DIR: join(root, "target") },
+  });
+  if (build.status !== 0) throw new Error(`generated Rust does not compile:\n${build.stderr}`);
+  const lines = execFileSync(join(root, "target", "debug", `rsfx-checks-seam${exe}`), {
+    input:
+      generated
+        .map(({ unit, index }) => JSON.stringify({ unit, json: all[index]!.json }))
+        .join("\n") + "\n",
+    encoding: "utf8",
+  })
+    .trim()
+    .split("\n");
+  const out: Array<Outcome | null> = all.map(() => null);
+  generated.forEach(({ index }, line) => {
+    const { ok } = JSON.parse(lines[line]!) as { ok: string | null };
+    out[index] = ok ?? undefined;
+  });
+  return out;
+}
+
+const all = Object.entries(cases).flatMap(([name, list]) =>
+  list.map((entry) => ({ name, ...entry })),
+);
+
+describe("Rust's parser takes what Effect takes", () => {
   let rust: Array<Outcome>;
 
   it.each(Object.keys(cases))(
@@ -426,5 +643,28 @@ describe("Rust's parser takes what Effect takes", () => {
       expect(differences).toEqual([]);
     },
     600_000,
+  );
+});
+
+// A known gap: Effect's `Struct({})` keeps any value but null whole, and the generated empty
+// struct writes `{}`. Holding the value would cost every empty payload its plain `Foo {}`.
+const SERDE_KNOWN = new Set(["emptyStruct"]);
+
+describe("generated Rust types decode through serde as Effect does", () => {
+  let rust: Array<Outcome | null>;
+
+  it.each(Object.keys(cases).filter((name) => !SERDE_KNOWN.has(name)))(
+    "%s",
+    (name) => {
+      rust ??= serdeTakes(all);
+      const differences = all
+        .map((entry, index) => ({ ...entry, rust: rust[index] }))
+        .filter((entry) => entry.name === name && entry.rust !== null)
+        .map((entry) => ({ ...entry, effect: effectAnswers(entry) }))
+        .filter((entry) => !entry.effect.includes(entry.rust!))
+        .map(({ json, effect, rust }) => `decode ${json}: Effect ${effect[0]}, Rust ${rust}`);
+      expect(differences).toEqual([]);
+    },
+    900_000,
   );
 });
