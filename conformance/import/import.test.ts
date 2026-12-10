@@ -19,7 +19,12 @@ import { calls, LOCKED, runCalls, runMixedCalls, SEEDED, UNKNOWN, type Line } fr
 
 const workspace = import.meta.dirname;
 const exe = process.platform === "win32" ? ".exe" : "";
-const env = { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? "2" };
+// The assertions read cargo's text, which CI colors with CARGO_TERM_COLOR=always.
+const env = {
+  ...process.env,
+  CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? "2",
+  CARGO_TERM_COLOR: "never",
+};
 
 const cargo = (args: ReadonlyArray<string>) =>
   spawnSync("cargo", args, { cwd: workspace, env, encoding: "utf8" });

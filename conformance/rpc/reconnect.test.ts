@@ -41,10 +41,10 @@ interface RustLine {
   readonly result?: Outcome;
 }
 
-/** The Rust client, in the conformance_client example, driven over stdin. */
+/** The Rust client, in the rpc_conformance_client example, driven over stdin. */
 const startRust = async (serialization: SerializationName, url: string) => {
   buildRust();
-  const child = spawn(rustExample("conformance_client"), [serialization, url], {
+  const child = spawn(rustExample("rpc_conformance_client"), [serialization, url], {
     stdio: ["pipe", "pipe", "ignore"],
   });
   const results = new Map<number, (result: Outcome) => void>();
@@ -57,6 +57,7 @@ const startRust = async (serialization: SerializationName, url: string) => {
     else if ("chunk" in message) chunks.get(message.id)?.();
     else if (message.result) results.get(message.id)?.(message.result);
   });
+  child.once("error", ready.reject);
   child.once("exit", (code) => ready.reject(new Error(`the Rust client exited with ${code}`)));
   await ready.promise;
   let next = 0;
