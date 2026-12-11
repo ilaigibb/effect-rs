@@ -252,14 +252,9 @@ impl Parser {
     }
 
     /// Checks a JSON value Rust is about to send against the document's root representation, as
-    /// Effect's encoder checks it, and gives it as Effect writes it: dates take Effect's spelling,
-    /// which serde's own (chrono's) does not always match. `catchDecoding` only ever stands in for
-    /// what arrives, and no key is dropped.
-    pub fn encode(&self, value: Value) -> Result<Value, SchemaError> {
-        match report(self.parse(&self.document.representation, Some(&value), Way::Encode))? {
-            Parsed::Changed(changed) => Ok(changed),
-            _ => Ok(value),
-        }
+    /// Effect's encoder checks it: `catchDecoding` only ever stands in for what arrives.
+    pub fn validate(&self, value: &Value) -> Result<(), SchemaError> {
+        report(self.parse(&self.document.representation, Some(value), Way::Encode)).map(drop)
     }
 
     /// Effect's decoded form of an accepted value, as it encodes again: keys the schema does not
@@ -601,7 +596,7 @@ impl Parser {
                     invalid("Expected no excess property"),
                 );
             }
-            return Ok(out.finish());
+            return Ok(out.finish(way));
         };
         // As Effect's parser walks a tuple with a rest: `post` takes the last items.
         let tail = fixed.max(len.saturating_sub(post.len()));
@@ -619,7 +614,7 @@ impl Parser {
             let parsed = self.parse(item, items.get(index), way);
             out.push(index, optional, at(|| index_segment(index), parsed)?)?;
         }
-        Ok(out.finish())
+        Ok(out.finish(way))
     }
 
     fn objects(
@@ -675,11 +670,7 @@ impl Parser {
                 }
             }
         }
-        // Encoding respells values, and keeps every key.
-        if way == Way::Encode {
-            changes.retain(|(_, change)| change.is_some());
-        }
-        if changes.is_empty() {
+        if changes.is_empty() || way == Way::Encode {
             return Ok(Parsed::Same);
         }
         // The same walk again, taking each slot's change or the input's value.
@@ -802,19 +793,9 @@ impl Parser {
                 "Expected a valid Base64 string",
             ),
             "effect/schema/DateTimeUtc" | "effect/schema/Date" => {
-                let text = value.as_str();
-                let canonical = match way {
-                    // chrono spells a year outside 0 to 9999 in a form `Date` cannot read.
-                    Way::Encode => text.and_then(|text| {
-                        canonical_date(text).or_else(|| {
-                            let date = text.parse::<chrono::DateTime<chrono::Utc>>().ok()?;
-                            Some(Some(iso(date.timestamp_millis())?))
-                        })
-                    }),
-                    _ => text.and_then(canonical_date),
-                };
-                match canonical {
+                match value.as_str().and_then(canonical_date) {
                     Some(None) => Ok(Parsed::Same),
+                    Some(Some(_)) if way == Way::Encode => Ok(Parsed::Same),
                     Some(Some(canonical)) => Ok(Parsed::Changed(canonical)),
                     None => invalid("Expected a valid date string"),
                 }
@@ -830,7 +811,7 @@ impl Parser {
                     let parsed = self.parse(item, Some(value), way);
                     out.push(index, false, at(|| index_segment(index), parsed)?)?;
                 }
-                Ok(out.finish())
+                Ok(out.finish(way))
             }
             "effect/schema/ReadonlyMap" => {
                 let Some(entries) = value.as_array() else {
@@ -852,9 +833,9 @@ impl Parser {
                         let parsed = at(|| index_segment(index), parsed)?;
                         at(|| index_segment(index), entry_out.push(side, false, parsed))?;
                     }
-                    out.push(index, false, entry_out.finish())?;
+                    out.push(index, false, entry_out.finish(way))?;
                 }
-                Ok(out.finish())
+                Ok(out.finish(way))
             }
             "effect/schema/URL" => {
                 same(value.as_str().is_some_and(looks_like_url), "Expected a URL")
@@ -1183,10 +1164,10 @@ impl<'v> Items<'v> {
             .get_or_insert_with(|| input[..index.min(input.len())].to_vec())
     }
 
-    fn finish(self) -> Parsed {
-        match self.out {
-            Some(out) => Parsed::Changed(Value::Array(out)),
-            None => Parsed::Same,
+    fn finish(self, way: Way) -> Parsed {
+        match (self.out, way) {
+            (Some(out), Way::Decode | Way::DecodeDeclared) => Parsed::Changed(Value::Array(out)),
+            _ => Parsed::Same,
         }
     }
 }
@@ -1274,13 +1255,6 @@ fn canonical_date(text: &str) -> Option<Option<Value>> {
     let mut spelled = StackText::default();
     fmt::Write::write_fmt(&mut spelled, format_args!("{}", date_time::Iso(millis))).ok()?;
     Some((spelled.as_str() != text).then(|| Value::String(spelled.as_str().into())))
-}
-
-/// Epoch milliseconds as Effect spells them.
-fn iso(millis: i64) -> Option<Value> {
-    let mut spelled = StackText::default();
-    fmt::Write::write_fmt(&mut spelled, format_args!("{}", date_time::Iso(millis))).ok()?;
-    Some(Value::String(spelled.as_str().into()))
 }
 
 /// Text written without allocating, for the few short strings a parse compares.

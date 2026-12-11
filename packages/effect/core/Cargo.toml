@@ -58,9 +58,9 @@ sql-sqlite = ["sql", "sqlx/sqlite", "dep:sqlx-sqlite"]
 transport-tests = ["rpc", "tls", "websocket", "dep:quinn", "dep:rcgen"]
 
 [dependencies]
-# `Schema.DateTimeUtc` is chrono's `DateTime<Utc>`, and Effect's UUID is `uuid::Uuid`, so the
-# types an app already uses cross as they are. `serde` lets a derived type hold them.
-chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
+# `Schema.DateTimeUtc` wraps chrono's `DateTime<Utc>`, and Effect's UUID is `uuid::Uuid`, so
+# the types an app already uses cross with little or no change. `serde` lets a derived type hold a UUID.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 futures-core.workspace = true
 pin-project-lite = "0.2"
 regress = { version = "0.12", default-features = false, features = ["std", "utf16"] }

@@ -9,6 +9,7 @@ use rsfx::http::{Body, HttpClient};
 use rsfx::rpc::{
     RpcClient, RpcContext, RpcMiddleware, RpcSerialization, RpcServer, RpcServerOptions,
 };
+use rsfx::schema::DateTimeUtc;
 use tokio::sync::{Notify, mpsc};
 
 use super::contract::*;
@@ -167,6 +168,11 @@ pub fn server(options: RpcServerOptions) -> RpcServer {
             })
             .await;
             Ok("done".to_owned())
+        })
+        .handle(|Stamp, _| async move {
+            Ok(Stamped {
+                at: DateTimeUtc::from_timestamp_millis(1_796_983_200_000).unwrap(),
+            })
         })
         .handle(|Wait { key }, _| async move {
             wait(&key).await;

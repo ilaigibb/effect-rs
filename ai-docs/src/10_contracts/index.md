@@ -19,5 +19,6 @@ group with such an RPC imports too: clients call the rest, and a server's
 `build` names what it cannot serve.
 
 Dates and UUIDs come as the types Rust code already uses: `Schema.DateTimeUtc`
-is chrono's `DateTime<Utc>` (`rsfx::schema::DateTimeUtc` names it), and a string
-checked with `Schema.isUUID()` is `uuid::Uuid` (`rsfx::schema::Uuid`).
+is `rsfx::schema::DateTimeUtc`, chrono's `DateTime<Utc>` wrapped so its serde
+writes what Effect writes (`From` converts either way, and it derefs to chrono's),
+and a string checked with `Schema.isUUID()` is `uuid::Uuid` (`rsfx::schema::Uuid`).

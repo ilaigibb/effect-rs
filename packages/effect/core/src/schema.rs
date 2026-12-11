@@ -369,7 +369,8 @@ fn union_member(id: TypeId, document: fn() -> Document, value: &Value) -> Option
 }
 
 fn validated(id: TypeId, document: fn() -> Document, json: Value) -> Result<Value, SchemaError> {
-    cached_parser(id, document)?.encode(json)
+    cached_parser(id, document)?.validate(&json)?;
+    Ok(json)
 }
 
 #[cfg(test)]

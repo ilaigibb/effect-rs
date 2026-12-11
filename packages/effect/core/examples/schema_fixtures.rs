@@ -147,7 +147,7 @@ fn main() {
                     Err(error) => serde_json::json!({ "unsupported": error.to_string() }),
                     Ok(parser) => {
                         let result = match request["encode"].as_bool() == Some(true) {
-                            true => parser.encode(value),
+                            true => parser.validate(&value).map(|()| value),
                             false => parser.decode(value),
                         };
                         match result {

@@ -1,5 +1,5 @@
 {
-  "description": "Unary success: a struct, JS number formatting, void as null, and a string request id.",
+  "description": "Unary success: a struct, JS number formatting, void as null, a whole-second date as Effect writes it, and a string request id.",
   "steps": [
     {
       "send": {
@@ -58,8 +58,17 @@
       }
     },
     {
+      "send": {
+        "_tag": "Request",
+        "id": 6,
+        "tag": "Stamp",
+        "payload": null,
+        "headers": []
+      }
+    },
+    {
       "await": {
-        "exits": ["1", 2, 3, 4, 5]
+        "exits": ["1", 2, 3, 4, 5, 6]
       }
     }
   ]

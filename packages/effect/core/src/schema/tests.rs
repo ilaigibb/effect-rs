@@ -139,21 +139,22 @@ fn ready_made_types_use_effect_json_forms() {
     let bytes = Uint8Array(vec![1, 2, 255]);
     assert_eq!(schema::encode(&bytes).unwrap(), json!("AQL/"));
     let date: DateTimeUtc = schema::decode(json!("2020-01-01T00:00:00+02:00")).unwrap();
-    // chrono's serde writes `22:00:00Z`; Rust sends what Effect writes, through serde or not.
+    // Its own serde writes Effect's spelling, so values that never pass through `encode` (an RPC
+    // result, a payload) do too. chrono's would write `22:00:00Z`.
     assert_eq!(
-        schema::encode(&date).unwrap(),
+        serde_json::to_value(date).unwrap(),
         json!("2019-12-31T22:00:00.000Z")
     );
     assert_eq!(
-        schema::JsonCodec::to_json(&date),
+        schema::encode(&date).unwrap(),
         json!("2019-12-31T22:00:00.000Z")
     );
     // Effect's dates hold milliseconds, so finer digits are dropped on the way in and out.
     let fine: DateTimeUtc = schema::decode(json!("2020-01-01T00:00:00.123456Z")).unwrap();
     assert_eq!(fine.timestamp_subsec_nanos(), 123_000_000);
-    let finer = DateTimeUtc::from_timestamp(0, 123_456_789).unwrap();
+    let finer = DateTimeUtc::from(chrono::DateTime::from_timestamp(0, 123_456_789).unwrap());
     assert_eq!(
-        schema::encode(&finer).unwrap(),
+        serde_json::to_value(finer).unwrap(),
         json!("1970-01-01T00:00:00.123Z")
     );
     // chrono spells these years `-0001` and `+10000`, which `Date` cannot read.
@@ -162,14 +163,12 @@ fn ready_made_types_use_effect_json_forms() {
         (253_402_300_800_000, "+010000-01-01T00:00:00.000Z"),
     ] {
         let date = DateTimeUtc::from_timestamp_millis(millis).unwrap();
-        assert_eq!(schema::encode(&date).unwrap(), json!(effect));
+        assert_eq!(serde_json::to_value(date).unwrap(), json!(effect));
+        assert_eq!(
+            serde_json::from_value::<DateTimeUtc>(json!(effect)).unwrap(),
+            date
+        );
     }
-    // Inside a container too, which keeps everything else as serde wrote it.
-    let dates = vec![Some(date), None];
-    assert_eq!(
-        schema::encode(&dates).unwrap(),
-        json!(["2019-12-31T22:00:00.000Z", null])
-    );
     let id: schema::Uuid = schema::decode(json!("0F8FAD5B-D9CB-469F-A165-70867728950E")).unwrap();
     assert_eq!(
         schema::encode(&id).unwrap(),
