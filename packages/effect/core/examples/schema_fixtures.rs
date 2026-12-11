@@ -14,7 +14,7 @@ use std::io::BufRead;
 
 use rsfx::Redacted;
 use rsfx::schema::{
-    self, BigInt, DateTimeUtc, Export, Schema, StringInt, TaggedOption, Uint8Array,
+    self, BigInt, DateTimeUtc, Export, Schema, StringInt, TaggedOption, Uint8Array, Uuid,
 };
 use serde::{Deserialize, Serialize};
 
@@ -83,6 +83,7 @@ struct Tree {
 #[derive(Schema, Serialize, Deserialize)]
 struct Wire {
     when: DateTimeUtc,
+    id: Uuid,
     bytes: Uint8Array,
     big: BigInt,
     wide: StringInt<i64>,

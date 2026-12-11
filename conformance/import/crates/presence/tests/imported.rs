@@ -19,9 +19,10 @@ fn through_both(value: Value) -> (Result<Value, String>, Result<Value, String>) 
 
 #[test]
 fn the_imported_copy_keeps_the_rust_rules() {
+    // Millisecond precision, where chrono's spelling and Effect's agree.
     let status = json!({
         "type": "status_update",
-        "status": { "user_id": "a1B2c3D4", "profile_name": null, "last_update": "2026-12-11T10:00:00.000Z" },
+        "status": { "user_id": "a1B2c3D4", "profile_name": null, "last_update": "2026-12-11T10:00:00.250Z" },
     });
     let notice = json!({ "type": "notice", "text": "back soon", "expiresInSeconds": 60 });
     for value in [status, notice] {

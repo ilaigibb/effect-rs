@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::check::{
     is_between, is_between_big_int, is_greater_than_or_equal_to, is_int, is_max_code_points,
-    is_min_code_points,
+    is_min_code_points, is_uuid,
 };
 use super::date_time::DateTimeUtc;
 use super::representation::{Element, Keyword, Representation};
@@ -203,6 +203,14 @@ impl<T: Schema> Schema for Redacted<T> {
 impl Schema for DateTimeUtc {
     fn representation(_: &mut DocumentBuilder) -> Representation {
         Representation::declaration("effect/schema/DateTimeUtc", Vec::new())
+    }
+}
+
+/// `Schema.String.check(Schema.isUUID())`, Effect's UUID. `uuid` writes it in lowercase, so one
+/// Effect sent in uppercase comes back lowercase.
+impl Schema for uuid::Uuid {
+    fn representation(_: &mut DocumentBuilder) -> Representation {
+        with(Representation::string(), [is_uuid()])
     }
 }
 

@@ -931,7 +931,12 @@ impl<'a> Generator<'a> {
                         "strings with encoded content (Schema.fromJsonString and friends) have no Rust form yet",
                     );
                 }
-                "String".into()
+                // Effect's UUID, `Schema.String.check(Schema.isUUID())`. The embedded schema keeps
+                // its checks, so a versioned or further checked one is checked too.
+                match checks.iter().any(is_uuid) {
+                    true => "::rsfx::schema::Uuid".into(),
+                    false => "String".into(),
+                }
             }
             // The pattern is checked by the embedded schema.
             Representation::TemplateLiteral { .. } => "String".into(),
@@ -1081,6 +1086,10 @@ const RESERVED_TYPES: &[&str] = &[
 ];
 
 /// `Schema.Int` is `i64`; the opt-in small sizes are `Int` with exactly their range.
+fn is_uuid(check: &Check) -> bool {
+    matches!(check, Check::Filter { representation: Some(check), .. } if check.id == "effect/schema/isUUID")
+}
+
 fn number_type(checks: &[Check]) -> &'static str {
     let ids: Vec<&str> = checks
         .iter()
@@ -1523,6 +1532,27 @@ mod tests {
         assert_eq!(snake_case("HTTPServer"), "http_server");
         assert_eq!(pascal_case("user-id"), "UserId");
         assert_eq!(FieldNames::default().allocate("type"), "r#type");
+    }
+
+    #[test]
+    fn dates_and_uuids_are_chrono_and_uuid() {
+        let uuid = serde_json::json!({ "_tag": "Filter", "aborted": false,
+            "representation": { "id": "effect/schema/isUUID", "payload": { "version": 4 } } });
+        let document = document(serde_json::json!({
+            "representations": [{ "_tag": "Objects", "checks": [], "indexSignatures": [], "propertySignatures": [
+                { "name": { "type": "string", "value": "id" }, "isOptional": false, "isMutable": false,
+                  "type": { "_tag": "String", "checks": [uuid] } },
+                { "name": { "type": "string", "value": "at" }, "isOptional": false, "isMutable": false,
+                  "type": { "_tag": "Declaration", "representation": { "id": "effect/schema/DateTimeUtc", "payload": null }, "typeParameters": [], "checks": [] } }
+            ]}],
+            "references": {}
+        }));
+        let code = generate(&document, &["Event".into()]).unwrap();
+        assert!(code.contains("pub id: ::rsfx::schema::Uuid,"), "{code}");
+        assert!(
+            code.contains("pub at: ::rsfx::schema::DateTimeUtc,"),
+            "{code}"
+        );
     }
 
     #[test]

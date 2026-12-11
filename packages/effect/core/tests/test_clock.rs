@@ -10,5 +10,5 @@ use rsfx::schema::DateTimeUtc;
 fn date_time_now_follows_the_test_clock() {
     // SAFETY: nothing else in this binary reads the environment yet.
     unsafe { std::env::set_var("RSFX_TEST", "1") };
-    assert_eq!(DateTimeUtc::now().epoch_millis(), 0);
+    assert_eq!(DateTimeUtc::from(rsfx::clock::now()).timestamp_millis(), 0);
 }

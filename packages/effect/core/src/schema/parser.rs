@@ -1252,9 +1252,8 @@ fn canonical_bigint(text: &str) -> Option<Value> {
 /// differs from `text`, which is what Effect writes back.
 fn canonical_date(text: &str) -> Option<Option<Value>> {
     let millis = date_time::parse_millis(text)?;
-    let date = date_time::DateTimeUtc::from_epoch_millis(millis)?;
     let mut spelled = StackText::default();
-    fmt::Write::write_fmt(&mut spelled, format_args!("{date}")).ok()?;
+    fmt::Write::write_fmt(&mut spelled, format_args!("{}", date_time::Iso(millis))).ok()?;
     Some((spelled.as_str() != text).then(|| Value::String(spelled.as_str().into())))
 }
 

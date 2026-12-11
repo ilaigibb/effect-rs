@@ -69,6 +69,7 @@ const expected: Record<string, Schema.Top> = {
   Tree,
   Wire: Schema.Struct({
     when: Schema.DateTimeUtc,
+    id: Schema.String.check(Schema.isUUID()),
     bytes: Schema.Uint8Array,
     big: Schema.BigInt,
     wide: Schema.BigInt.check(
@@ -114,7 +115,28 @@ async function samples(schema: Schema.Top): Promise<Array<Json>> {
   const encode = Schema.encodeUnknownSync(Schema.toCodecJson(schema));
   return values
     .map((value) => encode(value) as Json)
-    .filter((json) => !hasLoneSurrogate(json) && !/"(NaN|-?Infinity)"/.test(JSON.stringify(json)));
+    .filter(
+      (json) =>
+        !hasLoneSurrogate(json) &&
+        !/"(NaN|-?Infinity)"/.test(JSON.stringify(json)) &&
+        // Known gap: chrono holds years -262143 to 262142 only, and its serde spells a year
+        // outside 0 to 9999 in a form JavaScript's Date cannot read.
+        !/"[+-]\d{6}-/.test(JSON.stringify(json)),
+    );
+}
+
+/** JSON as Effect reads it: a date by its instant, and a UUID whatever its case (`uuid` writes
+ * lowercase, a known gap). chrono's serde writes whole seconds without `.000`. */
+function asRead(json: Json): Json {
+  return JSON.parse(JSON.stringify(json), (_, value: unknown) =>
+    typeof value !== "string"
+      ? value
+      : /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+        ? value.toLowerCase()
+        : /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value)
+          ? new Date(value).toISOString()
+          : value,
+  ) as Json;
 }
 
 beforeAll(() => {
@@ -180,7 +202,7 @@ describe("Rust schemas in Effect", () => {
         entry.name === "User" && (entry.json as Record<string, Json>).nickname === null
           ? { ...(entry.json as object), nickname: undefined }
           : entry.json;
-      return deepEqual(JSON.parse(JSON.stringify(comparable)), back)
+      return deepEqual(asRead(comparable as Json), asRead(back))
         ? []
         : [`${entry.name}: ${JSON.stringify(entry.json)} came back as ${result.ok}`];
     });
@@ -204,10 +226,12 @@ describe("Rust schemas in Effect", () => {
       const rust = results[index]!.ok !== undefined;
       // Known gap: Effect parses dates with JavaScript's Date, which also takes informal forms
       // ("-1", "Jan 1") read in the host's timezone. Rust takes ISO 8601 only.
+      // Known gap: chrono holds years -262143 to 262142 only.
       if (
         entry.effect &&
         !rust &&
-        results[index]!.error!.startsWith("Expected a valid date string")
+        (results[index]!.error!.startsWith("Expected a valid date string") ||
+          results[index]!.error!.includes("input is out of range"))
       )
         return [];
       return rust === entry.effect

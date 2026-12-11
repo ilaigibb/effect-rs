@@ -37,7 +37,7 @@ const UNKNOWN: &str = "33333333-3333-4333-8333-333333333333";
 const CREATED: &str = "22222222-2222-4222-8222-222222222222";
 
 fn id(value: &str) -> TodoId {
-    TodoId(value.into())
+    TodoId(value.parse().expect("a UUID"))
 }
 
 fn seeded() -> Todo {
@@ -83,7 +83,7 @@ fn server() -> RpcServer {
     RpcServer::builder::<TodoRpcGroup>()
         .middleware(Auth)
         .handle(|TodosGet(TodoRef { id }), _| async move {
-            match id.0 == SEEDED {
+            match id.0.to_string() == SEEDED {
                 true => Ok(seeded()),
                 false => Err(TodosGetError::TodoNotFound(TodoNotFound { id })),
             }
@@ -101,7 +101,7 @@ fn server() -> RpcServer {
             })
         })
         .handle(|TodosComplete(TodoRef { id }), _| async move {
-            match id.0.as_str() {
+            match id.0.to_string().as_str() {
                 SEEDED => Ok(()),
                 LOCKED => Err(TodosCompleteError::TodoLocked(TodoLocked {
                     id,
@@ -124,12 +124,12 @@ fn server() -> RpcServer {
         .handle(|_: TodosCount, _| async { Ok(TodosCountSuccess(1.0)) })
         .handle(|_: TodosPing, _| async { Ok(()) })
         .handle_stream(|TodosWatch(TodoRef { id }), _| {
-            let events = match id.0.as_str() {
+            let events = match id.0.to_string().as_str() {
                 SEEDED => vec![
                     Ok(TodoEvent::Created { todo: seeded() }),
                     Ok(TodoEvent::Completed {
                         id,
-                        at: DateTimeUtc::from_epoch_millis(1_767_225_600_000).unwrap(),
+                        at: DateTimeUtc::from_timestamp_millis(1_767_225_600_000).unwrap(),
                     }),
                 ],
                 LOCKED => vec![
@@ -345,7 +345,7 @@ async fn mixed(port: u16, serialization: RpcSerialization) {
     }
     let built = RpcServer::builder::<MixedRpcs>()
         .handle(|MixedGet(TodoRef { id }), _| async move {
-            match id.0 == SEEDED {
+            match id.0.to_string() == SEEDED {
                 true => Ok(seeded()),
                 false => Err(TodoNotFound { id }),
             }

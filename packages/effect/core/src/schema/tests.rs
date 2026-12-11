@@ -139,10 +139,24 @@ fn ready_made_types_use_effect_json_forms() {
     let bytes = Uint8Array(vec![1, 2, 255]);
     assert_eq!(schema::encode(&bytes).unwrap(), json!("AQL/"));
     let date: DateTimeUtc = schema::decode(json!("2020-01-01T00:00:00+02:00")).unwrap();
+    // chrono's serde drops the `.000`, which Effect reads as the same instant; generated types
+    // write Effect's spelling.
     assert_eq!(
         schema::encode(&date).unwrap(),
+        json!("2019-12-31T22:00:00Z")
+    );
+    assert_eq!(
+        schema::JsonCodec::to_json(&date),
         json!("2019-12-31T22:00:00.000Z")
     );
+    let id: schema::Uuid = schema::decode(json!("0F8FAD5B-D9CB-469F-A165-70867728950E")).unwrap();
+    assert_eq!(
+        schema::encode(&id).unwrap(),
+        json!("0f8fad5b-d9cb-469f-a165-70867728950e")
+    );
+    // Effect's UUID: hyphenated, a version, and the RFC variant.
+    assert!(schema::decode::<schema::Uuid>(json!("0f8fad5bd9cb469fa16570867728950e")).is_err());
+    assert!(schema::encode(&schema::Uuid::from_u128(1)).is_err());
     let big: BigInt = schema::decode(json!("-007")).unwrap();
     assert_eq!(schema::encode(&big).unwrap(), json!("-7"));
     let wide = StringInt(u64::MAX);
