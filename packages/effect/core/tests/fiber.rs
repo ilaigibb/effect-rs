@@ -180,8 +180,18 @@ async fn interrupt_leaves_no_task_or_finalizer_behind() {
         assert!(cause.is_interrupted_only());
     }
     assert_eq!(finalized.load(Ordering::SeqCst), 50);
-    // The tasks are joined, so the count is exact with no waiting.
-    assert_eq!(metrics.num_alive_tasks(), baseline);
+    // Tokio wakes a task's joiner before it releases the task, which another worker may still be
+    // doing; a task left behind is never released.
+    let released = tokio::time::timeout(Duration::from_secs(5), async {
+        while metrics.num_alive_tasks() != baseline {
+            tokio::task::yield_now().await;
+        }
+    });
+    assert!(
+        released.await.is_ok(),
+        "{} tasks alive",
+        metrics.num_alive_tasks()
+    );
     // Nothing still holds the finalizer counter: every finalizer future was dropped.
     assert_eq!(Arc::strong_count(&finalized), 1);
 }
