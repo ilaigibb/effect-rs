@@ -88,12 +88,14 @@ pub fn build_script() {
             let _ = file.set_modified(std::time::SystemTime::UNIX_EPOCH);
         }
     }
-    println!("cargo:rerun-if-changed={}", requests.display());
-    // Cargo tells a dependency's build script nothing about the workspace building it; the
-    // target folder sits in the workspace root unless moved, and requests cover the rest.
+    watch(&requests);
+    // Cargo tells a dependency's build script nothing about the workspace building it. The
+    // target folder sits inside the workspace unless moved, at its root or deeper (a dev runner's
+    // `target/dev`), and requests cover a folder outside it.
     let root = target
-        .parent()
-        .filter(|root| root.join("Cargo.toml").is_file());
+        .ancestors()
+        .skip(1)
+        .find(|root| root.join("Cargo.toml").is_file());
     let config = Config::discover(root, cache);
     // A missing package may appear on the next install.
     if !config.missing.is_empty() {
@@ -101,7 +103,7 @@ pub fn build_script() {
             for name in INSTALL_FILES {
                 let path = directory.join(name);
                 if path.is_file() {
-                    println!("cargo:rerun-if-changed={}", path.display());
+                    watch(&path);
                 }
             }
         }
@@ -109,13 +111,13 @@ pub fn build_script() {
     let lib = match build(&config) {
         Ok(build) => {
             for input in &build.world.inputs {
-                println!("cargo:rerun-if-changed={}", input.display());
+                watch(input);
             }
             build.generated.lib
         }
         Err(message) => {
             for package in &config.packages {
-                println!("cargo:rerun-if-changed={}", package.display());
+                watch(package);
             }
             // Installing Node, or the npm package, changes one of these.
             println!("cargo:rerun-if-env-changed=PATH");
@@ -127,7 +129,7 @@ pub fn build_script() {
                 for manifest in ["package.json", "node_modules/@rsfx/codegen/package.json"] {
                     let manifest = directory.join(manifest);
                     if manifest.is_file() {
-                        println!("cargo:rerun-if-changed={}", manifest.display());
+                        watch(&manifest);
                     }
                 }
             }
@@ -148,6 +150,29 @@ const INSTALL_FILES: [&str; 6] = [
     "package.json",
 ];
 
+/// Has cargo rerun the build script when `path` changes. The path is relative to the crate where it
+/// can be, so a build folder copied into another checkout (as dev runners seed one) watches that
+/// checkout's files, not the ones it was built from.
+fn watch(path: &Path) {
+    let shown = std::env::var_os("CARGO_MANIFEST_DIR")
+        .and_then(|base| relative(path, Path::new(&base)))
+        .unwrap_or_else(|| path.to_path_buf());
+    println!("cargo:rerun-if-changed={}", shown.display());
+}
+
+/// `path` from `base`, through `..` where needed. `None` when they share no root, as on two drives.
+fn relative(path: &Path, base: &Path) -> Option<PathBuf> {
+    let path: Vec<_> = path.components().collect();
+    let base: Vec<_> = base.components().collect();
+    let shared = path.iter().zip(&base).take_while(|(a, b)| a == b).count();
+    if shared == 0 {
+        return None;
+    }
+    let mut relative: PathBuf = base[shared..].iter().map(|_| "..").collect();
+    relative.extend(&path[shared..]);
+    Some(relative)
+}
+
 /// The target directory around a build script's `OUT_DIR`: the one cargo marks with `CACHEDIR.TAG`.
 pub fn target_dir(out_dir: &Path) -> PathBuf {
     out_dir
@@ -155,4 +180,31 @@ pub fn target_dir(out_dir: &Path) -> PathBuf {
         .find(|directory| directory.join("CACHEDIR.TAG").is_file())
         .unwrap_or_else(|| out_dir.ancestors().nth(4).unwrap_or(out_dir))
         .to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::relative;
+
+    #[test]
+    fn relative_climbs_out_of_the_crate() {
+        let crate_dir = Path::new("/work/app/vendor/rsfx/packages/effect");
+        assert_eq!(
+            relative(
+                Path::new("/work/app/packages/contracts/src/a.ts"),
+                crate_dir
+            ),
+            Some(PathBuf::from("../../../../packages/contracts/src/a.ts")),
+        );
+        assert_eq!(
+            relative(
+                Path::new("/work/app/vendor/rsfx/packages/effect/x"),
+                crate_dir
+            ),
+            Some(PathBuf::from("x")),
+        );
+        assert_eq!(relative(Path::new("other/a.ts"), crate_dir), None);
+    }
 }
