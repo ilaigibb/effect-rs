@@ -1,8 +1,8 @@
-// Effect's socket client and rsfx's, side by side, while a real Effect server is killed and
-// restarted under them: at every step both must see the same result, for calls in flight, open
-// streams and new calls, and both must reconnect on the same schedule.
+// Effect's socket client and rsfx's, side by side, while their way to a real Effect server is
+// killed and restarted under them: at every step both must see the same result, for calls in
+// flight, open streams and new calls, and both must reconnect on the same schedule.
 import { spawn } from "node:child_process";
-import { createServer } from "node:net";
+import { connect, createServer, type Socket as NetSocket } from "node:net";
 import { createInterface } from "node:readline";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Predicate, Schedule, Stream } from "effect";
 import { RpcClient, RpcSerialization } from "effect/rpc";
@@ -33,6 +33,37 @@ const freePort = () =>
       server.close(() => resolve(port));
     });
   });
+
+/**
+ * A proxy on `port` to the server on `target`. `kill` refuses new connections and cuts the open
+ * ones, as the server's death would; `restart` accepts again. Restarting a server process takes as
+ * long as it takes, and a restart that lands on a retry decides how many failed opens each client
+ * counts, which sets every later retry.
+ */
+const proxy = (port: number, target: number) => {
+  const sockets = new Set<NetSocket>();
+  const server = createServer((socket) => {
+    const upstream = connect(target, "127.0.0.1");
+    for (const [one, other] of [
+      [socket, upstream],
+      [upstream, socket],
+    ]) {
+      sockets.add(one);
+      one.on("error", () => {});
+      one.once("close", () => {
+        sockets.delete(one);
+        other.destroy();
+      });
+    }
+    socket.pipe(upstream).pipe(socket);
+  });
+  const restart = () => new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const kill = () => {
+    server.close();
+    for (const socket of sockets) socket.destroy();
+  };
+  return { restart, kill };
+};
 
 interface RustLine {
   readonly ready?: boolean;
@@ -74,14 +105,17 @@ const startRust = async (serialization: SerializationName, url: string) => {
 const scenario = (serialization: SerializationName) =>
   Effect.gen(function* () {
     const port = yield* Effect.promise(freePort);
-    const args = [`--port=${port}`];
-    let server = yield* Effect.promise(() => startServer("effect", serialization, args));
+    const server = yield* Effect.acquireRelease(
+      Effect.promise(() => startServer("effect", serialization)),
+      (server) => Effect.sync(server.stop),
+    );
+    const link = proxy(port, server.port);
+    yield* Effect.acquireRelease(Effect.promise(link.restart), () => Effect.sync(link.kill));
     const url = `ws://127.0.0.1:${port}/rpc`;
     const rust = yield* Effect.acquireRelease(
       Effect.promise(() => startRust(serialization, url)),
       (rust) => Effect.sync(rust.stop),
     );
-    yield* Effect.addFinalizer(() => Effect.sync(() => server.stop()));
     // Built into the scenario's scope, so the socket lives as long as the client.
     const protocol = yield* Layer.build(
       RpcClient.layerProtocolSocket().pipe(
@@ -148,7 +182,7 @@ const scenario = (serialization: SerializationName) =>
     for (const round of [1, 2]) {
       const killed = Date.now();
       const at = (millis: number) => Effect.sleep(Math.max(0, killed + millis - Date.now()));
-      server.stop();
+      link.kill();
       if (round === 1) {
         yield* both(
           "call in flight",
@@ -161,14 +195,14 @@ const scenario = (serialization: SerializationName) =>
           () => rustStream.result,
         );
       }
-      // Effect retries after 500 ms, growing 1.5 times per failure without ever resetting, so
-      // these land between its attempts in both rounds.
+      // Effect retries after 500 ms, growing 1.5 times per failure without ever resetting: at
+      // 500 and 1250 ms in round one, and at 1125 ms in round two. The probes and the restart at
+      // about 900 ms land between those attempts.
       for (const millis of [150, 900])
         yield* at(millis).pipe(Effect.andThen(echo(`${round}: ${millis} ms`)));
-      server = yield* Effect.promise(() => startServer("effect", serialization, args));
+      yield* Effect.promise(link.restart);
       for (const millis of [1800, 3000, 5000])
         yield* at(millis).pipe(Effect.andThen(echo(`${round}: ${millis} ms`)));
-      // A slow restart can outlast the probes; let both reconnect before the next round.
       yield* Effect.all([effectReconnected, Effect.promise(rustReconnected)], { concurrency: 2 });
       yield* echo(`${round}: reconnected`);
     }
