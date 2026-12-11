@@ -2,9 +2,15 @@
 //! and the fix. Each use sits behind a feature so `cargo check --features <case>` compiles one.
 #![allow(dead_code, unused_imports)]
 
-rsfx::import!({ NonBlank, Rename, slugify, TODO_DEFAULTS, IssueTags, OpenedAt, CheckedFallback, GuardedTags, FilteredRpcs, ClientMiddlewareRpcs, DefectRpcs, MixedRpcs, ClashingRpcs } from "@acme/contracts");
+rsfx::import!({ NonBlank, Rename, slugify, TODO_DEFAULTS, IssueTags, OpenedAt, CheckedFallback, GuardedTags, FilteredRpcs, ClientMiddlewareRpcs, DefectRpcs, MixedRpcs, ClashingRpcs, TagRpcs, TaggingRpcs } from "@acme/contracts");
 
-use rsfx::rpc::{RpcClient, RpcServer};
+use rsfx::rpc::{RpcClient, RpcServer, RpcServerBuilder};
+
+/// `TaggingRpcs` holds `todos.tag` as `TodosTag`, though its own payload's `tag` field would take
+/// that name.
+fn tagging(builder: RpcServerBuilder<TaggingRpcs>) -> RpcServerBuilder<TaggingRpcs> {
+    builder.include(|tag: RpcServerBuilder<TagRpcs>| tag)
+}
 
 #[cfg(feature = "filter")]
 fn filter(_: NonBlank) {}

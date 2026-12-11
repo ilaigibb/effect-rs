@@ -745,9 +745,14 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                             let file = module_in(world.items[home].home, &location[home], at);
                             Some((format!("{file}::{module}"), names))
                         };
-                        // `Includes` for every other group whose RPCs this one holds and whose
-                        // code it can name.
-                        let holds = group_rpcs(*item);
+                        // `Includes` for every other group whose RPCs this one holds, each
+                        // usable, and whose code it can name.
+                        let holds: HashSet<usize> = members
+                            .iter()
+                            .zip(&rpc_problems[item])
+                            .filter(|(_, problem)| problem.is_none())
+                            .map(|(member, _)| member.rpc)
+                            .collect();
                         let mut includes: Vec<String> = definitions
                             .iter()
                             .filter(|(other, defined)| {
@@ -1548,13 +1553,17 @@ fn define_group(
     };
     let mut defined = Vec::new();
     let mut failures = Vec::new();
+    // The RPCs another group defines keep their names here, where the group re-exports them.
+    let mut reserved = Vec::new();
     for (at, (member, problem)) in group.members.iter().zip(group.problems).enumerate() {
         if problem.is_some() {
             continue;
         }
         let rpc = &rpcs[member.rpc];
         let rpc_type = codegen::pascal_case(&rpc.tag);
-        if homes[member.rpc] == Some(group.index) {
+        if homes[member.rpc] != Some(group.index) {
+            reserved.push(rpc_type.clone());
+        } else {
             // An inline struct or union payload is the RPC's own type; anything else is wrapped.
             let payload = part(rpc.payload, rpc_type.clone());
             let success = part(rpc.success, format!("{rpc_type}Success"));
@@ -1570,7 +1579,8 @@ fn define_group(
         module,
         types: rust,
         items,
-    } = codegen::generate_types(document, &names, paths).map_err(|errors| join_errors(&errors))?;
+    } = codegen::generate_types(document, &names, paths, &reserved)
+        .map_err(|errors| join_errors(&errors))?;
     let mut code = module
         .split_once('\n')
         .map_or("", |(_, rest)| rest)
@@ -1659,9 +1669,13 @@ fn group_source(
     let mut unusable = Vec::new();
     for (at, (member, problem)) in group.members.iter().zip(group.problems).enumerate() {
         let tag = &rpcs[member.rpc].tag;
+        let own = codegen::pascal_case(tag);
         let reexport = match problem {
             Some(problem) => Err(problem.clone()),
             None if defined.names.contains_key(&member.rpc) => Ok(None),
+            None if taken.contains(&own) => Err(format!(
+                "the RPC `{tag}` needs the Rust name `{own}`, which another item of this group takes. Fix: rename the tag"
+            )),
             None => shared(member.rpc)
                 .map(Some)
                 .ok_or_else(|| format!("the group that defines RPC `{tag}` cannot be generated")),
@@ -1685,10 +1699,9 @@ fn group_source(
             }
             Ok(None) => {}
         }
-        let rpc_type = codegen::pascal_case(tag);
         members.push(match defined.failures.get(&at) {
-            Some(failure) => format!("{}::{rpc_type} => {failure}", group.module),
-            None => format!("{}::{rpc_type}", group.module),
+            Some(failure) => format!("{}::{own} => {failure}", group.module),
+            None => format!("{}::{own}", group.module),
         });
     }
     // The generator's `#![allow]` opens the module.

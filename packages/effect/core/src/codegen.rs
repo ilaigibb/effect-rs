@@ -86,14 +86,17 @@ pub struct Types {
 /// [`generate_module`] for roots that need no name of their own: a root that would be a newtype or
 /// an alias is its plain Rust type instead (`Vec<Todo>`, `String`, `Todo`).
 /// A root that holds a check or a `Schema.Number` keeps its newtype: serde reaches the check and
-/// Effect's `NaN`/`Infinity` only through a generated type's embedded schema and codec.
+/// Effect's `NaN`/`Infinity` only through a generated type's embedded schema and codec. No item
+/// takes a name in `reserved`, which the module gets from elsewhere.
 pub fn generate_types(
     document: &MultiDocument,
     names: &[String],
     external: &HashMap<String, String>,
+    reserved: &[String],
 ) -> std::result::Result<Types, Vec<CodegenError>> {
     let mut generator = Generator::new(document);
     generator.reference_names.extend(external.clone());
+    generator.taken.extend(reserved.iter().cloned());
     let mut errors = Vec::new();
     let mut types = Vec::new();
     let mut root_items = Vec::new();
@@ -1661,7 +1664,8 @@ mod tests {
         }));
         let external = HashMap::from([("Todo".to_string(), "crate::todos::Todo".to_string())]);
         let names = ["ListSuccess".into(), "CountSuccess".into(), "Ping".into()];
-        let Types { module, types, .. } = generate_types(&document, &names, &external).unwrap();
+        let Types { module, types, .. } =
+            generate_types(&document, &names, &external, &[]).unwrap();
         assert_eq!(types, ["Vec<crate::todos::Todo>", "CountSuccess", "Ping"]);
         assert!(module.contains("pub struct CountSuccess(pub f64);"));
         assert!(module.contains("impl ::rsfx::schema::JsonCodec for CountSuccess"));
@@ -1688,7 +1692,7 @@ mod tests {
         }));
         let names = ["StatusSuccess".into(), "Lookup".into()];
         let Types { module, types, .. } =
-            generate_types(&document, &names, &HashMap::new()).unwrap();
+            generate_types(&document, &names, &HashMap::new(), &[]).unwrap();
         assert_eq!(types, ["::presence::UserStatus", "Lookup"]);
         assert!(module.contains("pub user: ::presence::ids::UserId,"));
         assert!(!module.contains("struct UserStatus"));
@@ -1714,7 +1718,7 @@ mod tests {
             }
         }));
         let names = ["Shown".into()];
-        let Types { module, .. } = generate_types(&document, &names, &HashMap::new()).unwrap();
+        let Types { module, .. } = generate_types(&document, &names, &HashMap::new(), &[]).unwrap();
         assert!(module.contains("Card(::presence::Card),"), "{module}");
         assert!(module.contains("impl ::std::convert::From<::presence::Badge> for Shown"));
         assert!(!module.contains("struct Card"));
@@ -1746,7 +1750,9 @@ mod tests {
             "ByIdSuccess".into(),
             "LetteredSuccess".into(),
         ];
-        let types = generate_types(&document, &names, &external).unwrap().types;
+        let types = generate_types(&document, &names, &external, &[])
+            .unwrap()
+            .types;
         assert!(
             types[0].contains("BTreeMap<String, crate::todos::Todo>"),
             "{}",
@@ -1785,7 +1791,9 @@ mod tests {
             ("Todo".to_string(), "crate::todos::Todo".to_string()),
         ]);
         let names = ["GetSuccess".into(), "FindSuccess".into()];
-        let types = generate_types(&document, &names, &external).unwrap().types;
+        let types = generate_types(&document, &names, &external, &[])
+            .unwrap()
+            .types;
         assert_eq!(
             types,
             [

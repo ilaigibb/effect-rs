@@ -196,6 +196,12 @@ export const ClientMiddlewareRpcs = RpcGroup.make(Rpc.make("todos.ping")).middle
 
 export const ClashingRpcs = RpcGroup.make(Rpc.make("todos.get"), Rpc.make("todos_get"));
 
+// Not a clash: a merged group's own payload field would take the Rust name of the RPC it shares.
+export const TagRpcs = RpcGroup.make(Rpc.make("todos.tag", { payload: { name: Schema.String } }));
+export const TaggingRpcs = TagRpcs.merge(
+  RpcGroup.make(Rpc.make("todos", { payload: { tag: Schema.Struct({ color: Schema.String }) } })),
+);
+
 export const DefectRpcs = RpcGroup.make(Rpc.make("todos.ping", { defect: Schema.String }));
 
 // Uses `NonBlank`, so Rust cannot make it either, and says `NonBlank` is why.
