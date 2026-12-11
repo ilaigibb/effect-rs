@@ -282,7 +282,13 @@ pub fn request(input: TokenStream) -> TokenStream {
         Some(suffix) => format!("{}\t{}", request.value(), suffix.value()),
         None => request.value(),
     };
+    // The `__host!` arm of a crate whose root file gained an `import!` sends `#host`.
+    let hosts = line.split('\t').nth(1) == Some("#host");
     let message = match record(Path::new(&file.value()), &line) {
+        Ok(()) if hosts => format!(
+            "`{}` now holds generated code (its root file has an `import!`). Fix: build again",
+            package.value()
+        ),
         Ok(()) => format!(
             "`{}` is new to rsfx, which generates it on the next build. Fix: build again",
             package.value()
