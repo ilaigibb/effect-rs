@@ -9,8 +9,8 @@ pub mod world;
 
 use std::path::{Path, PathBuf};
 
-pub use cache::{Config, find_codegen, fresh, run_node, store, write_if_changed};
-pub use emit::{Generated, RustFile, Specifier};
+pub use cache::{Config, Crate, Import, find_codegen, fresh, run_node, store, write_if_changed};
+pub use emit::{Generated, Hosted, RustFile, Specifier};
 pub use resolve::{FoundImport, find_imports, package_dir, package_name, requests_file};
 pub use world::World;
 
@@ -46,12 +46,12 @@ pub fn build(config: &Config) -> Result<Build, String> {
 /// produces any more.
 pub fn write(config: &Config, world: &World) -> Result<Generated, String> {
     let generated = emit::generate(world, config)?;
-    let home_files = generated.homes.iter().flat_map(|home| &home.files);
+    let hosted = generated.hosted.iter().flat_map(|hosted| &hosted.files);
     let written = generated
         .files
         .iter()
         .map(|file| (&file.path, &file.content))
-        .chain(home_files.map(|file| (&file.path, &file.content)));
+        .chain(hosted.map(|file| (&file.path, &file.content)));
     let mut keep: Vec<&Path> = Vec::new();
     for (path, content) in written {
         write_if_changed(path, content)
@@ -100,6 +100,9 @@ pub fn build_script() {
         .skip(1)
         .find(|root| root.join("Cargo.toml").is_file());
     let config = Config::discover(root, cache);
+    for manifest in &config.manifests {
+        watch(manifest);
+    }
     // A missing package may appear on the next install.
     if !config.missing.is_empty() {
         for directory in root.into_iter().flat_map(Path::ancestors) {

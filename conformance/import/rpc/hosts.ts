@@ -44,6 +44,7 @@ const engine = {
         last_update: DateTime.makeUnsafe("2026-12-11T10:00:00.000Z"),
       },
       note: "online",
+      playing: { id: "1.21.4", stable: true },
     }),
 } satisfies Parameters<typeof EngineRpcs.toLayer>[0];
 

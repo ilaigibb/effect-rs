@@ -179,10 +179,7 @@ async fn call(port: u16) {
             "core-presence",
             core.call_with(presence(), signed_in()).await,
         ),
-        line(
-            "desktop-presence-anonymous",
-            desktop.call(presence()).await,
-        ),
+        line("desktop-presence-anonymous", desktop.call(presence()).await),
         line(
             "desktop-focus",
             desktop

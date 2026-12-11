@@ -489,7 +489,7 @@ describe("a typo or a missing dependency fails at the import line", () => {
     ["not_reached", "`scratch.ts` is not reached by any export of `@acme/contracts`"],
     [
       "missing_home",
-      "`PresenceCard` holds Rust types of the crate `presence`, so its Rust code lives there. Fix: add `presence` to [dependencies] in",
+      "`PresenceCard` lives in the Rust crate `engine`. Fix: add `engine` to [dependencies] in",
     ],
   ];
   it.each(cases)(

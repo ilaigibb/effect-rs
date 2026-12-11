@@ -5,7 +5,7 @@
 //! re-export it, and a schema used inside another one names the home's type instead of copying it.
 //!
 //! A schema whose home is Rust ([`RUST_TYPE`]) is that Rust type. Code that names one cannot live
-//! in `rsfx`, which that type's crate depends on, so it lives in that crate: see [`Home`].
+//! in `rsfx`, which that type's crate depends on, so a crate that imports it holds it: see [`plan`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -16,8 +16,9 @@ use rsfx::schema::representation::RUST_TYPE;
 use rsfx::schema::{MultiDocument, Representation};
 use serde_json::Value;
 
-use crate::Config;
+use crate::resolve::ImportTarget;
 use crate::world::{Export, ItemKind, MemberItem, RpcItem, Unsupported, World};
+use crate::{Config, Crate, Import};
 
 /// The generated Rust for one TypeScript file.
 #[derive(Debug)]
@@ -51,28 +52,33 @@ pub struct Exported {
     /// For an RPC group that crosses: each RPC Rust cannot make, with why.
     pub unusable_rpcs: Vec<(String, String)>,
     /// The module that defines `item`, as an importing crate names it, when that is not this
-    /// file's module in `rsfx`: a Rust type's own, or the generated code in its crate.
+    /// file's module in `rsfx`: a Rust type's own, or the generated code a crate holds.
     pub at: Option<String>,
     /// For an RPC group at `at`: the module of its RPCs there.
     pub module: Option<String>,
+    /// The crate at `at`, which an importing crate must name, and the importers the plan made it
+    /// for. A Rust type's own crate has none.
+    pub host: Option<(String, Vec<String>)>,
+    /// It names Rust types and no crate imports it, so nothing holds its Rust code yet.
+    pub unplanned: bool,
+    /// No crate could hold its Rust code. That depends on what imports it, so importing it asks the
+    /// build script to plan again.
+    pub replan: bool,
 }
 
-/// The generated code that names the Rust types of one crate, held by that crate.
-/// `#[derive(Schema)]` on `anchor` expands it, through `rsfx::__home!`, as a module `__rsfx` next
-/// to it.
+/// The generated code a crate holds because it names Rust types that `rsfx` cannot name. The
+/// crate's first `import!` in its root file brings it, through `rsfx::__host!`, as a module
+/// `__rsfx`.
 #[derive(Debug)]
-pub struct Home {
-    pub krate: String,
-    /// The path of one of the crate's types.
-    pub anchor: String,
-    /// The crate's types the code names, by path: each gets its `JsonCodec` there.
-    pub types: BTreeSet<String>,
-    pub files: Vec<HomeFile>,
+pub struct Hosted {
+    /// The crate, in [`Config::crates`].
+    pub krate: usize,
+    pub files: Vec<HostedFile>,
 }
 
-/// One TypeScript file's code in a [`Home`].
+/// One TypeScript file's code in a [`Hosted`].
 #[derive(Debug)]
-pub struct HomeFile {
+pub struct HostedFile {
     /// Module path under `__rsfx`, as under `__files` in `rsfx`.
     pub module: Vec<String>,
     pub path: PathBuf,
@@ -97,7 +103,7 @@ impl Specifier {
 pub struct Generated {
     pub files: Vec<RustFile>,
     pub specifiers: Vec<Specifier>,
-    pub homes: Vec<Home>,
+    pub hosted: Vec<Hosted>,
     /// What the `rsfx` crate includes from `OUT_DIR`.
     pub lib: String,
 }
@@ -132,8 +138,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         ItemKind::Constant { .. } | ItemKind::RpcGroup { .. } => None,
     };
 
-    // A schema whose home is Rust is that type. Anything else lives where the Rust types it names
-    // do: `None` is `rsfx`, `Some(crate)` that crate.
+    // A schema whose home is Rust is that type.
     let rust_home: Vec<Option<String>> = world
         .items
         .iter()
@@ -145,22 +150,16 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             _ => None,
         })
         .collect();
-    let item_types: Vec<BTreeSet<String>> = world
+    let names_rust: Vec<bool> = world
         .items
         .iter()
         .zip(&rust_home)
-        .map(|(item, rust)| match rust {
-            Some(_) => BTreeSet::new(),
-            None => item_representations(world, &item.kind)
-                .flat_map(|representation| {
-                    rust_types(&world.representations[representation], &world.references)
+        .map(|(item, rust)| {
+            rust.is_none()
+                && item_representations(world, &item.kind).any(|representation| {
+                    names_rust_type(&world.representations[representation], &world.references)
                 })
-                .collect(),
         })
-        .collect();
-    let location: Vec<Option<String>> = item_types
-        .iter()
-        .map(|types| types.first().map(|path| crate_of(path).to_string()))
         .collect();
 
     // Which items cross: each one generated alone, with everything it reaches. A group always
@@ -168,18 +167,6 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
     // this group's middleware adds.
     let mut failed: HashMap<usize, String> = HashMap::new();
     for (index, item) in world.items.iter().enumerate() {
-        let crates: BTreeSet<&str> = item_types[index]
-            .iter()
-            .map(|path| crate_of(path))
-            .collect();
-        if crates.len() > 1 {
-            let crates: Vec<String> = crates.iter().map(|name| format!("`{name}`")).collect();
-            failed.insert(index, format!(
-                "it uses Rust types from the crates {}, and its Rust code lives in the one crate whose types it uses. Fix: split it so each part uses one crate's types",
-                crates.join(" and ")
-            ));
-            continue;
-        }
         let result = match &item.kind {
             ItemKind::Schema { .. } if rust_home[index].is_some() => Ok(()),
             ItemKind::Schema { representation } => {
@@ -324,12 +311,12 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             .collect();
         rpc_problems.insert(index, problems);
     }
-    let failed = caused;
+    let mut failed = caused;
     // Each RPC is defined once, in the module of a group that can use it: the smallest, which is
-    // the one the others merge. The other groups re-export it. A group in `rsfx` comes first,
-    // since a group in a Rust type's crate can name `rsfx` but not the other way round.
+    // the one the others merge. The other groups re-export it. A group that names no Rust type
+    // comes first: `rsfx` can hold it, and a crate can name `rsfx` but not the other way round.
     let rank = |group: usize| match &world.items[group].kind {
-        ItemKind::RpcGroup { members } => (location[group].is_some(), members.len()),
+        ItemKind::RpcGroup { members } => (names_rust[group], members.len()),
         _ => (true, usize::MAX),
     };
     let mut rpc_homes: Vec<Option<usize>> = vec![None; world.rpcs.len()];
@@ -347,24 +334,36 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             }
         }
     }
-    for (index, item) in world.items.iter().enumerate() {
-        let (ItemKind::RpcGroup { members }, Some(problems)) =
-            (&item.kind, rpc_problems.get_mut(&index))
-        else {
-            continue;
-        };
-        for (member, problem) in members.iter().zip(problems) {
-            if let (None, Some(home)) = (&problem, rpc_homes[member.rpc])
-                && let Some(krate) = &location[home]
-                && location[index].as_ref() != Some(krate)
-            {
-                *problem = Some(format!(
-                    "the RPC `{}` lives in the Rust crate `{krate}` with `{}`, and this group does not. Fix: give the RPC a group of its own that both groups merge",
-                    world.rpcs[member.rpc].tag, world.items[home].name
-                ));
+
+    // Where each item's code lives: `None` is `rsfx`, `Some` a crate that imports it.
+    let crates: &[Crate] = config.crates.as_deref().unwrap_or_default();
+    let candidates: Vec<bool> = (0..world.items.len())
+        .map(|index| !failed.contains_key(&index) && rust_home[index].is_none())
+        .collect();
+    let plan = plan(world, config, &candidates, &rpc_homes, &rpc_problems);
+    let mut unplanned = HashSet::new();
+    let mut misplaced = HashSet::new();
+    let mut location: Vec<Option<usize>> = vec![None; world.items.len()];
+    for (index, placed) in plan.items.iter().enumerate() {
+        match placed {
+            Placed::At(host) => location[index] = *host,
+            Placed::Unplanned => {
+                unplanned.insert(index);
+            }
+            Placed::Failed { reason, .. } => {
+                failed.insert(index, reason.clone());
+                misplaced.insert(index);
             }
         }
     }
+    let importers = |index: usize| -> Vec<String> {
+        plan.importers[index]
+            .iter()
+            .map(|&krate| crates[krate].name.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    };
 
     // Each file's placeholders take their names before the generator names anything else.
     let unusable_name = |export: &Export| match export {
@@ -390,8 +389,10 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         }
     }
     // Where each reference's type lives, as `location` for items.
-    let mut reference_location: HashMap<String, Option<String>> = HashMap::new();
-    let generated = |index: usize| !failed.contains_key(&index) && rust_home[index].is_none();
+    let mut reference_location: HashMap<String, Option<usize>> = HashMap::new();
+    let generated = |index: usize| {
+        !failed.contains_key(&index) && rust_home[index].is_none() && !unplanned.contains(&index)
+    };
     for (index, item) in world.items.iter().enumerate() {
         if !generated(index) {
             continue;
@@ -402,7 +403,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             && !homes.contains_key(&reference)
         {
             homes.insert(reference.clone(), (item.home, name));
-            reference_location.insert(reference, location[index].clone());
+            reference_location.insert(reference, location[index]);
         }
     }
     let mut extra: Vec<Vec<String>> = vec![Vec::new(); world.files.len()];
@@ -425,63 +426,30 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             }
             used[item.home].insert(codegen::pascal_case(&name));
             extra[item.home].push(reference.clone());
-            let json = serde_json::json!({ "_tag": "Reference", "$ref": reference });
-            let types = rust_types(&json, &world.references);
-            let at = types.first().map(|path| crate_of(path).to_string());
+            let at = match plan.extras.get(&reference) {
+                Some(Placed::At(host)) => *host,
+                _ => None,
+            };
             reference_location.insert(reference.clone(), at);
             homes.insert(reference, (item.home, codegen::pascal_case(&name)));
         }
     }
 
-    // Each crate's Rust types the code it holds names. The first one's derive brings the code.
-    let mut home_types: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (index, types) in item_types.iter().enumerate() {
-        if let (true, Some(krate)) = (generated(index), &location[index]) {
-            home_types
-                .entry(krate.clone())
-                .or_default()
-                .extend(types.iter().cloned());
-        }
-    }
-    // The anchor's module in its crate, as a path prefix: `""` or `"icons::"`.
-    let anchor_module: HashMap<&str, String> = home_types
-        .iter()
-        .filter_map(|(krate, types)| {
-            let path = types.first()?;
-            let segments: Vec<&str> = path.split("::").collect();
-            let module = segments[1..segments.len() - 1]
-                .iter()
-                .map(|segment| format!("{segment}::"))
-                .collect();
-            Some((krate.as_str(), module))
-        })
-        .collect();
-    // A file's module for the code that lives `at`, as code that lives `from` names it. Code in a
-    // crate names `rsfx` and its own crate, never another crate.
-    let module_in = |file: usize, at: &Option<String>, from: &Option<String>| match at {
-        None if from.is_none() => format!("crate::__files::{}", modules[file].join("::")),
-        None => format!("::rsfx::__files::{}", modules[file].join("::")),
-        Some(krate) => {
-            let anchor = anchor_module
-                .get(krate.as_str())
-                .cloned()
-                .unwrap_or_default();
-            let root = match from == at {
-                true => "crate".to_string(),
-                false => format!("::{krate}"),
-            };
-            format!("{root}::{anchor}__rsfx::{}", modules[file].join("::"))
-        }
+    // A file's module for the code that lives `at`, as code that lives `from` names it.
+    let module_in = |file: usize, at: &Option<usize>, from: &Option<usize>| {
+        let root = match (at, from) {
+            (None, None) => "crate::__files".to_string(),
+            (None, Some(_)) => "::rsfx::__files".to_string(),
+            (Some(_), _) if at == from => "crate::__rsfx".to_string(),
+            (Some(krate), _) => format!("::{}::__rsfx", crates[*krate].name),
+        };
+        format!("{root}::{}", modules[file].join("::"))
     };
-    // Every reference's Rust type that code living `from` can name, by its full path: an RPC
-    // group's module names them all.
-    let paths_from = |from: &Option<String>| -> HashMap<String, String> {
+    // Every reference's Rust type as code that lives `from` names it: an RPC group's module names
+    // them all.
+    let paths_from = |from: &Option<usize>| -> HashMap<String, String> {
         homes
             .iter()
-            .filter(|(reference, _)| {
-                let at = &reference_location[reference.as_str()];
-                at.is_none() || at == from
-            })
             .map(|(reference, (home, name))| {
                 let at = &reference_location[reference.as_str()];
                 (
@@ -490,6 +458,12 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                 )
             })
             .collect()
+    };
+    // Whether code that lives `from` can name code that lives `at`.
+    let names = |from: &Option<usize>, at: &Option<usize>| match (from, at) {
+        (_, None) => true,
+        (None, Some(_)) => false,
+        (Some(from), Some(at)) => from == at || crates[*from].names.contains(&crates[*at].name),
     };
     let tags_of = |members: &[MemberItem]| -> Vec<String> {
         members
@@ -521,7 +495,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             definitions.insert(index, defined);
         }
     }
-    let group_path = |index: usize, from: &Option<String>| {
+    let group_path = |index: usize, from: &Option<usize>| {
         let item = &world.items[index];
         format!(
             "{}::{}",
@@ -537,7 +511,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
     };
 
     let mut files = Vec::new();
-    let mut home_files: BTreeMap<String, Vec<HomeFile>> = BTreeMap::new();
+    let mut hosted_files: BTreeMap<usize, Vec<HostedFile>> = BTreeMap::new();
     for (index, file) in world.files.iter().enumerate() {
         let package = &world.packages[file.package];
         let key = format!("{}/{}", package.name, file.file);
@@ -545,18 +519,15 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             .file
             .split('/')
             .fold(package.dir.clone(), |path, segment| path.join(segment));
-        // The file's code in each place it lives: `rsfx`, and each crate whose types some names.
-        let mut sections: BTreeMap<Option<String>, String> =
-            BTreeMap::from([(None, String::new())]);
+        // The file's code in each place it lives: `rsfx`, and each crate that holds some.
+        let mut sections: BTreeMap<Option<usize>, String> = BTreeMap::from([(None, String::new())]);
         for (item_index, item) in world.items.iter().enumerate() {
             if item.home == index && generated(item_index) {
-                sections.entry(location[item_index].clone()).or_default();
+                sections.entry(location[item_index]).or_default();
             }
         }
         for reference in &extra[index] {
-            sections
-                .entry(reference_location[reference].clone())
-                .or_default();
+            sections.entry(reference_location[reference]).or_default();
         }
         for (at, content) in &mut sections {
             // (Rust name, representation as JSON, representation) of each type defined here.
@@ -613,7 +584,8 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     format!("// Generated by rsfx from {source} ({key}). Edits are overwritten.\n")
                 }
                 Some(krate) => format!(
-                    "// Generated by rsfx from {source} ({key}) for the Rust crate `{krate}`, whose types it names. Edits are overwritten.\n"
+                    "// Generated by rsfx from {source} ({key}) for the Rust crate `{}`, which imports it and names the Rust types it names. Edits are overwritten.\n",
+                    crates[*krate].name
                 ),
             };
             // Our header replaces the generator's own.
@@ -660,6 +632,9 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     unusable_rpcs: Vec::new(),
                     at: None,
                     module: None,
+                    host: None,
+                    unplanned: false,
+                    replan: matches!(export, Export::Item { item, .. } if misplaced.contains(item)),
                 });
                 continue;
             }
@@ -669,6 +644,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             let entry = &world.items[*item];
             if let Some(path) = &rust_home[*item] {
                 let (module, ty) = path.rsplit_once("::").unwrap_or(("", path));
+                let krate = module.split("::").next().unwrap_or(module);
                 exports.push(Exported {
                     name: name.clone(),
                     item: Some(ty.to_string()),
@@ -676,6 +652,23 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     unusable_rpcs: Vec::new(),
                     at: Some(format!("::{module}")),
                     module: None,
+                    host: Some((krate.to_string(), Vec::new())),
+                    unplanned: false,
+                    replan: false,
+                });
+                continue;
+            }
+            if unplanned.contains(item) {
+                exports.push(Exported {
+                    name: name.clone(),
+                    item: None,
+                    unusable: None,
+                    unusable_rpcs: Vec::new(),
+                    at: None,
+                    module: None,
+                    host: None,
+                    unplanned: true,
+                    replan: false,
                 });
                 continue;
             }
@@ -691,16 +684,17 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     }
                 }
             }
-            // An importing crate names code in a Rust type's crate where it is defined.
-            let (at_path, at_module, named) = match at {
-                None => (None, None, local.clone()),
-                Some(_) => (
+            // An importing crate names code a crate holds where it is defined.
+            let (at_path, at_module, named, host) = match at {
+                None => (None, None, local.clone(), None),
+                Some(krate) => (
                     Some(module_in(entry.home, at, &None)),
                     Some(module_name(&entry.name)),
                     own.clone(),
+                    Some((crates[*krate].name.clone(), importers(*item))),
                 ),
             };
-            let content = sections.entry(at.clone()).or_default();
+            let content = sections.entry(*at).or_default();
             if entry.home == index && entry.name == *name {
                 defines.push(name.clone());
                 let code = match &entry.kind {
@@ -730,7 +724,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                             .filter(|(other, defined)| {
                                 **other != *item
                                     && defined.is_ok()
-                                    && (location[**other].is_none() || location[**other] == *at)
+                                    && names(at, &location[**other])
                                     && group_rpcs(**other).is_subset(&holds)
                             })
                             .map(|(other, _)| group_path(*other, at))
@@ -770,6 +764,9 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                             unusable_rpcs: Vec::new(),
                             at: at_path,
                             module: at_module,
+                            host,
+                            unplanned: false,
+                            replan: false,
                         });
                         continue;
                     }
@@ -793,6 +790,9 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                 unusable_rpcs,
                 at: at_path,
                 module: at_module,
+                host,
+                unplanned: false,
+                replan: false,
             });
         }
         let content = sections.remove(&None).unwrap_or_default();
@@ -804,9 +804,13 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         for (at, content) in sections {
             let Some(krate) = at else { continue };
             // `_` starts no npm package name, so no package folder takes this one.
-            home_files.entry(krate.clone()).or_default().push(HomeFile {
+            let folder = crates[krate].root.trim_end_matches(".rs").split('/').fold(
+                cache.join("_crates").join(&crates[krate].name),
+                |path, segment| path.join(segment),
+            );
+            hosted_files.entry(krate).or_default().push(HostedFile {
                 module: modules[index].clone(),
-                path: cached(&cache.join("_crates").join(&krate)),
+                path: cached(&folder),
                 content,
             });
         }
@@ -839,23 +843,15 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             }
         }
     }
-    let homes: Vec<Home> = home_files
+    let hosted: Vec<Hosted> = hosted_files
         .into_iter()
-        .map(|(krate, files)| {
-            let types = home_types.remove(&krate).unwrap_or_default();
-            Home {
-                anchor: types.first().cloned().unwrap_or_default(),
-                krate,
-                types,
-                files,
-            }
-        })
+        .map(|(krate, files)| Hosted { krate, files })
         .collect();
-    let lib = lib_source(world, config, &files, &specifiers, &homes)?;
+    let lib = lib_source(world, config, &files, &specifiers, &hosted)?;
     Ok(Generated {
         files,
         specifiers,
-        homes,
+        hosted,
         lib,
     })
 }
@@ -863,7 +859,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
 /// The `rsfx` crate's imports when nothing could be generated: every import reports `message`.
 pub fn failed_lib(message: &str) -> String {
     format!(
-        "#[doc(hidden)]\n#[macro_export]\nmacro_rules! __import {{\n    ($($input:tt)*) => {{ ::core::compile_error!({message:?}); }};\n}}\n"
+        "#[doc(hidden)]\n#[macro_export]\nmacro_rules! __import {{\n    ($($input:tt)*) => {{ ::core::compile_error!({message:?}); }};\n}}\n#[doc(hidden)]\n#[macro_export]\nmacro_rules! __host {{\n    ($($input:tt)*) => {{}};\n}}\n"
     )
 }
 
@@ -872,7 +868,7 @@ fn lib_source(
     config: &Config,
     files: &[RustFile],
     specifiers: &[Specifier],
-    homes: &[Home],
+    hosted: &[Hosted],
 ) -> Result<String, String> {
     let mut hidden = Tree::default();
     for file in files {
@@ -906,9 +902,14 @@ fn lib_source(
         );
     };
     let error = |message: &str| format!("::core::compile_error!({message:?});");
+    let requests = crate::requests_file(&config.cache).display().to_string();
     // An RPC group brings the module of its RPCs along, named after the alias (`$module`). A
     // name that cannot be used in Rust imports its placeholder, which fails where it is used.
-    let uses = |file: &RustFile, path: &str, export: &Exported| match &export.item {
+    let uses_of = |file: &RustFile, path: &str, export: &Exported| match &export.item {
+        _ if export.unplanned => format!(
+            "$crate::__import_request!({requests:?} $request {name:?} {name:?});",
+            name = export.name
+        ),
         Some(item) => {
             let path = export.at.as_deref().unwrap_or(path);
             let mut uses = format!("use {path}::{item} as $alias;");
@@ -919,12 +920,12 @@ fn lib_source(
                     .unwrap_or_else(|| module_name(&export.name));
                 let _ = write!(uses, " use {path}::{module} as $module;");
             }
-            // Code in a Rust type's crate: only a crate that depends on it can name it.
-            match &export.at {
-                Some(at) => {
-                    let krate = crate_of(at.trim_start_matches("::"));
-                    format!("$crate::__home_dependency!({krate} $alias {{ {uses} }});")
-                }
+            // Code in another crate: only a crate that depends on it can name it.
+            match &export.host {
+                Some((krate, planned)) => format!(
+                    "$crate::__home_dependency!({krate} $alias [{}] {requests:?} $request {{ {uses} }});",
+                    planned.join(" ")
+                ),
                 None => uses,
             }
         }
@@ -934,6 +935,13 @@ fn lib_source(
                 "`{}` cannot be used in Rust: {reason}",
                 export.name
             ))
+        }
+    };
+    let uses = |file: &RustFile, path: &str, export: &Exported| {
+        let uses = uses_of(file, path, export);
+        match export.replan {
+            true => format!("$crate::__replan!({requests:?} $request); {uses}"),
+            false => uses,
         }
     };
     let listed = |file: &RustFile| {
@@ -1035,37 +1043,93 @@ fn lib_source(
     // A package no build has seen yet: `import!` records it, which reruns the build script.
     let _ = writeln!(
         out,
-        "    ($kind:ident $package:literal $path:literal $name:ident $alias:ident $module:ident $request:literal) => {{ $crate::__import_request!({:?} $request $package); }};",
-        crate::requests_file(&config.cache).display().to_string()
+        "    ($kind:ident $package:literal $path:literal $name:ident $alias:ident $module:ident $request:literal) => {{ $crate::__import_request!({requests:?} $request $package); }};",
     );
     out.push_str("}\n");
-    home_macro(&mut out, homes)?;
+    host_macro(&mut out, config, files, hosted)?;
     Ok(out)
 }
 
-/// `__home!`, which `#[derive(Schema)]` expands next to each type: next to each [`Home`]'s
-/// anchor, the code that names its crate's types, and their `JsonCodec`, which serde gives.
-fn home_macro(out: &mut String, homes: &[Home]) -> Result<(), String> {
-    out.push_str("\n#[doc(hidden)]\n#[macro_export]\nmacro_rules! __home {\n");
-    for home in homes {
+/// `__host!(crate "file")`, which the first `import!` of each file expands: in each [`Hosted`]
+/// crate's root file, the code it holds. Elsewhere in that crate, if its root file has no
+/// `import!` to bring it, an error that says to add one.
+fn host_macro(
+    out: &mut String,
+    config: &Config,
+    files: &[RustFile],
+    hosted: &[Hosted],
+) -> Result<(), String> {
+    let crates: &[Crate] = config.crates.as_deref().unwrap_or_default();
+    let requests = crate::requests_file(&config.cache).display().to_string();
+    out.push_str("\n#[doc(hidden)]\n#[macro_export]\nmacro_rules! __host {\n");
+    for host in hosted {
+        let krate = &crates[host.krate];
+        let (name, root) = (&krate.name, &krate.root);
+        let request = format!("{}\t#host\t{name}", krate.dir.display());
+        if !krate.root_import {
+            // The root file gained an `import!` since the build script last ran.
+            let _ = writeln!(
+                out,
+                "    ({name} {root:?}) => {{ $crate::__import_request!({requests:?} {request:?} {name:?}); }};"
+            );
+            let mut held: Vec<&str> = host
+                .files
+                .iter()
+                .flat_map(|hosted| {
+                    files
+                        .iter()
+                        .filter(|file| file.module == hosted.module)
+                        .flat_map(|file| &file.exports)
+                })
+                .filter(|export| export.host.as_ref().is_some_and(|(at, _)| at == name))
+                .map(|export| export.name.as_str())
+                .collect();
+            held.sort_unstable();
+            held.dedup();
+            let message = format!(
+                "`{name}` holds the Rust code of {}, which names Rust types, and its root file {root} brings it with its first `import!`. Fix: move one of `{name}`'s `import!`s to the top of {root}",
+                held.iter()
+                    .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            let _ = writeln!(
+                out,
+                "    ({name} $file:literal) => {{ ::core::compile_error!({message:?}); }};"
+            );
+            continue;
+        }
         let mut tree = Tree::default();
-        for file in &home.files {
+        for file in &host.files {
             tree.insert(&file.module, Leaf::File(file.path.clone()))?;
         }
         let mut body = String::new();
         tree.print(&mut body, 3);
-        for path in &home.types {
-            let (_, within) = path.split_once("::").unwrap_or(("", path));
-            let _ = writeln!(
-                body,
-                "            impl ::rsfx::schema::JsonCodec for crate::{within} {{ fn from_json(json: ::rsfx::schema::codec::Value) -> ::std::result::Result<Self, ::rsfx::schema::SchemaError> {{ ::rsfx::schema::codec::from_serde(json) }} fn to_json(&self) -> ::rsfx::schema::codec::Value {{ ::rsfx::schema::codec::to_serde(self) }} }}"
-            );
-        }
-        let anchor = home.anchor.rsplit("::").next().unwrap_or_default();
+        // `::{name}` names the crate's own types and code from any of its files. A binary whose
+        // library has its name gets that library there instead.
+        let own_library = !krate.lib
+            && crates
+                .iter()
+                .any(|other| other.lib && other.name == *name && other.dir == krate.dir);
+        let alias = match own_library {
+            true => String::new(),
+            false => format!("        extern crate self as {name};\n"),
+        };
+        let message = format!(
+            "the first `import!` in {root} brings the Rust code `{name}` holds for its imports, so it must be outside any `mod`. Fix: move it to the top of {root}"
+        );
         let _ = writeln!(
             out,
-            "    ({} {anchor}) => {{\n        #[doc(hidden)]\n        #[allow(missing_docs, unreachable_pub, unused, clippy::all)]\n        pub mod __rsfx {{\n{body}        }}\n    }};",
-            home.krate
+            "    ({name} {root:?}) => {{\n{alias}        #[doc(hidden)]\n        #[allow(missing_docs, unreachable_pub, unused, clippy::all)]\n        pub mod __rsfx {{\n{body}        }}\n        const _: () = ::core::assert!(::rsfx::__is_root(::core::module_path!()), {message:?});\n    }};"
+        );
+        // The root file may have lost its `import!` since the build script last ran.
+        let root_file = root
+            .split('/')
+            .fold(krate.dir.clone(), |path, segment| path.join(segment));
+        let _ = writeln!(
+            out,
+            "    ({name} $file:literal) => {{ $crate::__root_import!({:?} {requests:?} {request:?} {name:?}); }};",
+            root_file.display().to_string()
         );
     }
     out.push_str("    ($($input:tt)*) => {};\n}\n");
@@ -1143,7 +1207,7 @@ impl Tree {
 
     fn print(&self, out: &mut String, depth: usize) {
         let indent = "    ".repeat(depth);
-        // A file whose types all have a Rust home generates nothing to glob.
+        // A file whose items all live in Rust crates generates nothing to glob.
         if let Some(Leaf::Glob(path)) = &self.leaf {
             let _ = writeln!(
                 out,
@@ -1444,10 +1508,10 @@ fn define_group(
         };
         match payload {
             None => code.push_str(&format!(
-                "\n#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]\npub struct {rpc_type};\n"
+                "\n#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, {SERDE}::Serialize, {SERDE}::Deserialize)]\n#[serde(crate = {SERDE:?})]\npub struct {rpc_type};\n"
             )),
             Some(at) if rust[at] != rpc_type => code.push_str(&format!(
-                "\n#[derive(Clone, Debug, PartialEq, ::serde::Serialize, ::serde::Deserialize)]\n#[serde(transparent)]\npub struct {rpc_type}(pub {});\n",
+                "\n#[derive(Clone, Debug, PartialEq, {SERDE}::Serialize, {SERDE}::Deserialize)]\n#[serde(crate = {SERDE:?}, transparent)]\npub struct {rpc_type}(pub {});\n",
                 rust[at]
             )),
             Some(_) => {}
@@ -1566,6 +1630,9 @@ fn group_source(
     out
 }
 
+/// serde as `rsfx` re-exports it, so a crate that holds generated code needs no serde of its own.
+const SERDE: &str = "::rsfx::schema::codec::serde";
+
 /// Indices of `entries`, each after the entries its representation reaches.
 fn dependency_order(
     entries: &[(String, Value, Representation)],
@@ -1622,23 +1689,45 @@ fn rust_type_of<'a>(
         .or_else(|| own(references.get(node.get("$ref")?.as_str()?)?))
 }
 
-/// The paths of the Rust types a representation names, following references. A Rust type's
-/// insides are its own.
-fn rust_types(root: &Value, references: &serde_json::Map<String, Value>) -> BTreeSet<String> {
-    let mut found = BTreeSet::new();
+/// Whether a representation names a Rust type, following references.
+fn names_rust_type(root: &Value, references: &serde_json::Map<String, Value>) -> bool {
     let mut seen = HashSet::new();
     let mut stack = vec![root];
     while let Some(value) = stack.pop() {
         match value {
-            Value::Object(map) => {
-                if let Some(path) = rust_type_of(map, references) {
-                    found.insert(path.to_string());
-                } else if let Some(reference) = map.get("$ref").and_then(Value::as_str) {
+            Value::Object(map) if rust_type_of(map, references).is_some() => return true,
+            Value::Object(map) => match map.get("$ref").and_then(Value::as_str) {
+                Some(reference) => {
                     if seen.insert(reference)
                         && let Some(target) = references.get(reference)
                     {
                         stack.push(target);
                     }
+                }
+                None => stack.extend(map.values()),
+            },
+            Value::Array(values) => stack.extend(values),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The crates of the Rust types a representation names, and the references it names, without
+/// following them.
+fn layer(
+    root: &Value,
+    references: &serde_json::Map<String, Value>,
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut crates, mut named) = (BTreeSet::new(), BTreeSet::new());
+    let mut stack = vec![root];
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::Object(map) => {
+                if let Some(path) = rust_type_of(map, references) {
+                    crates.insert(path.split("::").next().unwrap_or(path).to_string());
+                } else if let Some(reference) = map.get("$ref").and_then(Value::as_str) {
+                    named.insert(reference.to_string());
                 } else {
                     stack.extend(map.values());
                 }
@@ -1647,12 +1736,362 @@ fn rust_types(root: &Value, references: &serde_json::Map<String, Value>) -> BTre
             _ => {}
         }
     }
-    found
+    (crates, named)
 }
 
-/// The crate of a Rust type's path.
-fn crate_of(path: &str) -> &str {
-    path.split("::").next().unwrap_or(path)
+/// What [`plan`] decides for an item, or for a reference no item exports.
+#[derive(Clone, Debug)]
+enum Placed {
+    /// Its code lives in `rsfx` (`None`) or in a crate, in [`Config::crates`].
+    At(Option<usize>),
+    /// It names Rust types and no crate imports it, so no crate holds it.
+    Unplanned,
+    /// No crate can hold it. `inherited` when that is because of something it uses.
+    Failed { reason: String, inherited: bool },
+}
+
+/// Something whose code lives in one place: an item, or a reference no item exports.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Node {
+    Item(usize),
+    Reference(String),
+}
+
+/// Where code lives, for every item `candidates` marks and every reference they reach.
+struct Plan {
+    items: Vec<Placed>,
+    extras: HashMap<String, Placed>,
+    /// The crates each item is planned for: those that import it, or something that uses it.
+    importers: Vec<BTreeSet<usize>>,
+}
+
+/// Places generated code. Code that names no Rust type lives in `rsfx`. Other code lives in the
+/// lowest crate that imports it, directly or through something that uses it, and that can name
+/// every crate it names: the crates of its Rust types and of the code it uses. Every other crate
+/// that imports it depends on that one.
+fn plan(
+    world: &World,
+    config: &Config,
+    candidates: &[bool],
+    rpc_homes: &[Option<usize>],
+    rpc_problems: &HashMap<usize, Vec<Option<String>>>,
+) -> Plan {
+    // Each schema item's own reference.
+    let mut own: HashMap<&str, usize> = HashMap::new();
+    for (index, item) in world.items.iter().enumerate() {
+        if let (true, ItemKind::Schema { representation }) = (candidates[index], &item.kind)
+            && let Some(reference) = world.representations[*representation]["$ref"].as_str()
+        {
+            own.entry(reference).or_insert(index);
+        }
+    }
+    // Each node's Rust crates, and the nodes it uses.
+    let mut uses: HashMap<Node, (BTreeSet<String>, BTreeSet<Node>)> = HashMap::new();
+    let mut queue: Vec<Node> = (0..world.items.len())
+        .filter(|&index| candidates[index])
+        .map(Node::Item)
+        .collect();
+    while let Some(node) = queue.pop() {
+        if uses.contains_key(&node) {
+            continue;
+        }
+        let mut roots: Vec<&Value> = Vec::new();
+        let mut used = BTreeSet::new();
+        match &node {
+            Node::Item(index) => match &world.items[*index].kind {
+                ItemKind::Schema { representation } => {
+                    let json = &world.representations[*representation];
+                    let definition = json["$ref"]
+                        .as_str()
+                        .and_then(|reference| world.references.get(reference));
+                    roots.push(definition.unwrap_or(json));
+                }
+                ItemKind::RpcGroup { members } => {
+                    for (member, problem) in members.iter().zip(&rpc_problems[index]) {
+                        if problem.is_some() {
+                            continue;
+                        }
+                        let rpc = &world.rpcs[member.rpc];
+                        let parts = [rpc.payload, rpc.success, rpc.error, member.failure];
+                        roots.extend(
+                            parts
+                                .into_iter()
+                                .flatten()
+                                .map(|at| &world.representations[at]),
+                        );
+                        if let Some(home) = rpc_homes[member.rpc].filter(|home| home != index) {
+                            used.insert(Node::Item(home));
+                        }
+                    }
+                }
+                ItemKind::Constant { .. } => {}
+            },
+            Node::Reference(reference) => roots.extend(world.references.get(reference)),
+        }
+        let mut crates = BTreeSet::new();
+        for root in roots {
+            let (found, named) = layer(root, &world.references);
+            crates.extend(found);
+            for reference in named {
+                let next = match own.get(reference.as_str()) {
+                    Some(&item) => Node::Item(item),
+                    None => Node::Reference(reference),
+                };
+                if next != node {
+                    used.insert(next);
+                }
+            }
+        }
+        queue.extend(used.iter().cloned());
+        uses.insert(node, (crates, used));
+    }
+
+    let mut importers: HashMap<Node, BTreeSet<usize>> = HashMap::new();
+    for import in &config.imports {
+        for item in imported(world, import) {
+            importers
+                .entry(Node::Item(item))
+                .or_default()
+                .insert(import.krate);
+        }
+    }
+    // A crate that imports something needs what it uses.
+    loop {
+        let mut changed = false;
+        for (node, (_, used)) in &uses {
+            let Some(from) = importers.get(node).cloned() else {
+                continue;
+            };
+            for dependency in used {
+                let to = importers.entry(dependency.clone()).or_default();
+                let before = to.len();
+                to.extend(&from);
+                changed |= to.len() != before;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let crates = config.crates.as_deref().map_err(String::as_str);
+    let listed = crates.unwrap_or_default();
+    // Each crate's dependencies in the workspace, direct or not.
+    let libraries: HashMap<&str, usize> = listed
+        .iter()
+        .enumerate()
+        .filter(|(_, krate)| krate.lib)
+        .map(|(index, krate)| (krate.name.as_str(), index))
+        .collect();
+    let below: Vec<HashSet<usize>> = (0..listed.len())
+        .map(|from| {
+            let mut seen = HashSet::new();
+            let mut stack = vec![from];
+            while let Some(at) = stack.pop() {
+                for name in &listed[at].names {
+                    if let Some(&library) = libraries.get(name.as_str())
+                        && library != from
+                        && seen.insert(library)
+                    {
+                        stack.push(library);
+                    }
+                }
+            }
+            seen
+        })
+        .collect();
+    let mut planner = Planner {
+        world,
+        uses: &uses,
+        importers: &importers,
+        crates,
+        below: &below,
+        placed: HashMap::new(),
+        visiting: HashSet::new(),
+    };
+    let items = (0..world.items.len())
+        .map(|index| match candidates[index] {
+            true => planner.place(&Node::Item(index)),
+            false => Placed::At(None),
+        })
+        .collect();
+    let extras = uses
+        .keys()
+        .filter_map(|node| match node {
+            Node::Reference(reference) => Some((reference.clone(), planner.place(node))),
+            Node::Item(_) => None,
+        })
+        .collect();
+    let importers = (0..world.items.len())
+        .map(|index| {
+            importers
+                .get(&Node::Item(index))
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    Plan {
+        items,
+        extras,
+        importers,
+    }
+}
+
+struct Planner<'a> {
+    world: &'a World,
+    uses: &'a HashMap<Node, (BTreeSet<String>, BTreeSet<Node>)>,
+    importers: &'a HashMap<Node, BTreeSet<usize>>,
+    crates: Result<&'a [Crate], &'a str>,
+    below: &'a [HashSet<usize>],
+    placed: HashMap<Node, Placed>,
+    visiting: HashSet<Node>,
+}
+
+impl Planner<'_> {
+    fn place(&mut self, node: &Node) -> Placed {
+        if let Some(placed) = self.placed.get(node) {
+            return placed.clone();
+        }
+        // In a cycle the first node met decides for the rest.
+        if !self.visiting.insert(node.clone()) {
+            return Placed::At(None);
+        }
+        let (crates, used) = &self.uses[node];
+        let mut needs = crates.clone();
+        let mut placed = None;
+        for dependency in used {
+            match self.place(dependency) {
+                Placed::At(None) => {}
+                Placed::At(Some(host)) => {
+                    if let Ok(crates) = self.crates {
+                        needs.insert(crates[host].name.clone());
+                    }
+                }
+                Placed::Unplanned => placed = Some(Placed::Unplanned),
+                Placed::Failed { reason, inherited } => {
+                    let reason = match inherited {
+                        true => reason,
+                        false => format!(
+                            "it uses `{}`, which cannot be used in Rust: {reason}",
+                            self.name(dependency)
+                        ),
+                    };
+                    placed = Some(Placed::Failed {
+                        reason,
+                        inherited: true,
+                    });
+                    break;
+                }
+            }
+        }
+        let placed = placed.unwrap_or_else(|| self.choose(&needs, self.importers.get(node)));
+        self.visiting.remove(node);
+        self.placed.insert(node.clone(), placed.clone());
+        placed
+    }
+
+    fn name(&self, node: &Node) -> String {
+        match node {
+            Node::Item(index) => self.world.items[*index].name.clone(),
+            Node::Reference(reference) => reference.clone(),
+        }
+    }
+
+    /// The crate that holds code naming the crates `needs`, among those that import it.
+    fn choose(&self, needs: &BTreeSet<String>, importers: Option<&BTreeSet<usize>>) -> Placed {
+        let failed = |reason: String| Placed::Failed {
+            reason,
+            inherited: false,
+        };
+        if needs.is_empty() {
+            return Placed::At(None);
+        }
+        let Some(importers) = importers.filter(|importers| !importers.is_empty()) else {
+            return Placed::Unplanned;
+        };
+        let crates = match self.crates {
+            Ok(crates) => crates,
+            Err(error) => {
+                return failed(format!(
+                    "it names Rust types, so its Rust code lives in a crate that imports it, and rsfx cannot list the workspace's crates: {error}"
+                ));
+            }
+        };
+        let quoted = |names: &mut dyn Iterator<Item = &String>| {
+            names
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let can_name = |krate: usize, name: &String| {
+            crates[krate].name == *name || crates[krate].names.contains(name)
+        };
+        let able: Vec<usize> = importers
+            .iter()
+            .copied()
+            .filter(|&krate| needs.iter().all(|name| can_name(krate, name)))
+            .collect();
+        if able.is_empty() {
+            let first = *importers.first().unwrap_or(&0);
+            return failed(format!(
+                "its Rust code names the crates {}, so it lives in a crate that imports it and depends on them, and none does. Fix: add {} to [dependencies] in {}",
+                quoted(&mut needs.iter()),
+                quoted(&mut needs.iter().filter(|name| !can_name(first, name))),
+                crates[first].dir.join("Cargo.toml").display()
+            ));
+        }
+        let lowest: Vec<usize> = able
+            .iter()
+            .copied()
+            .filter(|&krate| !able.iter().any(|other| self.below[krate].contains(other)))
+            .collect();
+        match lowest[..] {
+            [host] => Placed::At(Some(host)),
+            [first, second, ..] => failed(format!(
+                "the crates `{}` and `{}` both import it, and neither depends on the other, so its Rust code has no one crate to live in. Fix: import it in a crate both depend on",
+                crates[first].name, crates[second].name
+            )),
+            // Crates that depend on each other: any of them.
+            [] => Placed::At(Some(able[0])),
+        }
+    }
+}
+
+/// The items an `import!` names.
+fn imported(world: &World, import: &Import) -> Vec<usize> {
+    let Some((dir, target)) = crate::resolve::import_target(&import.specifier, &import.from) else {
+        return Vec::new();
+    };
+    let Some(package) = world.packages.iter().position(|package| package.dir == dir) else {
+        return Vec::new();
+    };
+    let path = match target {
+        ImportTarget::Subpath(subpath) => match world.packages[package].exports.get(&subpath) {
+            Some(path) => path.clone(),
+            None => return Vec::new(),
+        },
+        ImportTarget::File(path) => path,
+    };
+    let Some(file) = world
+        .files
+        .iter()
+        .find(|file| file.package == package && file.file == path)
+    else {
+        return Vec::new();
+    };
+    import
+        .names
+        .iter()
+        .filter_map(|name| {
+            file.exports.iter().find_map(|export| match export {
+                Export::Item {
+                    name: exported,
+                    item,
+                } if exported == name => Some(*item),
+                _ => None,
+            })
+        })
+        .collect()
 }
 
 /// The names of every reference a representation reaches, following references. A Rust type and
@@ -1894,6 +2333,62 @@ pub const KEYWORDS: &[&str] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_lives_in_the_lowest_importer_that_names_its_crates() {
+        let krate = |name: &str, lib: bool, names: &[&str]| Crate {
+            name: name.into(),
+            dir: PathBuf::from(name),
+            root: "src/lib.rs".into(),
+            lib,
+            names: names.iter().map(|name| name.to_string()).collect(),
+            root_import: true,
+        };
+        let crates = [
+            krate("engine", true, &["presence", "catalog"]),
+            krate("desktop", true, &["engine", "presence", "catalog"]),
+            krate("core", false, &["engine", "presence", "catalog"]),
+            krate("web", false, &[]),
+        ];
+        let world = World::default();
+        let (uses, importers) = (HashMap::new(), HashMap::new());
+        let below = [
+            HashSet::new(),
+            HashSet::from([0]),
+            HashSet::from([0]),
+            HashSet::new(),
+        ];
+        let planner = Planner {
+            world: &world,
+            uses: &uses,
+            importers: &importers,
+            crates: Ok(&crates),
+            below: &below,
+            placed: HashMap::new(),
+            visiting: HashSet::new(),
+        };
+        let needs: BTreeSet<String> = ["presence".into(), "catalog".into()].into();
+        let choose = |importers: &[usize]| {
+            planner.choose(&needs, Some(&importers.iter().copied().collect()))
+        };
+        let reason = |placed: Placed| match placed {
+            Placed::Failed { reason, .. } => reason,
+            other => panic!("expected a failure, got {other:?}"),
+        };
+
+        assert!(matches!(choose(&[1, 0, 2, 3]), Placed::At(Some(0))));
+        assert!(reason(choose(&[1, 2])).contains(
+            "the crates `desktop` and `core` both import it, and neither depends on the other"
+        ));
+        assert!(
+            reason(choose(&[3])).contains("Fix: add `catalog`, `presence` to [dependencies] in")
+        );
+        assert!(matches!(planner.choose(&needs, None), Placed::Unplanned));
+        assert!(matches!(
+            planner.choose(&BTreeSet::new(), None),
+            Placed::At(None)
+        ));
+    }
 
     #[test]
     fn module_names_are_snake_case_identifiers() {

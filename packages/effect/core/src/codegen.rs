@@ -938,10 +938,8 @@ impl<'a> Generator<'a> {
         boxed: bool,
         path: &str,
     ) -> Result<String> {
-        // Only the type's own crate holds code that names it, so the path starts at `crate`.
         if let Some(rust) = rust_type(representation, self.references) {
-            let (_, within) = rust.split_once("::").unwrap_or(("", rust));
-            return Ok(format!("crate::{within}"));
+            return Ok(format!("::{rust}"));
         }
         match representation.decoding() {
             None => {}
@@ -1667,8 +1665,7 @@ mod tests {
         assert!(!module.contains("ListSuccess"));
     }
 
-    /// Code that names a Rust type lives in that type's crate, so its path starts at `crate`. A
-    /// checked string is its own Rust type too, not a newtype around it.
+    /// A checked string marked with a Rust type is that type too, not a newtype around it.
     #[test]
     fn a_node_marked_with_a_rust_type_is_that_type() {
         let document = document(serde_json::json!({
@@ -1689,8 +1686,8 @@ mod tests {
         let names = ["StatusSuccess".into(), "Lookup".into()];
         let Types { module, types, .. } =
             generate_types(&document, &names, &HashMap::new()).unwrap();
-        assert_eq!(types, ["crate::UserStatus", "Lookup"]);
-        assert!(module.contains("pub user: crate::ids::UserId,"));
+        assert_eq!(types, ["::presence::UserStatus", "Lookup"]);
+        assert!(module.contains("pub user: ::presence::ids::UserId,"));
         assert!(!module.contains("struct UserStatus"));
     }
 

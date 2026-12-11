@@ -54,7 +54,7 @@ include!(concat!(env!("OUT_DIR"), "/imports.rs"));
 
 #[cfg(feature = "import")]
 #[doc(hidden)]
-pub use rsfx_macros::{__home_dependency, __import_request};
+pub use rsfx_macros::{__home_dependency, __import_request, __replan, __root_import};
 
 // Public for the generated table, which names its helpers.
 #[cfg(feature = "roundtrip")]

@@ -237,11 +237,14 @@ byte for byte.
 Rust that imports a contract holding such a type uses the Rust type itself,
 never a copy: `import!({ UserStatus } from ...)` is the crate's own
 `UserStatus`, and a generated struct or RPC that holds one holds that type.
-The code generated for such a contract lives, hidden, in the type's own crate,
-so a crate that imports it must depend on that crate; `import!` says so when
-it does not. The type needs `Clone`, `Debug` and `PartialEq`, which generated
-types derive, and a public module path. A contract that holds types of two
-Rust crates cannot be used in Rust: split it.
+The code generated for such a contract lives, hidden, in the lowest crate that
+imports it and depends on the crates of the types it holds. Other crates that
+import it must depend on that crate; `import!` says so when they do not. That
+crate's root file (`src/lib.rs` or `src/main.rs`) needs an `import!` at the top
+level, outside any `mod`, which brings the hidden code. When two crates that
+import a contract do not depend on each other, import it in a crate both depend
+on. The type needs `Clone`, `Debug` and `PartialEq`, which generated types
+derive, and a public module path.
 
 A group used only between Rust programs can be written in Rust with
 `#[rpc(...)]` on each payload type and `rpc_group!`; see the

@@ -9,12 +9,18 @@
 // Macros name `::rsfx`, including inside this crate.
 extern crate self as rsfx;
 
-// What `#[derive(Schema)]` expands next to each type. The `rsfx` crate's imports replace it with
-// the generated code that names the type's crate's Rust types, which only that crate can hold.
+/// Whether `module_path!()` is a crate's root: `import!` checks it holds a crate's hosted code there.
 #[doc(hidden)]
-#[macro_export]
-macro_rules! __home {
-    ($($input:tt)*) => {};
+pub const fn __is_root(module_path: &str) -> bool {
+    let bytes = module_path.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b':' {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 mod cause;

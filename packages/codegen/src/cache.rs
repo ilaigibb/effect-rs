@@ -1,6 +1,7 @@
 //! The cache under `target/rsfx/`: what Node last reported about the imported packages, keyed by
 //! a hash of every file it read. Node runs only when that hash changes.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -16,6 +17,39 @@ pub struct Config {
     pub missing: Vec<String>,
     /// `target/rsfx`.
     pub cache: PathBuf,
+    /// The cargo workspace's crates, or why cargo could not list them.
+    pub crates: Result<Vec<Crate>, String>,
+    /// Every `import!` in the workspace's Rust sources.
+    pub imports: Vec<Import>,
+    /// The workspace's Cargo.toml files: a new dependency can move where generated code lives.
+    pub manifests: Vec<PathBuf>,
+}
+
+/// One crate of the cargo workspace: a target of one of its packages.
+#[derive(Clone, Debug)]
+pub struct Crate {
+    pub name: String,
+    /// The package's directory.
+    pub dir: PathBuf,
+    /// The root file, from `dir`, as `src/lib.rs`.
+    pub root: String,
+    /// A library, which other crates can depend on.
+    pub lib: bool,
+    /// The crates its code can name: its dependencies, and its package's library.
+    pub names: BTreeSet<String>,
+    /// Whether its root file holds an `import!`.
+    pub root_import: bool,
+}
+
+/// One `import!` call.
+#[derive(Clone, Debug)]
+pub struct Import {
+    /// The importing crate, in [`Config::crates`].
+    pub krate: usize,
+    /// Its package's directory, which a specifier resolves from.
+    pub from: PathBuf,
+    pub specifier: String,
+    pub names: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]

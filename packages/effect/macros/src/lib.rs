@@ -51,6 +51,18 @@ pub fn __import_request(input: TokenStream) -> TokenStream {
 
 #[doc(hidden)]
 #[proc_macro]
+pub fn __replan(input: TokenStream) -> TokenStream {
+    import::replan(input.into()).into()
+}
+
+#[doc(hidden)]
+#[proc_macro]
+pub fn __root_import(input: TokenStream) -> TokenStream {
+    import::root_import(input.into()).into()
+}
+
+#[doc(hidden)]
+#[proc_macro]
 pub fn __home_dependency(input: TokenStream) -> TokenStream {
     import::home_dependency(input.into()).into()
 }

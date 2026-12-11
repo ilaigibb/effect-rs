@@ -30,15 +30,30 @@ pub trait JsonCodec: Sized {
     fn to_json(&self) -> Value;
 }
 
-/// [`JsonCodec::from_json`] for a type whose home is Rust: its serde impls, which its `Schema`
-/// describes. Generated code implements `JsonCodec` with these in the type's own crate.
-pub fn from_serde<T: serde::de::DeserializeOwned>(json: Value) -> Result<T, SchemaError> {
-    serde_json::from_value(json).map_err(|error| SchemaError::Serde(error.to_string()))
+/// `JsonCodec` through serde, for `#[derive(Schema)]` types: generated code that holds one reads
+/// and writes it with its serde impls, which its `Schema` describes. The derive implements
+/// `JsonCodec` where `for<'a> Serde<'a, T>: SerdeCodec`, a bound rustc checks only where the impl
+/// is used, so a type with only `Serialize` still derives.
+#[doc(hidden)]
+pub struct Serde<'a, T>(std::marker::PhantomData<&'a T>);
+
+#[doc(hidden)]
+pub trait SerdeCodec {
+    type Value;
+    fn from_json(json: Value) -> Result<Self::Value, SchemaError>;
+    fn to_json(value: &Self::Value) -> Value;
 }
 
-/// [`JsonCodec::to_json`] for a type whose home is Rust, as [`from_serde`].
-pub fn to_serde<T: Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).unwrap_or(Value::Null)
+impl<T: Serialize + serde::de::DeserializeOwned> SerdeCodec for Serde<'_, T> {
+    type Value = T;
+
+    fn from_json(json: Value) -> Result<T, SchemaError> {
+        serde_json::from_value(json).map_err(|error| SchemaError::Serde(error.to_string()))
+    }
+
+    fn to_json(value: &T) -> Value {
+        serde_json::to_value(value).unwrap_or(Value::Null)
+    }
 }
 
 fn invalid(message: impl Into<String>) -> SchemaError {

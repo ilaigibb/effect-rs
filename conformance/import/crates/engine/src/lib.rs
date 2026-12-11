@@ -38,11 +38,15 @@ pub fn serve(builder: RpcServerBuilder<EngineRpcs>) -> RpcServerBuilder<EngineRp
             Ok(PresenceCard {
                 status: status(user),
                 note: "online".into(),
+                playing: catalog::GameVersion {
+                    id: "1.21.4".into(),
+                    stable: true,
+                },
             })
         })
 }
 
-/// The contract's `UserStatus` is this crate's own Rust type: no conversion, no copy.
+/// The contract's `UserStatus` is `presence`'s own Rust type: no conversion, no copy.
 fn status(user_id: presence::UserId) -> presence::UserStatus {
     presence::UserStatus {
         user_id,
