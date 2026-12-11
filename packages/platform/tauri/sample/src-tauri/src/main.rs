@@ -38,6 +38,8 @@ fn main() {
         .build()
         .expect("a handler for each of SampleRpcs");
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(rsfx_platform_tauri::init(server))
         .run(tauri::generate_context!())
         .expect("the sample app runs");

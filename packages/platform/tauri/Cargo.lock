@@ -3268,6 +3268,8 @@ dependencies = [
  "rsfx-platform-tauri",
  "tauri",
  "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
  "tokio",
 ]
 

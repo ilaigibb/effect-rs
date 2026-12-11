@@ -63,9 +63,10 @@ impl Hub {
     }
 }
 
-/// The plugin `rsfx` and the official plugins whose Rust APIs the services use. Tauri holds its
-/// plugin store while a plugin sets up, so `rsfx` can't add them then; it runs them itself, and
-/// their commands stay unreachable.
+/// The plugin `rsfx` and the official plugins it owns: single-instance and deep-link. Tauri holds
+/// its plugin store while a plugin sets up, so `rsfx` can't add them then; it runs them itself, and
+/// their commands stay unreachable. Dialogs and opening use the app's own dialog and opener
+/// plugins, which the app may also want for itself, and a plugin set up twice runs twice.
 pub(crate) struct WithPlugins<R: Runtime> {
     /// Set up in order, `rsfx` last. Single-instance goes first: a second launch exits there.
     plugins: Vec<Box<dyn Plugin<R>>>,
@@ -86,8 +87,6 @@ impl<R: Runtime> WithPlugins<R> {
         if deep_links {
             plugins.push(Box::new(tauri_plugin_deep_link::init()));
         }
-        plugins.push(Box::new(tauri_plugin_dialog::init()));
-        plugins.push(Box::new(tauri_plugin_opener::init()));
         plugins.push(Box::new(rsfx));
         Self { plugins }
     }
@@ -135,6 +134,10 @@ impl<R: Runtime> Plugin<R> for WithPlugins<R> {
     }
 
     fn on_event(&mut self, app: &AppHandle<R>, event: &RunEvent) {
+        // Every plugin is set up by now, whatever order the app added them in.
+        if let RunEvent::Ready = event {
+            expect_app_plugins(app);
+        }
         for plugin in &mut self.plugins {
             plugin.on_event(app, event);
         }
@@ -144,6 +147,18 @@ impl<R: Runtime> Plugin<R> for WithPlugins<R> {
         let rsfx = self.plugins.last_mut().expect("rsfx is last");
         rsfx.extend_api(invoke)
     }
+}
+
+/// Fails at startup, not at the first dialog, when the app lacks a plugin the services use.
+fn expect_app_plugins<R: Runtime>(app: &AppHandle<R>) {
+    assert!(
+        app.try_state::<tauri_plugin_dialog::Dialog<R>>().is_some(),
+        "rsfx: add `tauri_plugin_dialog::init()` to the app, which `Dialog` uses"
+    );
+    assert!(
+        app.try_state::<tauri_plugin_opener::Opener<R>>().is_some(),
+        "rsfx: add `tauri_plugin_opener::init()` to the app, which `Opener` uses"
+    );
 }
 
 /// Hands deep links to `App.events`: the ones the app launched with, then each one opened.

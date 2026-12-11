@@ -6,8 +6,10 @@ Tauri's IPC, and the page provides `TauriServices.layer` and uses Effect's own
 services. You write no Tauri command and no `invoke`. The
 [sample app](../../../../packages/platform/tauri/sample) is all of this, working.
 
-Add the crate and `@rsfx/platform-tauri` at rsfx's version, then grant the
-plugin to your windows in a capability:
+Add the crate and `@rsfx/platform-tauri` at rsfx's version, and the
+`tauri-plugin-dialog` and `tauri-plugin-opener` crates, whose plugins the app
+adds next to `rsfx` for `Dialog` and `Opener`. Then grant the plugin to your
+windows in a capability:
 
 ```json
 { "identifier": "default", "windows": ["main"], "permissions": ["rsfx:default"] }
@@ -97,6 +99,9 @@ fn main() {
         .net(["example.com:443"])
         .build();
     tauri::Builder::default()
+        // `Dialog` and `Opener` use the app's own dialog and opener plugins.
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(rsfx)
         .run(tauri::generate_context!())
         .expect("the app runs");

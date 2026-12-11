@@ -125,6 +125,8 @@ fn main() {
         .deep_links(false)
         .build();
     let app = mock_builder()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(plugin)
         .channel_interceptor(|_, callback, index, body| {
             let (key, message) = channel_message(body);
