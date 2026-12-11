@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 description = "Build-time half of `rsfx::import!`: generates and caches Rust for TypeScript contracts."
+# src/lib.rs includes rsfx-macros' scanner, which moves to a shared crate when rsfx is published.
+publish = false
 # Reaches into rsfx-macros' source, which the package does not carry.
 exclude = ["tests/module_names.rs"]
 
