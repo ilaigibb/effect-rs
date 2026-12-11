@@ -768,7 +768,10 @@ impl<'a> Generator<'a> {
             let variant = variant_names.allocate_variant(&tag_value);
             // A named member keeps its own type, which checks its tag when it decodes.
             if let Representation::Reference { reference } = member {
-                let ty = self.reference(reference, &format!("{path}.{index}"))?;
+                let ty = match rust_type(member, self.references) {
+                    Some(rust) => format!("::{rust}"),
+                    None => self.reference(reference, &format!("{path}.{index}"))?,
+                };
                 let _ = writeln!(variants, "    {variant}({ty}),");
                 let _ = writeln!(
                     decode,
@@ -1689,6 +1692,32 @@ mod tests {
         assert_eq!(types, ["::presence::UserStatus", "Lookup"]);
         assert!(module.contains("pub user: ::presence::ids::UserId,"));
         assert!(!module.contains("struct UserStatus"));
+    }
+
+    #[test]
+    fn a_tagged_union_holds_its_rust_typed_members_as_themselves() {
+        let member = |tag: &str, rust: &str| {
+            serde_json::json!({ "_tag": "Objects", "checks": [], "indexSignatures": [],
+                "annotations": { "rsfx/rust": rust },
+                "propertySignatures": [{ "name": { "type": "string", "value": "type" },
+                    "isOptional": false, "isMutable": false,
+                    "type": { "_tag": "Literal", "literal": { "type": "string", "value": tag } } }] })
+        };
+        let document = document(serde_json::json!({
+            "representations": [{ "_tag": "Union", "checks": [], "types": [
+                { "_tag": "Reference", "$ref": "Card" },
+                { "_tag": "Reference", "$ref": "Badge" },
+            ] }],
+            "references": {
+                "Card": member("card", "presence::Card"),
+                "Badge": member("badge", "presence::Badge"),
+            }
+        }));
+        let names = ["Shown".into()];
+        let Types { module, .. } = generate_types(&document, &names, &HashMap::new()).unwrap();
+        assert!(module.contains("Card(::presence::Card),"), "{module}");
+        assert!(module.contains("impl ::std::convert::From<::presence::Badge> for Shown"));
+        assert!(!module.contains("struct Card"));
     }
 
     /// Effect drops a record's keys that its key schema rejects. Only a generated type's parser
