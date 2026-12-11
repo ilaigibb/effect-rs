@@ -559,9 +559,10 @@ describe("cargo rebuilds the rsfx crate only when TypeScript changes", () => {
       (text) =>
         `${text}\nexport const ProjectId = Schema.String.pipe(Schema.brand("ProjectId"));\n`,
       () => {
+        // Another test file's build in this target dir may take the lock first and regenerate
+        // `rsfx` itself, so the generated file, not cargo's log, shows the regeneration.
         const log = verbose();
-        expect(log).toMatch(/Compiling rsfx v/);
-        expect(log).toMatch(/Fresh rsfx-core v/);
+        expect(log).not.toMatch(/Compiling rsfx-core v/);
         expect(readFileSync(generated, "utf8")).toContain("pub struct ProjectId(");
       },
     );
