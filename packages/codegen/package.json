@@ -1,7 +1,7 @@
 {
   "name": "@rsfx/codegen",
   "version": "0.1.0",
-  "description": "The TypeScript half of `rsfx::import!`: loads TypeScript Effect contracts and describes them for the rsfx crate to generate Rust from.",
+  "description": "The TypeScript half of `rsfx::import!`, which loads TypeScript Effect contracts for Rust, and `rsfx-codegen rust`, which writes Rust crates as TypeScript packages.",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",

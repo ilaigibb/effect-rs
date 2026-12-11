@@ -37,14 +37,11 @@ pub use rsfx_macros::import;
 #[doc(inline)]
 pub use rsfx_sql_sqlite as sql_sqlite;
 
-/// `effect/testing` for Rust: how a program behaves while a TypeScript test drives it,
-/// [`roundtrip`](testing::roundtrip) with the `roundtrip` feature, and
-/// [`typescript`](testing::typescript) with the `typescript` feature.
+/// `effect/testing` for Rust: how a program behaves while a TypeScript test drives it, and
+/// [`roundtrip`](testing::roundtrip) with the `roundtrip` feature.
 pub mod testing {
     #[cfg(feature = "roundtrip")]
     pub use crate::roundtrip::roundtrip;
-    #[cfg(feature = "typescript")]
-    pub use crate::typescript::typescript;
     #[doc(inline)]
     pub use rsfx_core::testing::*;
 }
@@ -61,7 +58,5 @@ pub use rsfx_macros::{__home_dependency, __import_request, __replan, __root_impo
 #[doc(hidden)]
 pub mod roundtrip;
 
-#[cfg(any(feature = "roundtrip", feature = "typescript"))]
+#[cfg(feature = "roundtrip")]
 mod node;
-#[cfg(feature = "typescript")]
-mod typescript;

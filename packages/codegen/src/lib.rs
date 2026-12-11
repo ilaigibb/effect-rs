@@ -8,6 +8,8 @@ mod resolve;
 // rsfx-macros finds a file's first `import!` with the same scan. The package does not carry it.
 #[path = "../../effect/macros/src/scan.rs"]
 mod scan;
+#[cfg(feature = "typescript")]
+pub mod typescript;
 pub mod world;
 
 use std::path::{Path, PathBuf};

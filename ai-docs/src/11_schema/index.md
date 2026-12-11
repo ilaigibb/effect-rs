@@ -14,17 +14,22 @@ field serde writes with `with`. An attribute the derive cannot describe, such as
 
 A contract's home is TypeScript unless a Rust crate must own the type, such as
 a crate kept close to an upstream that changes it. TypeScript then imports the
-Rust type. One test in that crate lists the types, and
-`rsfx::testing::typescript` writes their schemas to a TypeScript file through
-Effect's own `Codegen`: checks, optional keys and the rest of what the derive
-reads. A contract imports and re-exports that file like any other module. Turn
-on rsfx's `typescript` feature in `[dev-dependencies]`.
+crate as a package, by its name with the part before the first `-` as the
+scope: `modrinth-content-management` is `@modrinth/content-management`, and a
+name without a `-` is itself. The crate needs no change. Every public type with
+`#[derive(Schema)]` is in the package, as the schema Effect's own `Codegen`
+writes for it: checks, optional keys and the rest of what the derive reads. The
+root exports every type, each public module is a subpath
+(`@acme/presence/status`), and named, namespace, default and `import type`
+imports work as for any package.
 
-Commit the file. When it is missing or no longer matches the Rust types, the
-test writes the new one and fails, so CI fails on a stale copy and the next
-local run passes. Run `cargo test --no-fail-fast` to update it: another test
-that reads the stale copy may fail first. Keep the file out of your formatter: the test compares it
-byte for byte.
+`rsfx-codegen rust`, from `@rsfx/codegen`, writes the packages a TypeScript
+project imports, into `.rsfx/`, linked from `node_modules`. Nothing is
+committed. Run it before tsc, tests or a build
+(`"check": "rsfx-codegen rust && tsc -p ."`), and `rsfx-codegen rust --watch`
+beside the dev server. It builds a small program per crate the first time,
+then again only when the crate's Rust changes. A generic type gets no schema,
+and a name two modules share is left out of the root; generating says so.
 
 Rust that imports a contract holding such a type uses the Rust type itself,
 never a copy: `import!({ UserStatus } from ...)` is the crate's own

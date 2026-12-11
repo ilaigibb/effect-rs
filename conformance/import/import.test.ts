@@ -610,7 +610,7 @@ describe("a package imported after a build", () => {
       expect(second.status).toBe(0);
     } finally {
       rmSync(crate, { recursive: true, force: true });
-      rmSync(join(workspace, "node_modules"), { recursive: true, force: true });
+      rmSync(extra, { recursive: true, force: true });
       writeFileSync(join(workspace, "Cargo.lock"), lock);
     }
   }, 600_000);

@@ -1,6 +1,6 @@
 # rsfx
 
-The codegen that [rsfx](https://github.com/ilaigibb/effect-rs)'s `import!` macro runs to give Rust your TypeScript Effect contracts. rsfx is the bridge between Rust and TypeScript Effect.
+The codegen that [rsfx](https://github.com/ilaigibb/effect-rs)'s `import!` macro runs to give Rust your TypeScript Effect contracts, and `rsfx-codegen rust`, which gives TypeScript your Rust crates as packages. rsfx is the bridge between Rust and TypeScript Effect.
 
 Install it next to the `rsfx` crates, at the same version:
 

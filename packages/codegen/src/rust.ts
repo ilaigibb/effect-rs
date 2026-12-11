@@ -1,0 +1,481 @@
+// TypeScript imports a Rust crate as it imports any package: `import { IconConfig } from
+// "@modrinth/content-management"`. `rsfx-codegen rust` finds the crates a project imports, builds
+// for each a small program that prints the schema of every type the crate exports with
+// `#[derive(Schema)]`, and writes each crate as a package under `.rsfx/`, linked into
+// `node_modules`. tsc, Vite, Node and bundlers then resolve it as they resolve any package.
+
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  watch as watchFiles,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { identifier, toTypeScript, type ExportJson } from "./document.ts";
+
+/** A crate TypeScript can import: a workspace member that depends on `rsfx`. */
+interface Crate {
+  readonly name: string;
+  /** The package name TypeScript imports it by. */
+  readonly packageName: string;
+  readonly manifest: string;
+  readonly root: string;
+  /** The crate and the local crates it depends on, whose sources make its schemas. */
+  readonly sources: ReadonlyArray<string>;
+  readonly rsfx: Source;
+}
+
+/** Where a dependency comes from, as cargo's metadata says. */
+type Source =
+  | { readonly path: string }
+  | { readonly git: string; readonly rev: string }
+  | { readonly version: string };
+
+interface Workspace {
+  readonly root: string;
+  readonly target: string;
+  readonly crates: ReadonlyArray<Crate>;
+}
+
+/** What the crate's program prints: its schemas, and the names each public module exports. */
+interface Printed {
+  readonly export: ExportJson;
+  readonly modules: Record<string, Record<string, string>>;
+}
+
+/**
+ * The package name of a crate: `modrinth-content-management` is `@modrinth/content-management`, a
+ * name without a `-` is itself.
+ */
+export function packageName(crate: string): string {
+  const dash = crate.indexOf("-");
+  return dash === -1 ? crate : `@${crate.slice(0, dash)}/${crate.slice(dash + 1)}`;
+}
+
+/**
+ * Writes a package for every crate `project`'s sources import, building each crate's program
+ * only when its Rust sources changed. Returns the package names written.
+ */
+export async function generate(project: string): Promise<ReadonlyArray<string>> {
+  const workspace = cargoWorkspace(project);
+  const imported = importedCrates(project, workspace.crates);
+  for (const crate of imported) await writePackage(project, workspace, crate);
+  return imported.map((crate) => crate.packageName);
+}
+
+/**
+ * `generate`, then again whenever a source of the project or of an imported crate changes. A
+ * failure is logged and the watch goes on. Runs until the process ends.
+ */
+export async function watch(project: string, log: (line: string) => void): Promise<void> {
+  let queue: Promise<void> = Promise.resolve();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let folders = new Set<string>();
+  let watchers: Array<ReturnType<typeof watchFiles>> = [];
+  const later = () => {
+    clearTimeout(timer);
+    timer = setTimeout(run, 100);
+  };
+  const run = () => {
+    queue = queue.then(async () => {
+      try {
+        const workspace = cargoWorkspace(project);
+        const crates = importedCrates(project, workspace.crates);
+        folders = new Set(crates.flatMap((crate) => crate.sources));
+        for (const crate of crates) await writePackage(project, workspace, crate);
+        log(`rsfx: ${crates.length === 0 ? "no crates imported" : names(crates)}`);
+      } catch (error) {
+        log(`rsfx: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      for (const watcher of watchers) watcher.close();
+      watchers = [
+        watchFiles(project, { recursive: true }, (_, file) => {
+          if (file !== null && isSource(file) && !skipped(file)) later();
+        }),
+        ...[...folders].map((folder) =>
+          watchFiles(folder, { recursive: true }, (_, file) => {
+            if (file !== null && /\.rs$|Cargo\.(toml|lock)$/.test(file) && !skipped(file)) later();
+          }),
+        ),
+      ];
+    });
+  };
+  run();
+  await new Promise<never>(() => {});
+}
+
+function names(crates: ReadonlyArray<Crate>): string {
+  return crates.map((crate) => crate.packageName).join(", ");
+}
+
+function cargoWorkspace(project: string): Workspace {
+  const metadata = cargo(["metadata", "--format-version", "1"], project) as Metadata;
+  const byId = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
+  const deps = new Map(metadata.resolve.nodes.map((node) => [node.id, node.deps]));
+  const crates = metadata.workspace_members.flatMap((id): Array<Crate> => {
+    const pkg = byId.get(id)!;
+    const rsfx = deps.get(id)?.find((dep) => byId.get(dep.pkg)?.name === "rsfx");
+    const lib = pkg.targets.find((target) => target.kind.includes("lib"));
+    if (rsfx === undefined || lib === undefined) return [];
+    return [
+      {
+        name: pkg.name,
+        packageName: packageName(pkg.name),
+        manifest: pkg.manifest_path,
+        root: lib.src_path,
+        sources: localClosure(id, byId, deps),
+        rsfx: source(byId.get(rsfx.pkg)!),
+      },
+    ];
+  });
+  return { root: metadata.workspace_root, target: metadata.target_directory, crates };
+}
+
+/** The folders of `id` and of every crate it depends on that has no registry or git source. */
+function localClosure(
+  id: string,
+  byId: Map<string, Package>,
+  deps: Map<string, ReadonlyArray<{ readonly pkg: string }>>,
+): Array<string> {
+  const seen = new Set([id]);
+  const queue = [id];
+  for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+    for (const dep of deps.get(next) ?? []) {
+      if (byId.get(dep.pkg)?.source === null && !seen.has(dep.pkg)) {
+        seen.add(dep.pkg);
+        queue.push(dep.pkg);
+      }
+    }
+  }
+  return [...seen].map((pkg) => dirname(byId.get(pkg)!.manifest_path)).sort();
+}
+
+function source(pkg: Package): Source {
+  if (pkg.source === null) return { path: dirname(pkg.manifest_path) };
+  const git = /^git\+([^?#]+)(?:\?[^#]*)?#(.+)$/.exec(pkg.source);
+  if (git) return { git: git[1]!, rev: git[2]! };
+  return { version: `=${pkg.version}` };
+}
+
+/** The crates the project's sources import, by `from`, `import` or `require`. */
+function importedCrates(project: string, crates: ReadonlyArray<Crate>): Array<Crate> {
+  const texts = sourceFiles(project).map((file) => readFileSync(file, "utf8"));
+  return crates.filter((crate) => {
+    const specifier = new RegExp(
+      String.raw`(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']${escape(crate.packageName)}(?:/[^"']*)?["']`,
+    );
+    return texts.some((text) => specifier.test(text));
+  });
+}
+
+const SOURCE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/;
+
+function isSource(file: string): boolean {
+  return SOURCE.test(file);
+}
+
+/** Folders no project source lives in: installs, builds, and dot-folders such as `.rsfx`. */
+function skipped(file: string): boolean {
+  return file
+    .split(/[\\/]/)
+    .some(
+      (part) =>
+        part === "node_modules" || part === "target" || part === "dist" || part.startsWith("."),
+    );
+}
+
+function sourceFiles(directory: string): Array<string> {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    if (skipped(entry.name)) return [];
+    if (entry.isDirectory()) return sourceFiles(path);
+    return isSource(entry.name) ? [path] : [];
+  });
+}
+
+/** Builds and runs the crate's program unless its sources are unchanged, then writes its package. */
+async function writePackage(project: string, workspace: Workspace, crate: Crate): Promise<void> {
+  const cache = join(workspace.target, "rsfx-typescript", crate.name);
+  const hash = sourceHash(workspace, crate);
+  const printedFile = join(cache, "printed.json");
+  const stamp = join(cache, "hash");
+  let printed: Printed;
+  if (existsSync(printedFile) && read(stamp) === hash) {
+    printed = JSON.parse(readFileSync(printedFile, "utf8")) as Printed;
+  } else {
+    printed = await runProgram(workspace, crate, cache);
+    writeIfChanged(printedFile, JSON.stringify(printed));
+    writeIfChanged(stamp, hash);
+  }
+  const folder = join(project, ".rsfx", ...crate.packageName.split("/"));
+  for (const [file, content] of packageFiles(crate, printed)) {
+    writeIfChanged(join(folder, file), content);
+  }
+  writeIfChanged(join(project, ".rsfx", ".gitignore"), "*\n");
+  link(join(project, "node_modules", ...crate.packageName.split("/")), folder, crate);
+}
+
+/** The files of the crate's package: its schemas, and a module per public Rust module. */
+function packageFiles(crate: Crate, printed: Printed): Map<string, string> {
+  const header = `// Generated by rsfx from the Rust crate \`${crate.name}\`. Do not edit: \`rsfx-codegen rust\` writes it.\n`;
+  const files = new Map<string, string>();
+  const exports: Record<string, string> = { ".": "./index.ts" };
+  files.set("index.ts", header + moduleSource(root(crate, printed.modules)));
+  for (const [path, names] of Object.entries(printed.modules)) {
+    if (path === "") continue;
+    exports[`./${path}`] = `./${path}.ts`;
+    files.set(`${path}.ts`, header + moduleSource(new Map(Object.entries(names))));
+  }
+  if (printed.export.names.length > 0) {
+    files.set("schemas.ts", toTypeScript(printed.export, crate.name));
+  }
+  const pkg = {
+    name: crate.packageName,
+    private: true,
+    type: "module",
+    exports,
+    imports: { "#schemas": "./schemas.ts" },
+  };
+  files.set("package.json", `${JSON.stringify(pkg, null, 2)}\n`);
+  return files;
+}
+
+/**
+ * The package root exports every type: the crate root's names, then each module's, except a name
+ * two types share, which only their modules export.
+ */
+function root(crate: Crate, modules: Printed["modules"]): Map<string, string> {
+  const top = new Map(Object.entries(modules[""] ?? {}));
+  const names = new Map(top);
+  const shared = new Map<string, string>();
+  for (const [path, entries] of Object.entries(modules)) {
+    for (const [name, key] of Object.entries(entries)) {
+      if (top.has(name)) continue;
+      if (!names.has(name)) names.set(name, key);
+      else if (names.get(name) !== key) shared.set(name, path);
+    }
+  }
+  for (const [name, path] of shared) {
+    names.delete(name);
+    console.error(
+      `rsfx: \`${name}\` is more than one type in the crate \`${crate.name}\`, so "${crate.packageName}" leaves it out. Fix: import it from its module, such as "${crate.packageName}/${path}"`,
+    );
+  }
+  return names;
+}
+
+function moduleSource(names: ReadonlyMap<string, string>): string {
+  const entries = [...names].sort(([a], [b]) => a.localeCompare(b));
+  if (entries.length === 0) return "export default {};\n";
+  const bindings = entries.map(([name, key]) =>
+    identifier(key) === name ? name : `${identifier(key)} as ${name}`,
+  );
+  const list = entries.map(([name]) => name).join(", ");
+  return `import { ${bindings.join(", ")} } from "#schemas";\n\nexport { ${list} };\n\nexport default { ${list} };\n`;
+}
+
+/** Links `node_modules/<package>` to the generated folder, refusing to replace a real package. */
+function link(path: string, target: string, crate: Crate): void {
+  const stat = lstatSafe(path);
+  if (stat?.isSymbolicLink()) {
+    if (resolve(dirname(path), readlinkSync(path)) === resolve(target)) return;
+    if (realpathSafe(path) === realpathSafe(target)) return;
+    rmSync(path);
+  } else if (stat !== undefined) {
+    throw new Error(
+      `${path} is already a package, so the crate \`${crate.name}\` cannot be "${crate.packageName}". Fix: rename the crate or remove that package`,
+    );
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  symlinkSync(target, path, "junction");
+}
+
+/** Builds and runs the crate's program, in a target folder of its own beside cargo's. */
+async function runProgram(workspace: Workspace, crate: Crate, cache: string): Promise<Printed> {
+  const build = buildSource(crate.rsfx);
+  const files: Record<string, string> = {
+    "Cargo.toml": `# Generated by rsfx-codegen: prints the schemas of \`${crate.name}\` for TypeScript.
+[package]
+name = "rsfx-typescript-${crate.name}"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+krate = { package = ${toml(crate.name)}, path = ${toml(dirname(crate.manifest))} }
+rsfx = { ${dependency(crate.rsfx)}, default-features = false }
+
+[build-dependencies]
+rsfx-build = { ${dependency(build)}, features = ["typescript"] }
+`,
+    "build.rs": `fn main() {\n    rsfx_build::typescript::generator_script(${toml(crate.root)}, "krate");\n}\n`,
+    "src/main.rs": `include!(concat!(env!("OUT_DIR"), "/main.rs"));\n`,
+  };
+  for (const [file, content] of Object.entries(files)) writeIfChanged(join(cache, file), content);
+  const lock = join(workspace.root, "Cargo.lock");
+  if (existsSync(lock)) writeFileSync(join(cache, "Cargo.lock"), readFileSync(lock));
+  const target = join(workspace.target, "rsfx-typescript", "target");
+  const stdout = await new Promise<string>((done, fail) => {
+    const child = spawn(
+      "cargo",
+      ["run", "--quiet", "--manifest-path", join(cache, "Cargo.toml"), "--target-dir", target],
+      {
+        stdio: ["ignore", "pipe", "inherit"],
+        // The program is small and built rarely, so debug info and incremental state only cost.
+        env: { ...process.env, CARGO_PROFILE_DEV_DEBUG: "0", CARGO_INCREMENTAL: "0" },
+      },
+    );
+    let out = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (out += chunk));
+    child.on("error", fail);
+    child.on("close", (code) =>
+      code === 0
+        ? done(out)
+        : fail(
+            new Error(
+              `cannot build the schemas of the crate \`${crate.name}\`; cargo said why above`,
+            ),
+          ),
+    );
+  });
+  const [exportLine, modulesLine] = stdout.trim().split(/\r?\n/);
+  return {
+    export: JSON.parse(exportLine!) as ExportJson,
+    modules: JSON.parse(modulesLine!) as Printed["modules"],
+  };
+}
+
+/** `rsfx-build` from wherever `rsfx` comes: the same git commit, version, or checkout. */
+function buildSource(rsfx: Source): Source {
+  if (!("path" in rsfx)) return rsfx;
+  const metadata = cargo(
+    [
+      "metadata",
+      "--no-deps",
+      "--format-version",
+      "1",
+      "--manifest-path",
+      join(rsfx.path, "Cargo.toml"),
+    ],
+    rsfx.path,
+  ) as Metadata;
+  const build = metadata.packages.find((pkg) => pkg.name === "rsfx-build");
+  if (build === undefined) throw new Error(`no rsfx-build in the workspace of ${rsfx.path}`);
+  return { path: dirname(build.manifest_path) };
+}
+
+function dependency(source: Source): string {
+  if ("path" in source) return `path = ${toml(source.path)}`;
+  if ("git" in source) return `git = ${toml(source.git)}, rev = ${toml(source.rev)}`;
+  return `version = ${toml(source.version)}`;
+}
+
+function toml(text: string): string {
+  return JSON.stringify(text.split(sep).join("/"));
+}
+
+/** A hash of every file the crate's schemas come from, and of this generator. */
+function sourceHash(workspace: Workspace, crate: Crate): string {
+  const hash = createHash("sha256");
+  hash.update(GENERATOR_VERSION);
+  for (const folder of crate.sources) {
+    for (const file of rustFiles(folder)) {
+      hash.update(relative(workspace.root, file));
+      hash.update(readFileSync(file));
+    }
+  }
+  const lock = join(workspace.root, "Cargo.lock");
+  if (existsSync(lock)) hash.update(readFileSync(lock));
+  return hash.digest("hex");
+}
+
+/** Changes whenever the program or the package it writes changes shape. */
+const GENERATOR_VERSION = "1";
+
+function rustFiles(directory: string): Array<string> {
+  return readdirSync(directory, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .flatMap((entry) => {
+      const path = join(directory, entry.name);
+      if (skipped(entry.name)) return [];
+      if (entry.isDirectory()) return rustFiles(path);
+      return /\.rs$|^Cargo\.toml$/.test(entry.name) ? [path] : [];
+    });
+}
+
+function cargo(args: ReadonlyArray<string>, cwd: string): unknown {
+  const result = spawnSync("cargo", args, { cwd, encoding: "utf8", maxBuffer: 1 << 28 });
+  if (result.error) throw new Error(`cannot run cargo: ${result.error.message}`);
+  if (result.status !== 0) throw new Error(`cargo ${args[0]} failed in ${cwd}:\n${result.stderr}`);
+  return JSON.parse(result.stdout);
+}
+
+function writeIfChanged(path: string, content: string): void {
+  if (read(path) === content) return;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+}
+
+function read(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+function lstatSafe(path: string) {
+  try {
+    return lstatSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function realpathSafe(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function escape(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+interface Package {
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly source: string | null;
+  readonly manifest_path: string;
+  readonly targets: ReadonlyArray<{
+    readonly kind: ReadonlyArray<string>;
+    readonly src_path: string;
+  }>;
+}
+
+interface Metadata {
+  readonly packages: ReadonlyArray<Package>;
+  readonly workspace_members: ReadonlyArray<string>;
+  readonly workspace_root: string;
+  readonly target_directory: string;
+  readonly resolve: {
+    readonly nodes: ReadonlyArray<{
+      readonly id: string;
+      readonly deps: ReadonlyArray<{ readonly pkg: string }>;
+    }>;
+  };
+}

@@ -1,14 +1,14 @@
 /**
- * @title Importing the Rust type into a contract
+ * @title Importing the crate into a contract
  *
- * The file the test wrote holds plain Effect schemas, so a contract imports and re-exports them
- * like any other module. Everything on the wire then lives in the contracts package.
+ * The crate is a package of plain Effect schemas, so a contract imports and re-exports them like
+ * any other. `rsfx-codegen rust` writes it before tsc runs; `--watch` keeps it current in dev.
  */
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
-import { UserStatus } from "./fixtures/presence.ts";
+import { UserStatus } from "@acme/presence";
 
-export { UserId, UserStatus } from "./fixtures/presence.ts";
+export { UserId, UserStatus } from "@acme/presence";
 
 export const FriendRpcs = RpcGroup.make(
   Rpc.make("ListFriends", { success: Schema.Array(UserStatus) }),

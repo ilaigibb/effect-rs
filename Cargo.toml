@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "ai-docs",
+  "ai-docs/src/11_schema/fixtures/presence",
   "packages/codegen",
   "packages/effect",
   "packages/effect/core",

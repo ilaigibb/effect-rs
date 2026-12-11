@@ -52,7 +52,6 @@ or a transport:
 | `sql-sqlite` | `rsfx::sql_sqlite`, as `@effect/sql-sqlite-node`.               |
 | `testing`    | A TypeScript test drives the program, through `@rsfx/vitest`.   |
 | `roundtrip`  | `rsfx::testing::roundtrip`, for a test. Turn it on in dev-deps. |
-| `typescript` | `rsfx::testing::typescript`, for a test. Turn it on in dev-deps. |
 
 The first build runs Node to load the contracts. Later builds run it only when a
 TypeScript file it read changes. When the build stops, it says why:
@@ -222,17 +221,22 @@ field serde writes with `with`. An attribute the derive cannot describe, such as
 
 A contract's home is TypeScript unless a Rust crate must own the type, such as
 a crate kept close to an upstream that changes it. TypeScript then imports the
-Rust type. One test in that crate lists the types, and
-`rsfx::testing::typescript` writes their schemas to a TypeScript file through
-Effect's own `Codegen`: checks, optional keys and the rest of what the derive
-reads. A contract imports and re-exports that file like any other module. Turn
-on rsfx's `typescript` feature in `[dev-dependencies]`.
+crate as a package, by its name with the part before the first `-` as the
+scope: `modrinth-content-management` is `@modrinth/content-management`, and a
+name without a `-` is itself. The crate needs no change. Every public type with
+`#[derive(Schema)]` is in the package, as the schema Effect's own `Codegen`
+writes for it: checks, optional keys and the rest of what the derive reads. The
+root exports every type, each public module is a subpath
+(`@acme/presence/status`), and named, namespace, default and `import type`
+imports work as for any package.
 
-Commit the file. When it is missing or no longer matches the Rust types, the
-test writes the new one and fails, so CI fails on a stale copy and the next
-local run passes. Run `cargo test --no-fail-fast` to update it: another test
-that reads the stale copy may fail first. Keep the file out of your formatter: the test compares it
-byte for byte.
+`rsfx-codegen rust`, from `@rsfx/codegen`, writes the packages a TypeScript
+project imports, into `.rsfx/`, linked from `node_modules`. Nothing is
+committed. Run it before tsc, tests or a build
+(`"check": "rsfx-codegen rust && tsc -p ."`), and `rsfx-codegen rust --watch`
+beside the dev server. It builds a small program per crate the first time,
+then again only when the crate's Rust changes. A generic type gets no schema,
+and a name two modules share is left out of the root; generating says so.
 
 Rust that imports a contract holding such a type uses the Rust type itself,
 never a copy: `import!({ UserStatus } from ...)` is the crate's own
@@ -319,17 +323,15 @@ fn main() {
 }
 ```
 
-### Letting TypeScript import a Rust type
+### A Rust crate TypeScript imports
 
-The crate that owns the types lists the ones TypeScript imports, in one test. It writes their
-Effect schemas to a TypeScript file the contracts package imports. Commit the file; the test
-fails while it is stale.
+Nothing marks the crate for TypeScript: every public type with `#[derive(Schema)]` is in its
+package, `acme-presence` as `@acme/presence`, and each public module is a subpath.
 
 ```rust
-use rsfx::schema::{DateTimeUtc, Export, Schema};
+use rsfx::schema::{DateTimeUtc, Schema};
 use serde::{Deserialize, Serialize};
 
-// In a real crate these live in `src/`, and the test imports them.
 #[derive(Schema, Serialize, Deserialize)]
 #[serde(transparent)]
 #[schema(check(is_pattern("^[0-9A-Za-z]{8}$")))]
@@ -342,30 +344,19 @@ pub struct UserStatus {
     pub profile_name: Option<String>,
     pub last_update: DateTimeUtc,
 }
-
-#[test]
-fn typescript() {
-    rsfx::testing::typescript(
-        // Relative to the crate: here, a folder of the contracts package beside it.
-        "src/11_schema/fixtures/presence.ts",
-        Export::new()
-            .schema::<UserId>("UserId")
-            .schema::<UserStatus>("UserStatus"),
-    );
-}
 ```
 
-### Importing the Rust type into a contract
+### Importing the crate into a contract
 
-The file the test wrote holds plain Effect schemas, so a contract imports and re-exports them
-like any other module. Everything on the wire then lives in the contracts package.
+The crate is a package of plain Effect schemas, so a contract imports and re-exports them like
+any other. `rsfx-codegen rust` writes it before tsc runs; `--watch` keeps it current in dev.
 
 ```ts
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
-import { UserStatus } from "./fixtures/presence.ts";
+import { UserStatus } from "@acme/presence";
 
-export { UserId, UserStatus } from "./fixtures/presence.ts";
+export { UserId, UserStatus } from "@acme/presence";
 
 export const FriendRpcs = RpcGroup.make(
   Rpc.make("ListFriends", { success: Schema.Array(UserStatus) }),

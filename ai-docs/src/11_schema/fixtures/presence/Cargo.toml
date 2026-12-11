@@ -1,0 +1,14 @@
+# The crate `02_typescript.rs` is, so `@acme/presence` imports it.
+[package]
+name = "acme-presence"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+path = "../../02_typescript.rs"
+
+[dependencies]
+rsfx = { path = "../../../../../packages/effect" }
+serde.workspace = true
