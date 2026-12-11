@@ -20,7 +20,8 @@ on rsfx's `typescript` feature in `[dev-dependencies]`.
 
 Commit the file. When it is missing or no longer matches the Rust types, the
 test writes the new one and fails, so CI fails on a stale copy and the next
-local run passes. Keep the file out of your formatter: the test compares it
+local run passes. Run `cargo test --no-fail-fast` to update it: another test
+that reads the stale copy may fail first. Keep the file out of your formatter: the test compares it
 byte for byte.
 
 Rust that imports a contract holding such a type gets the generated copy, a

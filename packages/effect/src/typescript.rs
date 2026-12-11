@@ -19,7 +19,8 @@ use rsfx::schema::Export;
 /// ```
 ///
 /// Commit the file. When it was missing or no longer matches the Rust types, this writes the new
-/// one and panics, so a stale copy fails the test run, and the next run passes.
+/// one and panics, so a stale copy fails the test run, and the next run passes. The file's header
+/// says to update it with `--no-fail-fast`, since a test that reads the stale copy may fail first.
 pub fn typescript(path: impl AsRef<Path>, export: Export) {
     let path = path.as_ref();
     let codegen = crate::node::find_codegen(path.parent().unwrap_or(Path::new(".")));

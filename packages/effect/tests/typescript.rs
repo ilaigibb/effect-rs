@@ -1,7 +1,7 @@
 //! `rsfx::testing::typescript` fails loudly on a missing or stale file, and fixes it.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rsfx::schema::{Export, Schema};
 use serde::{Deserialize, Serialize};
@@ -22,10 +22,32 @@ fn write(path: &Path) -> Result<(), String> {
         .map_err(|panic| panic.downcast_ref::<String>().cloned().unwrap_or_default())
 }
 
+/// A folder of this run's own, outside the checkout, removed even when an assertion fails.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("rsfx-typescript-{}-{nanos}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn a_missing_or_stale_file_fails_and_is_rewritten() {
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("rsfx-typescript/presence.ts");
-    let _ = std::fs::remove_file(&path);
+    let scratch = Scratch::new();
+    let path = scratch.0.join("presence.ts");
 
     let missing = write(&path).unwrap_err();
     assert!(missing.contains("was missing"), "{missing}");
@@ -36,7 +58,7 @@ fn a_missing_or_stale_file_fails_and_is_rewritten() {
     );
     assert!(source.contains("Schema.isMinLength(1)"), "{source}");
     assert!(
-        source.contains("`cargo test -p rsfx` updates it"),
+        source.contains("`cargo test -p rsfx --no-fail-fast` updates it"),
         "{source}"
     );
 

@@ -4,8 +4,8 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// The `rsfx-codegen` bin installed in the nearest `node_modules` above `near`, as the build
-/// script finds it for `import!`. `RSFX_CODEGEN` overrides it.
+/// The `rsfx-codegen` bin installed in the nearest `node_modules` above `near`, else above the
+/// crate under test, as the build script finds it for `import!`. `RSFX_CODEGEN` overrides it.
 #[cfg(feature = "typescript")]
 pub(crate) fn find_codegen(near: &Path) -> std::path::PathBuf {
     if let Some(cli) = std::env::var_os("RSFX_CODEGEN") {
@@ -13,7 +13,12 @@ pub(crate) fn find_codegen(near: &Path) -> std::path::PathBuf {
     }
     let version = env!("CARGO_PKG_VERSION");
     let near = std::path::absolute(near).unwrap_or_else(|_| near.to_path_buf());
-    for directory in near.ancestors() {
+    // Cargo sets it for every test run.
+    let crate_dir = std::env::var_os("CARGO_MANIFEST_DIR").map(std::path::PathBuf::from);
+    let directories = near
+        .ancestors()
+        .chain(crate_dir.iter().flat_map(|dir| dir.ancestors()));
+    for directory in directories {
         let installed = directory.join("node_modules/@rsfx/codegen");
         let Ok(text) = std::fs::read_to_string(installed.join("package.json")) else {
             continue;
@@ -30,7 +35,7 @@ pub(crate) fn find_codegen(near: &Path) -> std::path::PathBuf {
         return installed.join(bin.trim_start_matches("./"));
     }
     panic!(
-        "cannot find the npm package @rsfx/codegen above {}. Fix: add @rsfx/codegen@{version} as a dev dependency of the JavaScript workspace",
+        "cannot find the npm package @rsfx/codegen above {} or the crate. Fix: add @rsfx/codegen@{version} as a dev dependency of the JavaScript workspace",
         near.display()
     )
 }
