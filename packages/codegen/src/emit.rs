@@ -1612,7 +1612,7 @@ fn define_group(
             checks.push_str("\n    fn encode_success(value: &Self::Success) -> ::std::result::Result<::rsfx::schema::codec::Value, ::rsfx::schema::SchemaError> {\n        ::rsfx::schema::encode(value)\n    }\n\n    fn decode_success(json: ::rsfx::schema::codec::Value) -> ::std::result::Result<Self::Success, ::rsfx::schema::SchemaError> {\n        ::rsfx::schema::decode(json)\n    }\n");
         }
         if error.is_some() {
-            checks.push_str("\n    fn encode_error(error: &Self::Error) -> ::std::result::Result<::rsfx::schema::codec::Value, ::rsfx::schema::SchemaError> {\n        ::rsfx::schema::encode(error)\n    }\n");
+            checks.push_str("\n    fn encode_error(error: &Self::Error) -> ::std::result::Result<::rsfx::schema::codec::Value, ::rsfx::schema::SchemaError> {\n        ::rsfx::schema::encode(error)\n    }\n\n    fn decode_error(json: ::rsfx::schema::codec::Value) -> ::std::result::Result<Self::Error, ::rsfx::schema::SchemaError> {\n        ::rsfx::schema::decode(json)\n    }\n");
         }
         let _ = write!(
             code,

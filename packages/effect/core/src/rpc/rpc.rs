@@ -56,6 +56,11 @@ pub trait Rpc: Serialize + DeserializeOwned + Send + 'static {
     }
 
     #[doc(hidden)]
+    fn decode_error(json: serde_json::Value) -> Result<Self::Error, SchemaError> {
+        serde_json::from_value(json).map_err(|error| SchemaError::Serde(error.to_string()))
+    }
+
+    #[doc(hidden)]
     fn encode_error(error: &Self::Error) -> Result<serde_json::Value, SchemaError> {
         serde_json::to_value(error).map_err(|error| SchemaError::Serde(error.to_string()))
     }
