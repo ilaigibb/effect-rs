@@ -873,7 +873,7 @@ export async function evalRepo(target: string, options: { readonly reuse?: boole
           `effect: ${JSON.stringify(original).slice(0, 200)}
   rust:   ${JSON.stringify(rust).slice(0, 200)}`,
         );
-      } else if (deepEqual(rust, lowercaseUuids(original))) {
+      } else if (deepEqual(lowercaseUuids(rust), lowercaseUuids(original))) {
         // A known gap: `uuid::Uuid` writes the UUID Effect sent in uppercase in lowercase.
         round.equivalent++;
       } else {

@@ -7,9 +7,9 @@
 
 use std::fmt;
 
-/// `Schema.DateTimeUtc`. Generated types write it as Effect does, to the millisecond; chrono's own
-/// serde, which a derived type uses, writes whole seconds without `.000` and keeps finer digits,
-/// which Effect reads as the same instant.
+/// `Schema.DateTimeUtc`, read to the millisecond as Effect holds it. Generated types write it as
+/// Effect does; chrono's own serde, which a derived type uses, writes whole seconds without `.000`
+/// and keeps finer digits, which Effect reads to the millisecond.
 pub type DateTimeUtc = chrono::DateTime<chrono::Utc>;
 
 /// Milliseconds in JavaScript's `Date` range (±100,000,000 days from the epoch).

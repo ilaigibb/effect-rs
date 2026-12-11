@@ -797,6 +797,13 @@ impl Parser {
                     Some(None) => Ok(Parsed::Same),
                     Some(Some(_)) if way == Way::Encode => Ok(Parsed::Same),
                     Some(Some(canonical)) => Ok(Parsed::Changed(canonical)),
+                    None if way == Way::Encode
+                        && value
+                            .as_str()
+                            .is_some_and(|text| text.starts_with(['+', '-'])) =>
+                    {
+                        invalid(CHRONO_EXTENDED_YEAR)
+                    }
                     None => invalid("Expected a valid date string"),
                 }
             }
@@ -1247,6 +1254,9 @@ fn canonical_bigint(text: &str) -> Option<Value> {
         },
     ))
 }
+
+/// chrono's serde spells years outside 0 to 9999 with fewer than six digits, which `Date` rejects.
+const CHRONO_EXTENDED_YEAR: &str = "Expected a valid date string; chrono writes a year outside 0 to 9999 in a form JavaScript's Date cannot read";
 
 /// A date string Effect reads: `None` if it reads none, else `Some` of its ISO spelling when that
 /// differs from `text`, which is what Effect writes back.

@@ -149,6 +149,15 @@ fn ready_made_types_use_effect_json_forms() {
         schema::JsonCodec::to_json(&date),
         json!("2019-12-31T22:00:00.000Z")
     );
+    // Effect's dates hold milliseconds, so finer digits are dropped on the way in.
+    let fine: DateTimeUtc = schema::decode(json!("2020-01-01T00:00:00.123456Z")).unwrap();
+    assert_eq!(fine.timestamp_subsec_nanos(), 123_000_000);
+    let ancient = DateTimeUtc::from_timestamp_millis(-62_198_755_200_000).unwrap();
+    let error = schema::encode(&ancient).unwrap_err().to_string();
+    assert!(
+        error.contains("chrono writes a year outside 0 to 9999"),
+        "{error}"
+    );
     let id: schema::Uuid = schema::decode(json!("0F8FAD5B-D9CB-469F-A165-70867728950E")).unwrap();
     assert_eq!(
         schema::encode(&id).unwrap(),

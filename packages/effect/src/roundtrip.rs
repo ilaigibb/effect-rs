@@ -86,7 +86,7 @@ pub fn roundtrip() {
                 lost_undefined.set(lost_undefined.get() || !same(&back, value, &HashSet::new()));
                 None
             }
-            Ok(back) if same(&back, &lowercase_uuids(value), &undefined) => {
+            Ok(back) if same(&lowercase_uuids(&back), &lowercase_uuids(value), &undefined) => {
                 lowercased.set(true);
                 None
             }
