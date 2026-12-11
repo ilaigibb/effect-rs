@@ -10,3 +10,4 @@ export * as TauriFileSystem from "./TauriFileSystem.ts";
 export * as TauriHttpClient from "./TauriHttpClient.ts";
 export * as TauriRpcClient from "./TauriRpcClient.ts";
 export * as TauriServices from "./TauriServices.ts";
+export * as TauriSocket from "./TauriSocket.ts";

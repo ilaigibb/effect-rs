@@ -34,5 +34,9 @@ services runs in the app's Rust process: HTTP on reqwest, files on tokio, and
 dialogs, opening, deep links and second launches through the Rust APIs of
 Tauri's official plugins. The page never calls a Tauri plugin's JavaScript.
 
-Not yet: mobile, file watching, and bytes as binary. Files and HTTP bodies cross
-as base64 inside JSON.
+`TauriSocket` is not in the layer: like `NodeSocket.layerNet`, a socket is per
+target. It reaches byte streams the app's Rust opens, so the page can talk to a
+server only Rust can reach with a plain `RpcClient`.
+
+Not yet: mobile, and file watching. Files and HTTP bodies cross as base64 inside
+JSON; only sockets carry raw bytes.

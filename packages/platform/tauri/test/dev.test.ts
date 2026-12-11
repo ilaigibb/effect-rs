@@ -1,15 +1,16 @@
 // A dev browser tab: the same `TauriServices.layer`, with no Tauri in the page, reaches the mock
 // app's Rust through the plugin's dev server, using only what `rsfxTauri()` puts in the page.
 // Anything else on the machine is refused: a socket without the secret, or from another origin.
-import { Effect, FileSystem } from "effect";
-import { RpcClient } from "effect/rpc";
+// `TauriSocket` reaches the app's openers the same way.
+import { Effect, FileSystem, Layer } from "effect";
+import { RpcClient, RpcSerialization } from "effect/rpc";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInThisContext } from "node:vm";
 import { afterAll, beforeAll, expect, it } from "vite-plus/test";
 import { ConformanceRpcs } from "../../../../conformance/rpc/contract.ts";
-import { FileUrls, TauriRpcClient, TauriServices } from "../src/index.ts";
+import { FileUrls, TauriRpcClient, TauriServices, TauriSocket } from "../src/index.ts";
 import { rsfxTauri } from "../src/vite.ts";
 import { type MockApp, startTauri } from "./mockApp.ts";
 
@@ -96,4 +97,23 @@ it("refuses a socket without the secret, or from another origin", async () => {
       opens(url, `http://localhost:${pagePort + 1}`),
     ]),
   ).toEqual([true, false, false, false, false]);
+});
+
+it("gives a dev browser tab the app's sockets", async () => {
+  const rpc = RpcClient.layerProtocolSocket().pipe(
+    Layer.provide(TauriSocket.layer("conformance/rpc")),
+    Layer.provide(RpcSerialization.layerNdjson),
+  );
+  const echoed = await Effect.flatMap(RpcClient.make(ConformanceRpcs), (client) =>
+    client.Echo({ message: "hi" }),
+  ).pipe(Effect.scoped, Effect.provide(rpc), Effect.runPromise);
+  expect(echoed).toEqual({ message: "hi" });
+
+  const refused = await TauriSocket.make("nope").pipe(
+    Effect.flatMap((socket) => socket.reader),
+    Effect.flip,
+    Effect.scoped,
+    Effect.runPromise,
+  );
+  expect(refused.reason._tag).toBe("SocketOpenError");
 });

@@ -8,7 +8,7 @@ use std::time::Duration;
 use futures_util::stream;
 use rsfx::import;
 use rsfx::rpc::{RpcContext, RpcServer};
-use rsfx_platform_tauri::CallerWindow;
+use rsfx_platform_tauri::{CallerWindow, SocketRequest};
 
 import!({ SampleRpcs } from "@rsfx/platform-tauri-sample/contract");
 
@@ -46,6 +46,13 @@ fn main() {
         .dev_port(1430)
         // A second launch hands its arguments to this one, as `AppEvents.openedAgain`.
         .single_instance(true)
+        // `TauriSocket.make("core/3")` in the page opens this, with the path "3". Any tokio byte
+        // stream works, such as a TLS tunnel to a server only Rust can reach.
+        .socket("core", |request: SocketRequest| async move {
+            tokio::net::TcpStream::connect(format!("core-{}.internal:7000", request.path)).await
+        })
+        // The `host:port`s `TauriSocket.makeNet` may reach. None by default.
+        .net(["example.com:443"])
         .build();
     tauri::Builder::default()
         .plugin(rsfx)
