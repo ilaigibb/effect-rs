@@ -5,7 +5,7 @@
 // `engine.presence` answers with types whose home is Rust, from two crates (crates/presence and
 // crates/catalog), which the generated Rust uses as themselves.
 
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { compare, runCase } from "../rpc/probe.ts";
@@ -16,13 +16,17 @@ const workspace = import.meta.dirname;
 const exe = process.platform === "win32" ? ".exe" : "";
 const hosts = join(workspace, "target", "debug", `hosts${exe}`);
 
+// Every host started, so one still runs to be stopped when the other fails to start.
+const children: Array<ChildProcess> = [];
+
 const start = async (command: string, args: ReadonlyArray<string>) => {
   const child = spawn(command, args, { stdio: ["ignore", "pipe", "ignore"] });
+  children.push(child);
   const port = await new Promise<number>((resolve, reject) => {
     child.stdout.once("data", (data) => resolve(JSON.parse(String(data).split("\n")[0]!).port));
     child.once("exit", (code) => reject(new Error(`${command} exited with ${code}`)));
   });
-  return { port, stop: () => child.kill() };
+  return { port };
 };
 
 let effect: Awaited<ReturnType<typeof start>>;
@@ -42,8 +46,7 @@ beforeAll(async () => {
 }, 900_000);
 
 afterAll(() => {
-  effect?.stop();
-  rust?.stop();
+  for (const child of children) child.kill();
 });
 
 const rustCalls = (port: number): Array<Line> =>
