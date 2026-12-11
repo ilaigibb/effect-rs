@@ -52,6 +52,7 @@ export const EngineRpcs = RpcGroup.make(
     payload: { user: UserId },
     success: PresenceCard,
   }),
+  Rpc.make("engine.whois", { payload: UserId, success: UserId }),
 );
 
 export const CoreRpcs = EngineRpcs.merge(

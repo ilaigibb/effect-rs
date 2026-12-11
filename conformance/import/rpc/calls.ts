@@ -13,6 +13,7 @@ import { Todo, TodoEvent, TodoNotFound } from "../contracts/src/todos.ts";
 export const SEEDED = "0f8fad5b-d9cb-469f-a165-70867728950e";
 export const LOCKED = "11111111-1111-4111-8111-111111111111";
 export const UNKNOWN = "33333333-3333-4333-8333-333333333333";
+export const NOBODY = "00000000";
 
 export type Line = { readonly call: string } & Record<string, unknown>;
 type Client = RpcClient.FromGroup<typeof TodoRpcGroup>;

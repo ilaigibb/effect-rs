@@ -28,7 +28,10 @@ use crate::rpc::Headers;
 use crate::rpc::json::js_display;
 use crate::rpc::rpc_message::{RequestId, headers_from_value};
 use crate::rpc::rpc_middleware::{BoxFuture, ErasedMiddleware};
-use crate::rpc::{Includes, Member, Rpc, RpcGroup, RpcInfo, RpcMiddleware, Streaming, Unary};
+use crate::rpc::{
+    Includes, Member, Rpc, RpcGroup, RpcInfo, RpcKind, RpcMiddleware, Streaming, Unary,
+};
+use crate::schema;
 
 /// The most values sent in one `Chunk`. Effect sends whatever its stream pulled at once;
 /// a Rust stream yields one value at a time, so we gather what is ready, up to this many.
@@ -142,19 +145,27 @@ impl std::fmt::Display for MissingHandlers {
 
 impl std::error::Error for MissingHandlers {}
 
-fn encode_success<T: serde::Serialize>(tag: &str, value: T) -> Result<Value, Failure> {
-    serde_json::to_value(value).map_err(|error| {
+/// `R`'s success as JSON. Effect encodes a unary success as the `value` of its exit, so its issues
+/// are reported at `["value"]`.
+fn encode_success<R: Rpc>(value: &R::Success) -> Result<Value, Failure> {
+    R::encode_success(value).map_err(|error| {
+        let error = match R::Kind::STREAM {
+            true => error,
+            false => schema::codec::at(error, &"\"value\""),
+        };
         Failure::Encode(format!(
-            "Failed to encode response for RPC \"{tag}\": {error}"
+            "Failed to encode response for RPC \"{}\": {error}",
+            R::TAG
         ))
     })
 }
 
-fn encode_error<T: serde::Serialize>(tag: &str, error: T) -> Failure {
-    match serde_json::to_value(error) {
+fn encode_error<R: Rpc>(error: &R::Error) -> Failure {
+    match R::encode_error(error) {
         Ok(error) => Failure::Fail(error),
         Err(error) => Failure::Encode(format!(
-            "Failed to encode response for RPC \"{tag}\": {error}"
+            "Failed to encode response for RPC \"{}\": {error}",
+            R::TAG
         )),
     }
 }
@@ -184,8 +195,8 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
                 let future = handler(payload, context);
                 Run::Unary(Box::pin(async move {
                     match future.await {
-                        Ok(value) => encode_success(R::TAG, value),
-                        Err(error) => Err(encode_error(R::TAG, error)),
+                        Ok(value) => encode_success::<R>(&value),
+                        Err(error) => Err(encode_error::<R>(&error)),
                     }
                 }))
             }))
@@ -214,8 +225,8 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
             let handler = Arc::clone(&handler);
             Ok(Box::new(move |context| {
                 let stream = handler(payload, context).map(|item| match item {
-                    Ok(value) => encode_success(R::TAG, value),
-                    Err(error) => Err(encode_error(R::TAG, error)),
+                    Ok(value) => encode_success::<R>(&value),
+                    Err(error) => Err(encode_error::<R>(&error)),
                 });
                 Run::Stream(Box::pin(stream))
             }))

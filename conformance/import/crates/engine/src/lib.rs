@@ -8,10 +8,11 @@ use rsfx::schema::DateTimeUtc;
 rsfx::import!({ EngineRpcs, PresenceCard } from "@acme/contracts/hosts");
 rsfx::import!({ TodoLocked, TodoNotFound } from "@acme/contracts");
 
-use engine_rpcs::{EngineInstall, EnginePresence, EngineProgress};
+use engine_rpcs::{EngineInstall, EnginePresence, EngineProgress, EngineWhois};
 
 pub const SEEDED: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 pub const LOCKED: &str = "11111111-1111-4111-8111-111111111111";
+pub const NOBODY: &str = "00000000";
 
 /// Every handler of `EngineRpcs`. A host passes it to `RpcServerBuilder::include`.
 pub fn serve(builder: RpcServerBuilder<EngineRpcs>) -> RpcServerBuilder<EngineRpcs> {
@@ -43,6 +44,13 @@ pub fn serve(builder: RpcServerBuilder<EngineRpcs>) -> RpcServerBuilder<EngineRp
                     stable: true,
                 },
             })
+        })
+        // Nobody's id is not a `UserId` the schema takes, so it never leaves the server.
+        .handle(|EngineWhois(user), _| async move {
+            match user.0.as_str() {
+                NOBODY => Ok(presence::UserId("nobody".into())),
+                _ => Ok(user),
+            }
         })
 }
 

@@ -1586,7 +1586,7 @@ fn define_group(
                 "\n#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, {SERDE}::Serialize, {SERDE}::Deserialize)]\n#[serde(crate = {SERDE:?})]\npub struct {rpc_type};\n"
             )),
             Some(at) if rust[at] != rpc_type => code.push_str(&format!(
-                "\n#[derive(Clone, Debug, PartialEq, {SERDE}::Serialize, {SERDE}::Deserialize)]\n#[serde(crate = {SERDE:?}, transparent)]\npub struct {rpc_type}(pub {});\n",
+                "\n#[derive(Clone, Debug, PartialEq, {SERDE}::Serialize, {SERDE}::Deserialize)]\n#[serde(crate = {SERDE:?}, transparent)]\npub struct {rpc_type}(#[serde(with = \"::rsfx::schema::codec::checked\")] pub {});\n",
                 rust[at]
             )),
             Some(_) => {}
@@ -1595,9 +1595,18 @@ fn define_group(
             true => "Streaming",
             false => "Unary",
         };
+        // A Rust type's serde runs none of its schema's checks, so each part crosses through its
+        // schema.
+        let mut checks = String::new();
+        if success.is_some() {
+            checks.push_str("\n    fn encode_success(value: &Self::Success) -> ::std::result::Result<::rsfx::schema::codec::Value, ::rsfx::schema::SchemaError> {\n        ::rsfx::schema::encode(value)\n    }\n\n    fn decode_success(json: ::rsfx::schema::codec::Value) -> ::std::result::Result<Self::Success, ::rsfx::schema::SchemaError> {\n        ::rsfx::schema::decode(json)\n    }\n");
+        }
+        if error.is_some() {
+            checks.push_str("\n    fn encode_error(error: &Self::Error) -> ::std::result::Result<::rsfx::schema::codec::Value, ::rsfx::schema::SchemaError> {\n        ::rsfx::schema::encode(error)\n    }\n");
+        }
         let _ = write!(
             code,
-            "\nimpl ::rsfx::rpc::Rpc for {rpc_type} {{\n    const TAG: &'static str = {:?};\n    type Kind = ::rsfx::rpc::{kind};\n    type Success = {};\n    type Error = {};\n}}\n",
+            "\nimpl ::rsfx::rpc::Rpc for {rpc_type} {{\n    const TAG: &'static str = {:?};\n    type Kind = ::rsfx::rpc::{kind};\n    type Success = {};\n    type Error = {};\n{checks}}}\n",
             rpcs[rpc].tag,
             ty(success, "()"),
             ty(error, "::rsfx::Never"),

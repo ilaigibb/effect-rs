@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { compare, runCase } from "../rpc/probe.ts";
 import { runHostCalls } from "./rpc/hosts.ts";
-import { LOCKED, SEEDED, UNKNOWN, type Line } from "./rpc/calls.ts";
+import { LOCKED, NOBODY, SEEDED, UNKNOWN, type Line } from "./rpc/calls.ts";
 
 const workspace = import.meta.dirname;
 const exe = process.platform === "win32" ? ".exe" : "";
@@ -89,7 +89,11 @@ describe("an engine's handlers, served once for two merged groups", () => {
     request(6, "engine.presence", { user: "a1B2c3D4" }, user),
     // The Rust type's own check, which the generated payload keeps.
     request(7, "engine.presence", { user: "short" }, user),
-    { await: { exits: [1, 2, 3, 4, 5, 6, 7] } },
+    // A payload that is the Rust type itself, which serde alone would take.
+    request(8, "engine.whois", "a1B2c3D4", user),
+    request(9, "engine.whois", "x", user),
+    request(10, "engine.whois", NOBODY, user),
+    { await: { exits: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] } },
   ];
   for (const path of ["core", "desktop"] as const) {
     it(`both servers send the same messages for ${path}`, async () => {

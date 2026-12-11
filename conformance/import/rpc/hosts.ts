@@ -23,7 +23,7 @@ import { TodoId } from "../contracts/src/ids.ts";
 import type { UserId } from "../contracts/src/presence.ts";
 import { TodoLocked, Unauthorized } from "../contracts/src/rpc.ts";
 import { TodoNotFound } from "../contracts/src/todos.ts";
-import { LOCKED, SEEDED, UNKNOWN, type Line } from "./calls.ts";
+import { LOCKED, NOBODY, SEEDED, UNKNOWN, type Line } from "./calls.ts";
 
 const engine = {
   "engine.install": ({ id }: { readonly id: TodoId }) =>
@@ -46,6 +46,7 @@ const engine = {
       note: "online",
       playing: { id: "1.21.4", stable: true },
     }),
+  "engine.whois": (user: UserId) => Effect.succeed(user === NOBODY ? ("nobody" as UserId) : user),
 } satisfies Parameters<typeof EngineRpcs.toLayer>[0];
 
 const Handlers = Layer.mergeAll(

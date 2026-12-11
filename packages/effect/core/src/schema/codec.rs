@@ -64,7 +64,7 @@ fn invalid(message: impl Into<String>) -> SchemaError {
 }
 
 /// Prefixes `segment` (`["key"]` or `[0]`) to the error's paths, as the parser writes paths.
-fn at(error: SchemaError, segment: &dyn std::fmt::Display) -> SchemaError {
+pub(crate) fn at(error: SchemaError, segment: &dyn std::fmt::Display) -> SchemaError {
     match error {
         SchemaError::Invalid(mut issues) => {
             for issue in &mut issues {
@@ -315,6 +315,32 @@ pub fn deserialize<'de, T: JsonCodec + Schema + 'static, D: Deserializer<'de>>(
     match decode(Value::deserialize(deserializer)?) {
         Ok(value) => Ok(value),
         Err(error) => Err(serde::de::Error::custom(error)),
+    }
+}
+
+/// serde through a type's schema, for a Rust type an RPC names: its own serde runs none of the
+/// schema's checks. A field takes it as `#[serde(with = "::rsfx::schema::codec::checked")]`.
+pub mod checked {
+    use serde::de::DeserializeOwned;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::Value;
+    use crate::schema::Schema;
+
+    pub fn serialize<T: Schema + Serialize + 'static, S: Serializer>(
+        value: &T,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match crate::schema::encode(value) {
+            Ok(json) => json.serialize(serializer),
+            Err(error) => Err(serde::ser::Error::custom(error)),
+        }
+    }
+
+    pub fn deserialize<'de, T: Schema + DeserializeOwned + 'static, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<T, D::Error> {
+        crate::schema::decode(Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
     }
 }
 

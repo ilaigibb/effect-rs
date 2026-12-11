@@ -21,6 +21,7 @@ use crate::rpc::Headers;
 use crate::rpc::rpc_message::{RequestId, headers_to_value};
 use crate::rpc::rpc_middleware::BoxFuture;
 use crate::rpc::{Member, Rpc, RpcClientError, RpcGroup, Streaming, Unary};
+use crate::schema::SchemaError;
 
 /// Values a stream may hold before the client stops acknowledging chunks, which pauses the
 /// server: Effect's default `streamBufferSize`.
@@ -112,7 +113,7 @@ enum Entry {
 type Decoded = Box<dyn Any + Send>;
 
 struct StreamState {
-    decode: fn(Value) -> Result<Decoded, serde_json::Error>,
+    decode: fn(Value) -> Result<Decoded, SchemaError>,
     values: VecDeque<Decoded>,
     end: Option<Reply>,
     waker: Option<Waker>,
@@ -120,9 +121,9 @@ struct StreamState {
 }
 
 impl StreamState {
-    fn new<A: serde::de::DeserializeOwned + Send + 'static>() -> Self {
+    fn new<R: Rpc>() -> Self {
         Self {
-            decode: |value| Ok(Box::new(serde_json::from_value::<A>(value)?)),
+            decode: |value| Ok(Box::new(R::decode_success(value)?)),
             values: VecDeque::new(),
             end: None,
             waker: None,
@@ -302,15 +303,16 @@ impl Drop for ClientInner {
     }
 }
 
-fn decode_reply<A: serde::de::DeserializeOwned, E: serde::de::DeserializeOwned>(
+fn decode_reply<A, E: serde::de::DeserializeOwned>(
     reply: Reply,
+    decode: fn(Value) -> Result<A, SchemaError>,
 ) -> Result<A, RpcError<E>> {
     let exit = match reply {
         Reply::Exit(exit) => exit,
         Reply::Client(error) => return Err(RpcError::Client(error)),
     };
     match exit {
-        Exit::Success { value } => serde_json::from_value(value).map_err(|error| {
+        Exit::Success { value } => decode(value).map_err(|error| {
             RpcError::Defect(Defect::message(format!(
                 "Invalid success from server: {error}"
             )))
@@ -367,7 +369,10 @@ impl<G: RpcGroup> RpcClient<G> {
     where
         R: Rpc<Kind = Unary> + Member<G>,
     {
-        decode_reply(self.unary(R::TAG, payload, options, false).await?)
+        decode_reply(
+            self.unary(R::TAG, payload, options, false).await?,
+            R::decode_success,
+        )
     }
 
     /// Sends a unary RPC and returns once the server has started its handler, without waiting
@@ -380,7 +385,9 @@ impl<G: RpcGroup> RpcClient<G> {
     where
         R: Rpc<Kind = Unary> + Member<G>,
     {
-        decode_reply(self.unary(R::TAG, payload, options, true).await?)
+        decode_reply(self.unary(R::TAG, payload, options, true).await?, |value| {
+            serde_json::from_value(value).map_err(|error| SchemaError::Serde(error.to_string()))
+        })
     }
 
     async fn unary<E>(
@@ -434,7 +441,7 @@ impl<G: RpcGroup> RpcClient<G> {
         };
         RpcStream {
             inner: Arc::clone(&self.inner),
-            state: Arc::new(Mutex::new(StreamState::new::<R::Success>())),
+            state: Arc::new(Mutex::new(StreamState::new::<R>())),
             request,
             sending: None,
             guard: None,
@@ -601,7 +608,7 @@ where
         match state.end.take() {
             Some(end) => {
                 drop(state);
-                match decode_reply::<Value, E>(end) {
+                match decode_reply::<Value, E>(end, Ok) {
                     Ok(_) => self.end(None),
                     Err(error) => self.end(Some(Err(error))),
                 }
