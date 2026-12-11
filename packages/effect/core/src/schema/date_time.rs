@@ -65,6 +65,56 @@ impl<'de> Deserialize<'de> for DateTimeUtc {
     }
 }
 
+// A column holds it as chrono's `DateTime<Utc>`, so either reads what the other wrote.
+#[cfg(feature = "sql")]
+mod sql {
+    use chrono::{DateTime, Utc};
+    use sqlx::encode::IsNull;
+    use sqlx::error::BoxDynError;
+    use sqlx::{Database, Decode, Encode, Type};
+
+    use super::DateTimeUtc;
+
+    impl<DB: Database> Type<DB> for DateTimeUtc
+    where
+        DateTime<Utc>: Type<DB>,
+    {
+        fn type_info() -> DB::TypeInfo {
+            <DateTime<Utc> as Type<DB>>::type_info()
+        }
+
+        fn compatible(ty: &DB::TypeInfo) -> bool {
+            <DateTime<Utc> as Type<DB>>::compatible(ty)
+        }
+    }
+
+    impl<'q, DB: Database> Encode<'q, DB> for DateTimeUtc
+    where
+        DateTime<Utc>: Encode<'q, DB>,
+    {
+        fn encode_by_ref(&self, buf: &mut DB::ArgumentBuffer) -> Result<IsNull, BoxDynError> {
+            self.0.encode_by_ref(buf)
+        }
+
+        fn produces(&self) -> Option<DB::TypeInfo> {
+            self.0.produces()
+        }
+
+        fn size_hint(&self) -> usize {
+            self.0.size_hint()
+        }
+    }
+
+    impl<'r, DB: Database> Decode<'r, DB> for DateTimeUtc
+    where
+        DateTime<Utc>: Decode<'r, DB>,
+    {
+        fn decode(value: DB::ValueRef<'r>) -> Result<Self, BoxDynError> {
+            DateTime::<Utc>::decode(value).map(Self)
+        }
+    }
+}
+
 /// Milliseconds in JavaScript's `Date` range (±100,000,000 days from the epoch).
 const MAX_MILLIS: i64 = 8_640_000_000_000_000;
 

@@ -51,7 +51,7 @@ tls = [
   "tokio-tungstenite?/rustls-tls-webpki-roots",
 ]
 # `sql`, as `effect/sql`, on sqlx.
-sql = ["dep:futures-util", "dep:sqlx", "dep:sqlx-core", "dep:thiserror"]
+sql = ["dep:futures-util", "dep:sqlx", "dep:sqlx-core", "dep:thiserror", "sqlx/chrono"]
 # SQLite's dialect: its errors, rows and migrations table. rsfx-sql-sqlite turns it on.
 sql-sqlite = ["sql", "sqlx/sqlite", "dep:sqlx-sqlite"]
 # Runs the tests of RPC over real QUIC streams, as Amberite's `connect` carries it, and over TLS.
