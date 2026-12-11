@@ -1,0 +1,13 @@
+[package]
+name = "owner"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rsfx.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+rsfx = { workspace = true, features = ["typescript"] }
+serde_json.workspace = true

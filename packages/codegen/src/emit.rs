@@ -802,7 +802,10 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                 .fold(root.to_path_buf(), |path, segment| path.join(segment))
         };
         for (at, content) in sections {
-            let Some(krate) = at else { continue };
+            // A file that only re-exports what a crate holds has nothing of its own there.
+            let (Some(krate), false) = (at, content.is_empty()) else {
+                continue;
+            };
             // `_` starts no npm package name, so no package folder takes this one.
             let folder = crates[krate].root.trim_end_matches(".rs").split('/').fold(
                 cache.join("_crates").join(&crates[krate].name),
