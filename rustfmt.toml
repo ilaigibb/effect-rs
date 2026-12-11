@@ -1,0 +1,2 @@
+# rustfmt's defaults. Without this file, rustfmt takes the settings of a repo that holds rsfx
+# as a submodule.

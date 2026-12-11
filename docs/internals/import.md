@@ -12,7 +12,7 @@ The proc macro stays thin: it only splits the specifier and emits `::rsfx::__imp
 
 ## Which packages, with no config
 
-Nothing lists the packages. The build script reads every `import!` in the cargo workspace's Rust files and resolves each package from its crate the way Node would: a `node_modules` link above it, else a package of the JavaScript workspace (`pnpm-workspace.yaml` or package.json `workspaces`). Cargo never tells a dependency's build script which workspace builds it, so the workspace is the folder holding the target folder.
+Nothing lists the packages. The build script reads every `import!` in the cargo workspace's Rust files and resolves each package from its crate the way Node would: a `node_modules` link above it, else a package of the JavaScript workspace (`pnpm-workspace.yaml` or package.json `workspaces`). Cargo never tells a dependency's build script which workspace builds it, so the workspace is the nearest folder above the target folder with a `Cargo.toml`: the target folder may sit deeper than the root, as a dev runner's `target/dev` does.
 
 The build script must not watch those Rust files: any edit would rerun it, and cargo rebuilds `rsfx` and every importer after any rerun. So an `import!` of a package the last run did not generate lands on `__import!`'s last arm, which calls `__import_request!`: it appends the crate's folder and the specifier to `target/rsfx/requests`, the one file the build script watches for this, and fails with "build again". The next build reruns, resolves it, and generates it. The same file covers a target folder outside the workspace, where the scan finds nothing. The build script creates it dated 1970, because cargo reruns a build script on every build while a watched file is missing.
 
