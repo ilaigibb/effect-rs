@@ -6,6 +6,7 @@
     ".": "./src/index.ts",
     "./ids": "./src/ids.ts",
     "./todos": "./src/todos.ts",
-    "./presence": "./src/presence.ts"
+    "./presence": "./src/presence.ts",
+    "./hosts": "./src/hosts.ts"
   }
 }

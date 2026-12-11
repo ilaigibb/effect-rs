@@ -49,8 +49,9 @@ describe("TypeScript imports Rust types", () => {
     },
   );
 
-  it("the committed file is current, and `import!` brings it back to Rust", () => {
-    const test = spawnSync("cargo", ["test", "-p", "presence"], {
+  // crates/owner also has two types named `Id`, and a contract that holds one gets that one back.
+  it("the committed files are current, and `import!` brings them back to Rust", () => {
+    const test = spawnSync("cargo", ["test", "-p", "presence", "-p", "owner"], {
       cwd: import.meta.dirname,
       env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? "2" },
       encoding: "utf8",

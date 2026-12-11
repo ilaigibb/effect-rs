@@ -13,7 +13,8 @@ use serde_json::Value;
 
 use crate::schema::parser::{Parser, SUPPORTED_CHECKS};
 use crate::schema::representation::{
-    Check, Decoding, LiteralValue, MultiDocument, PropertySignature, References, Representation,
+    Check, Decoding, LiteralValue, MultiDocument, PropertySignature, RUST_TYPE, References,
+    Representation,
 };
 
 /// A schema the generator could not translate, with where it was found.
@@ -73,20 +74,32 @@ pub fn generate_module(
     }
 }
 
+/// What [`generate_types`] gives.
+pub struct Types {
+    pub module: String,
+    /// Each root's Rust type.
+    pub types: Vec<String>,
+    /// The items each root generated, so another module can re-export them.
+    pub items: Vec<Vec<String>>,
+}
+
 /// [`generate_module`] for roots that need no name of their own: a root that would be a newtype or
-/// an alias is its plain Rust type instead (`Vec<Todo>`, `String`, `Todo`). Gives the module and
-/// each root's type.
+/// an alias is its plain Rust type instead (`Vec<Todo>`, `String`, `Todo`).
 /// A root that holds a check or a `Schema.Number` keeps its newtype: serde reaches the check and
-/// Effect's `NaN`/`Infinity` only through a generated type's embedded schema and codec.
+/// Effect's `NaN`/`Infinity` only through a generated type's embedded schema and codec. No item
+/// takes a name in `reserved`, which the module gets from elsewhere.
 pub fn generate_types(
     document: &MultiDocument,
     names: &[String],
     external: &HashMap<String, String>,
-) -> std::result::Result<(String, Vec<String>), Vec<CodegenError>> {
+    reserved: &[String],
+) -> std::result::Result<Types, Vec<CodegenError>> {
     let mut generator = Generator::new(document);
     generator.reference_names.extend(external.clone());
+    generator.taken.extend(reserved.iter().cloned());
     let mut errors = Vec::new();
     let mut types = Vec::new();
+    let mut root_items = Vec::new();
     let items: Vec<String> = names.iter().map(|name| generator.allocate(name)).collect();
     for ((name, item), representation) in names.iter().zip(items).zip(&document.representations) {
         if item != pascal_case(name) {
@@ -114,20 +127,43 @@ pub fn generate_types(
                 ..
             } => true,
             other => needs_own_schema(other, &document.references),
-        };
+        } && rust_type(representation, &document.references).is_none();
+        let start = generator.allocated.len();
         let result = match named {
             true => generator.root(&item, name, representation).map(|()| item),
             false => generator.map(representation, &item, true, name),
         };
         match result {
-            Ok(ty) => types.push(ty),
+            Ok(ty) => {
+                let mut items = generator.allocated[start..].to_vec();
+                if named {
+                    items.insert(0, ty.clone());
+                }
+                types.push(ty);
+                root_items.push(items);
+            }
             Err(error) => errors.push(error),
         }
     }
     match errors.is_empty() {
-        true => Ok((generator.finish(), types)),
+        true => Ok(Types {
+            module: generator.finish(),
+            types,
+            items: root_items,
+        }),
         false => Err(errors),
     }
+}
+
+/// The path of the Rust type a node is ([`RUST_TYPE`]), marked on it or on the reference it names.
+/// A mark that is no crate's path (`bool`) is ignored.
+pub fn rust_type<'a>(node: &'a Representation, references: &'a References) -> Option<&'a str> {
+    let node = match node {
+        Representation::Reference { reference } => references.get(reference)?,
+        node => node,
+    };
+    let path = node.annotations()?.get(RUST_TYPE)?.as_str()?;
+    path.contains("::").then_some(path)
 }
 
 /// Whether a node, not counting the named types it references, holds a check or a number, or is a
@@ -224,6 +260,8 @@ struct Generator<'a> {
     /// Rust item name for each reference, assigned on first use.
     reference_names: HashMap<String, String>,
     taken: HashSet<String>,
+    /// Every name `allocate` gave, in order.
+    allocated: Vec<String>,
     items: Vec<String>,
     /// Each generated type with the representation it embeds, in `SCHEMAS` order.
     schemas: Vec<(String, Representation)>,
@@ -368,6 +406,7 @@ impl<'a> Generator<'a> {
             references: &document.references,
             reference_names: HashMap::new(),
             taken: HashSet::new(),
+            allocated: Vec::new(),
             items: Vec::new(),
             schemas: Vec::new(),
         }
@@ -432,6 +471,7 @@ impl<'a> Generator<'a> {
             name = format!("{base}{suffix}");
         }
         self.taken.insert(name.clone());
+        self.allocated.push(name.clone());
         name
     }
 
@@ -733,7 +773,10 @@ impl<'a> Generator<'a> {
             let variant = variant_names.allocate_variant(&tag_value);
             // A named member keeps its own type, which checks its tag when it decodes.
             if let Representation::Reference { reference } = member {
-                let ty = self.reference(reference, &format!("{path}.{index}"))?;
+                let ty = match rust_type(member, self.references) {
+                    Some(rust) => format!("::{rust}"),
+                    None => self.reference(reference, &format!("{path}.{index}"))?,
+                };
                 let _ = writeln!(variants, "    {variant}({ty}),");
                 let _ = writeln!(
                     decode,
@@ -903,6 +946,9 @@ impl<'a> Generator<'a> {
         boxed: bool,
         path: &str,
     ) -> Result<String> {
+        if let Some(rust) = rust_type(representation, self.references) {
+            return Ok(format!("::{rust}"));
+        }
         match representation.decoding() {
             None => {}
             Some(Decoding::Default(_)) => return fail(path, NO_DEFAULT),
@@ -1620,11 +1666,64 @@ mod tests {
         }));
         let external = HashMap::from([("Todo".to_string(), "crate::todos::Todo".to_string())]);
         let names = ["ListSuccess".into(), "CountSuccess".into(), "Ping".into()];
-        let (module, types) = generate_types(&document, &names, &external).unwrap();
+        let Types { module, types, .. } =
+            generate_types(&document, &names, &external, &[]).unwrap();
         assert_eq!(types, ["Vec<crate::todos::Todo>", "CountSuccess", "Ping"]);
         assert!(module.contains("pub struct CountSuccess(pub f64);"));
         assert!(module.contains("impl ::rsfx::schema::JsonCodec for CountSuccess"));
         assert!(!module.contains("ListSuccess"));
+    }
+
+    /// A checked string marked with a Rust type is that type too, not a newtype around it.
+    #[test]
+    fn a_node_marked_with_a_rust_type_is_that_type() {
+        let document = document(serde_json::json!({
+            "representations": [
+                { "_tag": "Reference", "$ref": "UserStatus" },
+                { "_tag": "Objects", "checks": [], "indexSignatures": [], "propertySignatures": [
+                    { "name": { "type": "string", "value": "user" }, "isOptional": false, "isMutable": false,
+                      "type": { "_tag": "String", "annotations": { "rsfx/rust": "presence::ids::UserId" },
+                                "checks": [{ "_tag": "Filter", "aborted": false,
+                                             "representation": { "id": "effect/schema/isMinLength", "payload": { "minLength": 8 } } }] } }
+                ] }
+            ],
+            "references": {
+                "UserStatus": { "_tag": "Objects", "checks": [], "indexSignatures": [], "propertySignatures": [],
+                                "annotations": { "rsfx/rust": "presence::UserStatus" } }
+            }
+        }));
+        let names = ["StatusSuccess".into(), "Lookup".into()];
+        let Types { module, types, .. } =
+            generate_types(&document, &names, &HashMap::new(), &[]).unwrap();
+        assert_eq!(types, ["::presence::UserStatus", "Lookup"]);
+        assert!(module.contains("pub user: ::presence::ids::UserId,"));
+        assert!(!module.contains("struct UserStatus"));
+    }
+
+    #[test]
+    fn a_tagged_union_holds_its_rust_typed_members_as_themselves() {
+        let member = |tag: &str, rust: &str| {
+            serde_json::json!({ "_tag": "Objects", "checks": [], "indexSignatures": [],
+                "annotations": { "rsfx/rust": rust },
+                "propertySignatures": [{ "name": { "type": "string", "value": "type" },
+                    "isOptional": false, "isMutable": false,
+                    "type": { "_tag": "Literal", "literal": { "type": "string", "value": tag } } }] })
+        };
+        let document = document(serde_json::json!({
+            "representations": [{ "_tag": "Union", "checks": [], "types": [
+                { "_tag": "Reference", "$ref": "Card" },
+                { "_tag": "Reference", "$ref": "Badge" },
+            ] }],
+            "references": {
+                "Card": member("card", "presence::Card"),
+                "Badge": member("badge", "presence::Badge"),
+            }
+        }));
+        let names = ["Shown".into()];
+        let Types { module, .. } = generate_types(&document, &names, &HashMap::new(), &[]).unwrap();
+        assert!(module.contains("Card(::presence::Card),"), "{module}");
+        assert!(module.contains("impl ::std::convert::From<::presence::Badge> for Shown"));
+        assert!(!module.contains("struct Card"));
     }
 
     /// Effect drops a record's keys that its key schema rejects. Only a generated type's parser
@@ -1653,7 +1752,9 @@ mod tests {
             "ByIdSuccess".into(),
             "LetteredSuccess".into(),
         ];
-        let (_, types) = generate_types(&document, &names, &external).unwrap();
+        let types = generate_types(&document, &names, &external, &[])
+            .unwrap()
+            .types;
         assert!(
             types[0].contains("BTreeMap<String, crate::todos::Todo>"),
             "{}",
@@ -1692,7 +1793,9 @@ mod tests {
             ("Todo".to_string(), "crate::todos::Todo".to_string()),
         ]);
         let names = ["GetSuccess".into(), "FindSuccess".into()];
-        let (_, types) = generate_types(&document, &names, &external).unwrap();
+        let types = generate_types(&document, &names, &external, &[])
+            .unwrap()
+            .types;
         assert_eq!(
             types,
             [

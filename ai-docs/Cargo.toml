@@ -35,6 +35,10 @@ name = "rpc-server"
 path = "src/20_rpc-server/01_server.rs"
 
 [[example]]
+name = "rpc-engine"
+path = "src/20_rpc-server/04_engine.rs"
+
+[[example]]
 name = "rpc-client"
 path = "src/21_rpc-client/01_client.rs"
 

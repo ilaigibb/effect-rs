@@ -26,9 +26,19 @@ local run passes. Run `cargo test --no-fail-fast` to update it: another test
 that reads the stale copy may fail first. Keep the file out of your formatter: the test compares it
 byte for byte.
 
-Rust that imports a contract holding such a type gets the generated copy, a
-type of its own with the same JSON and rules. Move a value between the two
-with `schema::decode(schema::encode(&value)?)`.
+Rust that imports a contract holding such a type uses the Rust type itself,
+never a copy: `import!({ UserStatus } from ...)` is the crate's own
+`UserStatus`, and a generated struct or RPC that holds one holds that type.
+The code generated for such a contract lives, hidden, in the lowest crate that
+imports it and depends on the crates of the types it holds. Other crates that
+import it must depend on that crate; `import!` says so when they do not. That
+crate's root file (`src/lib.rs` or `src/main.rs`) needs an `import!` at the top
+level, outside any `mod` and without `#[cfg]`, which brings the hidden code,
+and that crate must depend on the types' crates on every target and feature.
+When two crates that
+import a contract do not depend on each other, import it in a crate both depend
+on. The type needs `Clone`, `Debug` and `PartialEq`, which generated types
+derive, `Ord` too as a record's key, and a public module path.
 
 A group used only between Rust programs can be written in Rust with
 `#[rpc(...)]` on each payload type and `rpc_group!`; see the

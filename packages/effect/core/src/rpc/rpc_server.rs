@@ -28,7 +28,10 @@ use crate::rpc::Headers;
 use crate::rpc::json::js_display;
 use crate::rpc::rpc_message::{RequestId, headers_from_value};
 use crate::rpc::rpc_middleware::{BoxFuture, ErasedMiddleware};
-use crate::rpc::{Member, Rpc, RpcGroup, RpcMiddleware, Streaming, Unary};
+use crate::rpc::{
+    Includes, Member, Rpc, RpcGroup, RpcInfo, RpcKind, RpcMiddleware, Streaming, Unary,
+};
+use crate::schema;
 
 /// The most values sent in one `Chunk`. Effect sends whatever its stream pulled at once;
 /// a Rust stream yields one value at a time, so we gather what is ready, up to this many.
@@ -76,10 +79,28 @@ pub struct RpcServerOptions {
     pub disable_tracing: bool,
 }
 
+/// The RPCs a middleware runs for.
+#[derive(Clone, Copy)]
+enum Only {
+    Every,
+    Rpc(&'static str),
+    Group(&'static [RpcInfo]),
+}
+
+impl Only {
+    fn covers(self, tag: &str) -> bool {
+        match self {
+            Only::Every => true,
+            Only::Rpc(only) => only == tag,
+            Only::Group(rpcs) => rpcs.iter().any(|rpc| rpc.tag == tag),
+        }
+    }
+}
+
 /// Builds an [`RpcServer`] for group `G`, as `group.toLayer({...})` in Effect.
 pub struct RpcServerBuilder<G: RpcGroup> {
     handlers: HashMap<&'static str, Handler>,
-    middlewares: Vec<(Option<&'static str>, Arc<dyn ErasedMiddleware>)>,
+    middlewares: Vec<(Only, Arc<dyn ErasedMiddleware>)>,
     options: RpcServerOptions,
     group: PhantomData<G>,
 }
@@ -124,19 +145,27 @@ impl std::fmt::Display for MissingHandlers {
 
 impl std::error::Error for MissingHandlers {}
 
-fn encode_success<T: serde::Serialize>(tag: &str, value: T) -> Result<Value, Failure> {
-    serde_json::to_value(value).map_err(|error| {
+/// `R`'s success as JSON. Effect encodes a unary success as the `value` of its exit, so its issues
+/// are reported at `["value"]`.
+fn encode_success<R: Rpc>(value: &R::Success) -> Result<Value, Failure> {
+    R::encode_success(value).map_err(|error| {
+        let error = match R::Kind::STREAM {
+            true => error,
+            false => schema::codec::at(error, &"\"value\""),
+        };
         Failure::Encode(format!(
-            "Failed to encode response for RPC \"{tag}\": {error}"
+            "Failed to encode response for RPC \"{}\": {error}",
+            R::TAG
         ))
     })
 }
 
-fn encode_error<T: serde::Serialize>(tag: &str, error: T) -> Failure {
-    match serde_json::to_value(error) {
+fn encode_error<R: Rpc>(error: &R::Error) -> Failure {
+    match R::encode_error(error) {
         Ok(error) => Failure::Fail(error),
         Err(error) => Failure::Encode(format!(
-            "Failed to encode response for RPC \"{tag}\": {error}"
+            "Failed to encode response for RPC \"{}\": {error}",
+            R::TAG
         )),
     }
 }
@@ -166,8 +195,8 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
                 let future = handler(payload, context);
                 Run::Unary(Box::pin(async move {
                     match future.await {
-                        Ok(value) => encode_success(R::TAG, value),
-                        Err(error) => Err(encode_error(R::TAG, error)),
+                        Ok(value) => encode_success::<R>(&value),
+                        Err(error) => Err(encode_error::<R>(&error)),
                     }
                 }))
             }))
@@ -196,8 +225,8 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
             let handler = Arc::clone(&handler);
             Ok(Box::new(move |context| {
                 let stream = handler(payload, context).map(|item| match item {
-                    Ok(value) => encode_success(R::TAG, value),
-                    Err(error) => Err(encode_error(R::TAG, error)),
+                    Ok(value) => encode_success::<R>(&value),
+                    Err(error) => Err(encode_error::<R>(&error)),
                 });
                 Run::Stream(Box::pin(stream))
             }))
@@ -214,13 +243,39 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
 
     /// Runs `middleware` before every handler of the group.
     pub fn middleware(mut self, middleware: impl RpcMiddleware) -> Self {
-        self.middlewares.push((None, Arc::new(middleware)));
+        self.middlewares.push((Only::Every, Arc::new(middleware)));
         self
     }
 
     /// Runs `middleware` before the handler of `R` only.
     pub fn middleware_for<R: Member<G>>(mut self, middleware: impl RpcMiddleware) -> Self {
-        self.middlewares.push((Some(R::TAG), Arc::new(middleware)));
+        self.middlewares
+            .push((Only::Rpc(R::TAG), Arc::new(middleware)));
+        self
+    }
+
+    /// Registers the handlers of a group `G` holds, written once for `H`:
+    /// `builder.include(engine::serve)` with `fn serve(RpcServerBuilder<H>) -> RpcServerBuilder<H>`.
+    /// Middleware `serve` adds runs for `H`'s RPCs only, as `H.middleware(...)` does in Effect.
+    /// Its handlers replace any registered for the same RPCs; options stay this builder's.
+    pub fn include<H: RpcGroup>(
+        mut self,
+        serve: impl FnOnce(RpcServerBuilder<H>) -> RpcServerBuilder<H>,
+    ) -> Self
+    where
+        G: Includes<H>,
+    {
+        // Sound because `Includes` promises the shared RPCs are the same Rust types.
+        let included = serve(RpcServerBuilder::new());
+        self.handlers.extend(included.handlers);
+        self.middlewares
+            .extend(included.middlewares.into_iter().map(|(only, middleware)| {
+                let only = match only {
+                    Only::Every => Only::Group(H::RPCS),
+                    only => only,
+                };
+                (only, middleware)
+            }));
         self
     }
 
@@ -275,7 +330,7 @@ pub struct RpcServer {
 
 struct Inner {
     handlers: HashMap<&'static str, Handler>,
-    middlewares: Vec<(Option<&'static str>, Arc<dyn ErasedMiddleware>)>,
+    middlewares: Vec<(Only, Arc<dyn ErasedMiddleware>)>,
     options: RpcServerOptions,
     semaphore: Option<Arc<Semaphore>>,
     next_client: AtomicU64,
@@ -637,7 +692,7 @@ impl Connection {
         let middlewares: Vec<_> = inner
             .middlewares
             .iter()
-            .filter(|(only, _)| only.is_none_or(|only| only == tag))
+            .filter(|(only, _)| only.covers(tag))
             .map(|(_, middleware)| Arc::clone(middleware))
             .collect();
         let scope = Scope::new();

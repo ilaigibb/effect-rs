@@ -1,5 +1,8 @@
 //! Effect's `RpcGroup`: the RPCs a server serves and a client calls together.
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
 use crate::rpc::Rpc;
 
 /// What a group knows about each of its RPCs without their types.
@@ -19,20 +22,47 @@ pub trait RpcGroup: Send + Sync + 'static {
     const UNUSABLE: &'static [(&'static str, &'static str)] = &[];
 }
 
-/// Marks `Self` as part of group `G`, so `G`'s servers and clients accept it.
-pub trait Member<G: RpcGroup>: Rpc {}
+/// Marks `Self` as part of group `G`, so `G`'s servers and clients accept it. One RPC can be a
+/// member of several groups, as Effect's `RpcGroup.merge` shares it.
+pub trait Member<G: RpcGroup>: Rpc {
+    /// Every failure a call through `G` can return, as Effect's `Rpc.exitSchema` builds it: the
+    /// RPC's [`Error`](Rpc::Error) and the errors of `G`'s middleware for it.
+    type Failure: Serialize + DeserializeOwned + Send + 'static;
+}
+
+/// `Self` holds every RPC of `H` as the same Rust type, as a group built with Effect's
+/// `H.merge(...)` does. A server for `Self` registers `H`'s handlers through
+/// [`include`](crate::rpc::RpcServerBuilder::include).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not hold every RPC of `{H}`",
+    note = "a group holds another's RPCs when TypeScript builds it with `{H}.merge(...)` or `X.merge({H})`"
+)]
+pub trait Includes<H: RpcGroup>: RpcGroup {}
+
+impl<G: RpcGroup> Includes<G> for G {}
 
 /// Declares an [`RpcGroup`]: a unit struct listing its RPCs.
 ///
 /// ```ignore
-/// rsfx::rpc::rpc_group!(pub struct Users { GetUser, StreamUsers });
+/// rsfx::rpc::rpc_group!(pub struct Users { GetUser, StreamUsers => UsersFailure });
 /// ```
 ///
-/// Generated groups end with `unusable { "tag" => "why", ... }` for RPCs Rust cannot make.
+/// A member's [`Failure`](Member::Failure) is its `Error` unless given after `=>`. Generated
+/// groups end with `unusable { "tag" => "why", ... }` for RPCs Rust cannot make.
 #[macro_export]
 macro_rules! rpc_group {
+    (@member $name:ident $rpc:ty) => {
+        impl $crate::rpc::Member<$name> for $rpc {
+            type Failure = <$rpc as $crate::rpc::Rpc>::Error;
+        }
+    };
+    (@member $name:ident $rpc:ty => $failure:ty) => {
+        impl $crate::rpc::Member<$name> for $rpc {
+            type Failure = $failure;
+        }
+    };
     (
-        $(#[$meta:meta])* $vis:vis struct $name:ident { $($rpc:ty),* $(,)? }
+        $(#[$meta:meta])* $vis:vis struct $name:ident { $($rpc:ty $(=> $failure:ty)?),* $(,)? }
         $(unusable { $($tag:literal => $why:literal),* $(,)? })?
     ) => {
         $(#[$meta])*
@@ -50,6 +80,6 @@ macro_rules! rpc_group {
             const UNUSABLE: &'static [(&'static str, &'static str)] = &[$($(($tag, $why)),*)?];
         }
 
-        $(impl $crate::rpc::Member<$name> for $rpc {})*
+        $($crate::rpc_group!(@member $name $rpc $(=> $failure)?);)*
     };
 }

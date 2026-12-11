@@ -15,7 +15,9 @@ use todo_rpcs::*;
 /// defect, as it would be in an Effect handler that let it through.
 async fn forward<R>(upstream: &RpcClient<TodoRpcs>, payload: R) -> Result<R::Success, R::Error>
 where
-    R: Rpc<Kind = Unary> + Member<TodoRpcs>,
+    // A call fails with the group's `Failure`. `TodoRpcs` has no middleware, so that is the
+    // RPC's own `Error`, which the handler returns.
+    R: Rpc<Kind = Unary> + Member<TodoRpcs, Failure = <R as Rpc>::Error>,
     R::Error: std::fmt::Debug,
 {
     match upstream.call(payload).await {

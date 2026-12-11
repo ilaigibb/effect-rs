@@ -347,12 +347,31 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         (None, true) => quote!(builder.named::<Self>(#wire_name, |builder| #body)),
         (None, false) => body,
     };
+    // A contract that holds this type imports back into Rust as this type, and the code generated
+    // for it reads and writes it through serde.
+    let codec = match generics.params.is_empty() {
+        true => quote! {
+            impl ::rsfx::schema::JsonCodec for #name
+            where
+                for<'a> ::rsfx::schema::codec::Serde<'a, Self>: ::rsfx::schema::codec::SerdeCodec<Value = Self>,
+            {
+                fn from_json(json: ::rsfx::schema::codec::Value) -> ::std::result::Result<Self, ::rsfx::schema::SchemaError> {
+                    <::rsfx::schema::codec::Serde<'static, Self> as ::rsfx::schema::codec::SerdeCodec>::from_json(json)
+                }
+                fn to_json(&self) -> ::rsfx::schema::codec::Value {
+                    <::rsfx::schema::codec::Serde<'static, Self> as ::rsfx::schema::codec::SerdeCodec>::to_json(self)
+                }
+            }
+        },
+        false => TokenStream::new(),
+    };
     Ok(quote! {
         impl #impl_generics ::rsfx::schema::Schema for #name #ty_generics #where_clause {
             fn representation(builder: &mut ::rsfx::schema::DocumentBuilder) -> ::rsfx::schema::Representation {
                 #representation
             }
         }
+        #codec
     })
 }
 

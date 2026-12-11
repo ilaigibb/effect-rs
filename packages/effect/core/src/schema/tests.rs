@@ -328,3 +328,17 @@ fn javascript_values_decode_as_the_schema_itself_decodes_them() {
         Uint8Array(vec![1, 2])
     );
 }
+
+#[test]
+fn an_export_marks_a_named_type_with_its_path_and_a_built_in_with_none() {
+    let json = schema::Export::new()
+        .schema::<User>("User")
+        .schema::<bool>("Flag")
+        .to_json();
+    let user = json["representations"][0]["$ref"].as_str().unwrap();
+    let path = json["references"][user]["annotations"]["rsfx/rust"]
+        .as_str()
+        .unwrap();
+    assert!(path.ends_with("::User"), "{path}");
+    assert_eq!(json["representations"][1].get("annotations"), None);
+}

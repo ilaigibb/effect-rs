@@ -9,6 +9,20 @@
 // Macros name `::rsfx`, including inside this crate.
 extern crate self as rsfx;
 
+/// Whether `module_path!()` is a crate's root: `import!` checks it holds a crate's hosted code there.
+#[doc(hidden)]
+pub const fn __is_root(module_path: &str) -> bool {
+    let bytes = module_path.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b':' {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
 mod cause;
 pub mod clock;
 #[cfg(feature = "codegen")]

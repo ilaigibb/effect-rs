@@ -1,0 +1,11 @@
+[package]
+name = "engine"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+catalog = { path = "../catalog" }
+futures-util = "0.3"
+presence = { path = "../presence" }
+rsfx.workspace = true

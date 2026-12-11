@@ -4,12 +4,12 @@ import * as DateTime from "effect/DateTime"
 
 export type UserId = string
 
-export const UserId = Schema.String.annotate({ "identifier": "UserId" }).check(Schema.isPattern(new globalThis.RegExp("^[0-9A-Za-z]{8}$")))
+export const UserId = Schema.String.annotate({ "identifier": "UserId", "rsfx/rust": "presence::UserId" }).check(Schema.isPattern(new globalThis.RegExp("^[0-9A-Za-z]{8}$")))
 
 export type UserStatus = { readonly "user_id": UserId, readonly "profile_name": string | null, readonly "last_update": DateTime.Utc }
 
-export const UserStatus = Schema.Struct({ "user_id": UserId, "profile_name": Schema.Union([Schema.String, Schema.Null]), "last_update": Schema.DateTimeUtc }).annotate({ "identifier": "UserStatus" })
+export const UserStatus = Schema.Struct({ "user_id": UserId, "profile_name": Schema.Union([Schema.String, Schema.Null]), "last_update": Schema.DateTimeUtc }).annotate({ "identifier": "UserStatus", "rsfx/rust": "presence::UserStatus" })
 
 export type ServerMessage = { readonly "type": "status_update", readonly "status": UserStatus } | { readonly "type": "user_offline", readonly "id": UserId } | { readonly "type": "notice", readonly "text": string, readonly "expiresInSeconds"?: number }
 
-export const ServerMessage = Schema.Union([Schema.Struct({ "type": Schema.Literal("status_update"), "status": UserStatus }), Schema.Struct({ "type": Schema.Literal("user_offline"), "id": UserId }), Schema.Struct({ "type": Schema.Literal("notice"), "text": Schema.String.check(Schema.isMaxLength(280)), "expiresInSeconds": Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4294967295, exclusiveMinimum: undefined, exclusiveMaximum: undefined }))) })]).annotate({ "identifier": "ServerMessage" })
+export const ServerMessage = Schema.Union([Schema.Struct({ "type": Schema.Literal("status_update"), "status": UserStatus }), Schema.Struct({ "type": Schema.Literal("user_offline"), "id": UserId }), Schema.Struct({ "type": Schema.Literal("notice"), "text": Schema.String.check(Schema.isMaxLength(280)), "expiresInSeconds": Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4294967295, exclusiveMinimum: undefined, exclusiveMaximum: undefined }))) })]).annotate({ "identifier": "ServerMessage", "rsfx/rust": "presence::ServerMessage" })

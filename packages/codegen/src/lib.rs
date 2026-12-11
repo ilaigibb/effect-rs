@@ -5,13 +5,17 @@
 mod cache;
 pub mod emit;
 mod resolve;
+// rsfx-macros finds a file's first `import!` with the same scan. The package does not carry it.
+#[path = "../../effect/macros/src/scan.rs"]
+mod scan;
 pub mod world;
 
 use std::path::{Path, PathBuf};
 
-pub use cache::{Config, find_codegen, fresh, run_node, store, write_if_changed};
-pub use emit::{Generated, RustFile, Specifier};
-pub use resolve::{FoundImport, find_imports, package_dir, package_name, requests_file};
+pub use cache::{Config, Crate, Import, find_codegen, fresh, run_node, store, write_if_changed};
+pub use emit::{Generated, Hosted, RustFile, Specifier};
+pub use resolve::{package_dir, package_name, requests_file};
+pub use scan::{FoundImport, find_imports};
 pub use world::World;
 
 /// A generation, written to the cache.
@@ -46,15 +50,18 @@ pub fn build(config: &Config) -> Result<Build, String> {
 /// produces any more.
 pub fn write(config: &Config, world: &World) -> Result<Generated, String> {
     let generated = emit::generate(world, config)?;
-    for file in &generated.files {
-        write_if_changed(&file.path, &file.content)
-            .map_err(|error| format!("cannot write {}: {error}", file.path.display()))?;
-    }
-    let keep: Vec<&Path> = generated
+    let hosted = generated.hosted.iter().flat_map(|hosted| &hosted.files);
+    let written = generated
         .files
         .iter()
-        .map(|file| file.path.as_path())
-        .collect();
+        .map(|file| (&file.path, &file.content))
+        .chain(hosted.map(|file| (&file.path, &file.content)));
+    let mut keep: Vec<&Path> = Vec::new();
+    for (path, content) in written {
+        write_if_changed(path, content)
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+        keep.push(path);
+    }
     remove_stale(&config.cache, &keep);
     Ok(generated)
 }
@@ -97,6 +104,9 @@ pub fn build_script() {
         .skip(1)
         .find(|root| root.join("Cargo.toml").is_file());
     let config = Config::discover(root, cache);
+    for manifest in &config.manifests {
+        watch(manifest);
+    }
     // A missing package may appear on the next install.
     if !config.missing.is_empty() {
         for directory in root.into_iter().flat_map(Path::ancestors) {

@@ -17,8 +17,9 @@ export class AdminAuth extends RpcMiddleware.Service<AdminAuth>()("acme/AdminAut
 }) {}
 
 export const AdminRpcs = RpcGroup.make(
-  // Rust gets `DeleteTodoError` with a variant for `TodoNotFound` and one for `Unauthorized`.
+  // Its handler fails with `TodoNotFound`. A caller gets `DeleteTodoFailure`, with a variant
+  // for `TodoNotFound` and one for `Unauthorized`.
   Rpc.make("DeleteTodo", { payload: { id: Schema.String }, error: TodoNotFound }),
-  // No error of its own, so only `Unauthorized`.
+  // No error of its own, so a caller's `ClearDoneFailure` is `Unauthorized`.
   Rpc.make("ClearDone", { success: Schema.Number }),
 ).middleware(AdminAuth);

@@ -10,6 +10,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::{Ident, LitStr, Token, braced};
 
 use crate::module_name::module_name;
+use crate::scan::{FoundImport, find_imports};
 
 syn::custom_keyword!(from);
 
@@ -78,11 +79,17 @@ pub fn expand(input: TokenStream) -> TokenStream {
     };
     // What the build script resolves when the `rsfx` crate has never seen this package.
     let request = LitStr::new(
-        &format!("{}\t{}", crate_dir.display(), import.specifier.value()),
+        &format!(
+            "{}\t{}\t{}",
+            crate_dir.display(),
+            import.specifier.value(),
+            std::env::var("CARGO_CRATE_NAME").unwrap_or_default()
+        ),
         span,
     );
     let cache = "::rsfx";
-    import
+    let host = host_call(&crate_dir);
+    let imports: TokenStream = import
         .names
         .iter()
         .map(|(name, alias)| {
@@ -99,7 +106,56 @@ pub fn expand(input: TokenStream) -> TokenStream {
             let module = module_ident(alias);
             quote_spanned!(name.span()=> #cache::__import!(#head #name #alias #module #request);)
         })
-        .collect()
+        .collect();
+    quote!(#host #imports)
+}
+
+/// `::rsfx::__host!("package" crate "src/lib.rs")` from the first `import!` of each file: the
+/// `rsfx` crate answers the one in the crate's root file with the code this crate holds. A first
+/// call under `#[cfg]` may not expand, so the next one calls `__host!(... gated)`, an error there.
+fn host_call(crate_dir: &Path) -> TokenStream {
+    if !proc_macro::is_available() {
+        return TokenStream::new();
+    }
+    let call = proc_macro::Span::call_site();
+    let Some(file) = call.local_file() else {
+        return TokenStream::new();
+    };
+    let file = std::fs::canonicalize(&file).unwrap_or(file);
+    let found: Vec<FoundImport> = std::fs::read_to_string(&file)
+        .map(|text| find_imports(&text).take(2).collect())
+        .unwrap_or_default();
+    let crate_dir = std::fs::canonicalize(crate_dir).unwrap_or_else(|_| crate_dir.to_path_buf());
+    let (Ok(relative), Ok(package), Ok(krate)) = (
+        file.strip_prefix(&crate_dir),
+        std::env::var("CARGO_PKG_NAME"),
+        std::env::var("CARGO_CRATE_NAME"),
+    ) else {
+        return TokenStream::new();
+    };
+    // The call's column is where its path starts, at or before its `import`, and well before the
+    // next call's on the line.
+    let (registers, gated) = match &found[..] {
+        [first, ..] if !first.gated => (first, None),
+        [_, next] => (next, Some(quote!(gated))),
+        _ => return TokenStream::new(),
+    };
+    if registers.line != call.line() || call.column() > registers.column {
+        return TokenStream::new();
+    }
+    let relative: Vec<String> = relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let relative = LitStr::new(&relative.join("/"), proc_macro2::Span::call_site());
+    let package = LitStr::new(&package, proc_macro2::Span::call_site());
+    let krate = Ident::new(&krate, proc_macro2::Span::call_site());
+    quote!(::rsfx::__host!(#package #krate #relative #gated);)
+}
+
+/// Whether the file at `path` has an `import!`, as the build script finds them.
+fn has_import(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|text| find_imports(&text).next().is_some())
 }
 
 /// The module an imported RPC group brings its RPCs in (see [`module_name`]).
@@ -212,17 +268,33 @@ fn string_at(json: &str, start: usize) -> Option<(&str, usize)> {
     None
 }
 
-/// `__import_request!("<requests file>" "<crate dir>\t<specifier>" "<package>")`: the `rsfx` crate's
-/// answer to a package it has never seen. Records the request, which reruns its build script.
+/// `__import_request!("<requests file>" "<request>" "<package>" ["<name>"])`: the `rsfx` crate's
+/// answer to a package, or with `name` an export, it has not planned for. Records the request,
+/// which reruns its build script.
 pub fn request(input: TokenStream) -> TokenStream {
-    let parser = |input: ParseStream| -> syn::Result<(LitStr, LitStr, LitStr)> {
-        Ok((input.parse()?, input.parse()?, input.parse()?))
+    let parser = |input: ParseStream| -> syn::Result<(LitStr, LitStr, LitStr, Option<LitStr>)> {
+        Ok((
+            input.parse()?,
+            input.parse()?,
+            input.parse()?,
+            input.parse()?,
+        ))
     };
-    let (file, request, package) = match syn::parse::Parser::parse2(parser, input) {
+    let (file, request, package, suffix) = match syn::parse::Parser::parse2(parser, input) {
         Ok(parsed) => parsed,
         Err(error) => return error.to_compile_error(),
     };
-    let message = match record(Path::new(&file.value()), &request.value()) {
+    let line = match suffix {
+        Some(suffix) => format!("{}\t{}", request.value(), suffix.value()),
+        None => request.value(),
+    };
+    // The `__host!` arm of a crate whose root file gained an `import!` sends `#host`.
+    let hosts = line.split('\t').nth(1) == Some("#host");
+    let message = match record(Path::new(&file.value()), &line) {
+        Ok(()) if hosts => format!(
+            "`{}` now holds generated code (its root file has an `import!`). Fix: build again",
+            package.value()
+        ),
         Ok(()) => format!(
             "`{}` is new to rsfx, which generates it on the next build. Fix: build again",
             package.value()
@@ -235,24 +307,261 @@ pub fn request(input: TokenStream) -> TokenStream {
     syn::Error::new(request.span(), message).to_compile_error()
 }
 
-/// Adds `line` to the requests file unless it is there. Crates that build at once each append
-/// their line in one write, so none is lost; a line two of them add twice is read once.
+/// Adds `line` to the requests file unless it is there, and either way changes the file, which
+/// reruns the build script. Crates that build at once each append their line in one write, so none
+/// is lost; a line two of them add twice is read once.
 fn record(file: &Path, line: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     let old = std::fs::read_to_string(file).unwrap_or_default();
-    if old.lines().any(|existing| existing == line) {
-        return Ok(());
-    }
-    std::fs::OpenOptions::new()
+    let mut requests = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(file)?
-        .write_all(format!("{line}\n").as_bytes())
+        .open(file)?;
+    match old.lines().any(|existing| existing == line) {
+        true => requests.set_modified(std::time::SystemTime::now()),
+        false => requests.write_all(format!("{line}\n").as_bytes()),
+    }
+}
+
+/// `__replan!("<requests file>" "<request>")`: records the request, which has the build script plan
+/// where generated code lives again, and expands to nothing.
+pub fn replan(input: TokenStream) -> TokenStream {
+    let parser =
+        |input: ParseStream| -> syn::Result<[LitStr; 2]> { Ok([input.parse()?, input.parse()?]) };
+    match syn::parse::Parser::parse2(parser, input) {
+        Ok([file, request]) => match record(Path::new(&file.value()), &request.value()) {
+            Ok(()) => TokenStream::new(),
+            Err(error) => {
+                let message = format!(
+                    "rsfx cannot record that its plan is stale in {}: {error}",
+                    file.value()
+                );
+                syn::Error::new(request.span(), message).to_compile_error()
+            }
+        },
+        Err(error) => error.to_compile_error(),
+    }
+}
+
+/// `__root_import!("<root file>" "<requests file>" "<request>" "<crate>")`, wherever code may name
+/// the code `crate` holds: in its other files, and in the crates that depend on it. Nothing while
+/// its root file has an `import!` to bring that code, else a request, since the plan is stale.
+pub fn root_import(input: TokenStream) -> TokenStream {
+    let parser = |input: ParseStream| -> syn::Result<[LitStr; 4]> {
+        Ok([
+            input.parse()?,
+            input.parse()?,
+            input.parse()?,
+            input.parse()?,
+        ])
+    };
+    let [root, file, request, krate] = match syn::parse::Parser::parse2(parser, input) {
+        Ok(parsed) => parsed,
+        Err(error) => return error.to_compile_error(),
+    };
+    let root = PathBuf::from(root.value());
+    if has_import(&root) {
+        return TokenStream::new();
+    }
+    let message = match record(Path::new(&file.value()), &request.value()) {
+        Ok(()) => format!(
+            "{} has no `import!` now to bring the Rust code `{}` holds, which rsfx plans for again on the next build. Fix: build again",
+            root.display(),
+            krate.value()
+        ),
+        Err(error) => format!(
+            "{} lost its `import!`, and recording it failed: {error}",
+            root.display()
+        ),
+    };
+    syn::Error::new(proc_macro2::Span::call_site(), message).to_compile_error()
+}
+
+/// `__home_dependency!(krate "package" name [planned importers] [renaming crates] "<root file>"
+/// "<requests file>" "<request>" { uses })`: `uses` when the importing crate can name `krate`, the
+/// crate of `package` that defines `name`'s Rust item, and `krate`'s root file (if it holds
+/// generated code) still brings it. A crate that renames `krate` gets an error that says not to,
+/// since generated code names it by its own name. Else a crate the build script did not plan for,
+/// or one whose `krate` no longer brings its code, records a request, since the plan is stale, and
+/// any other gets an error at `name` that says to depend on `package`.
+pub fn home_dependency(input: TokenStream) -> TokenStream {
+    type Parsed = (
+        Ident,
+        LitStr,
+        Ident,
+        Vec<Ident>,
+        Vec<Ident>,
+        [LitStr; 3],
+        TokenStream,
+    );
+    let parser = |input: ParseStream| -> syn::Result<Parsed> {
+        let (krate, package, name) = (input.parse()?, input.parse()?, input.parse()?);
+        let idents = |input: ParseStream| -> syn::Result<Vec<Ident>> {
+            let list;
+            syn::bracketed!(list in input);
+            let mut idents = Vec::new();
+            while !list.is_empty() {
+                idents.push(list.parse()?);
+            }
+            Ok(idents)
+        };
+        let (planned, renaming) = (idents(input)?, idents(input)?);
+        let strings = [input.parse()?, input.parse()?, input.parse()?];
+        let uses;
+        braced!(uses in input);
+        Ok((
+            krate,
+            package,
+            name,
+            planned,
+            renaming,
+            strings,
+            uses.parse()?,
+        ))
+    };
+    let (krate, package, name, planned, renaming, [root, file, request], uses) =
+        match syn::parse::Parser::parse2(parser, input) {
+            Ok(parsed) => parsed,
+            Err(error) => return error.to_compile_error(),
+        };
+    let (krate, package) = (krate.to_string(), package.value());
+    let here = std::env::var("CARGO_CRATE_NAME").unwrap_or_default();
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(|dir| PathBuf::from(dir).join("Cargo.toml"))
+        .unwrap_or_default();
+    if here == krate {
+        // Cargo sets neither for a library, whose own name needs an `extern crate self`.
+        let library = std::env::var("CARGO_PKG_NAME").is_ok_and(|here| here == package)
+            && std::env::var_os("CARGO_BIN_NAME").is_none()
+            && std::env::var_os("CARGO_TARGET_TMPDIR").is_none();
+        return match library {
+            true => within_crate(uses, &krate),
+            false => uses,
+        };
+    }
+    if renaming.iter().any(|renamer| *renamer == here) {
+        let message = format!(
+            "`{name}` lives in the Rust crate `{krate}`, which {} renames, and rsfx names a crate by its own name. Fix: depend on `{package}` without renaming it",
+            manifest.display()
+        );
+        return syn::Error::new(name.span(), message).to_compile_error();
+    }
+    let root = root.value();
+    let manifest_text = std::fs::read_to_string(&manifest).unwrap_or_default();
+    if depends_on(&manifest_text, &krate) || depends_on(&manifest_text, &package.replace('-', "_"))
+    {
+        if root.is_empty() || has_import(Path::new(&root)) {
+            return uses;
+        }
+        let message = match record(Path::new(&file.value()), &request.value()) {
+            Ok(()) => format!(
+                "{root} has no `import!` now to bring the Rust code `{krate}` holds, which rsfx plans for again on the next build. Fix: build again"
+            ),
+            Err(error) => format!("{root} lost its `import!`, and recording it failed: {error}"),
+        };
+        return syn::Error::new(name.span(), message).to_compile_error();
+    }
+    // A Rust type's own crate plans nothing: its importers must depend on it.
+    let message = if planned.is_empty() || planned.iter().any(|importer| *importer == here) {
+        format!(
+            "`{name}` lives in the Rust crate `{krate}`. Fix: add `{package}` to [dependencies] in {}",
+            manifest.display()
+        )
+    } else {
+        let line = format!("{}\t{name}", request.value());
+        match record(Path::new(&file.value()), &line) {
+            Ok(()) => format!(
+                "`{name}` has an importer rsfx has not planned for, which it does on the next build. Fix: build again"
+            ),
+            Err(error) => format!("`{name}` has a new importer, and recording it failed: {error}"),
+        }
+    };
+    syn::Error::new(name.span(), message).to_compile_error()
+}
+
+/// `uses` with each `use ::krate` as `use crate`.
+fn within_crate(uses: TokenStream, krate: &str) -> TokenStream {
+    use proc_macro2::TokenTree;
+    let tokens: Vec<TokenTree> = uses.into_iter().collect();
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut at = 0;
+    while at < tokens.len() {
+        if let [
+            TokenTree::Ident(keyword),
+            TokenTree::Punct(first),
+            TokenTree::Punct(second),
+            TokenTree::Ident(name),
+            ..,
+        ] = &tokens[at..]
+            && keyword == "use"
+            && first.as_char() == ':'
+            && second.as_char() == ':'
+            && name == krate
+        {
+            out.push(tokens[at].clone());
+            out.push(TokenTree::Ident(Ident::new("crate", name.span())));
+            at += 4;
+            continue;
+        }
+        out.push(tokens[at].clone());
+        at += 1;
+    }
+    out.into_iter().collect()
+}
+
+/// Whether a crate of this Cargo.toml can name `krate`: the package's own tests and binaries can,
+/// and so can any crate with a key of that name, as a dependency has (`krate = ...`,
+/// `krate.workspace = true`, `[dependencies.krate]`). A scan keeps a TOML parser out of this
+/// crate; a feature of that name counts too, and then rustc reports the missing crate itself.
+fn depends_on(manifest: &str, krate: &str) -> bool {
+    let named = |text: &str| text.trim().trim_matches(['"', '\'']).replace('-', "_") == krate;
+    manifest.lines().any(|line| {
+        // No crate name or key holds a `#`, so one starts a comment.
+        let line = line.split('#').next().unwrap_or_default().trim();
+        match line.strip_prefix('[') {
+            Some(table) => named(table.trim_end_matches(']').rsplit('.').next().unwrap_or("")),
+            None => match line.split_once('=') {
+                Some((key, value)) if key.trim() == "name" => named(value),
+                _ => named(line.split(['=', '.']).next().unwrap_or("")),
+            },
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dependency_is_any_key_that_names_the_crate() {
+        let manifest = "[package]\nname = \"engine\" # the App's\n\n[dependencies]\nmodrinth-content-management.workspace = true\n\"serde\" = \"1\"\n\n[target.'cfg(unix)'.dependencies.presence]\npath = \"../presence\"\n\n[dependencies.catalog] # contract owner\npath = \"../catalog\"\n";
+        for krate in [
+            "engine",
+            "modrinth_content_management",
+            "serde",
+            "presence",
+            "catalog",
+        ] {
+            assert!(depends_on(manifest, krate), "{krate}");
+        }
+        assert!(!depends_on(manifest, "tokio"));
+    }
+
+    #[test]
+    fn a_library_names_its_own_items_from_crate() {
+        let uses = quote!(
+            use ::owner::Id as OwnId;
+            use ::other::owner::Id as Other;
+        );
+        assert_eq!(
+            within_crate(uses, "owner").to_string(),
+            quote!(
+                use crate::Id as OwnId;
+                use ::other::owner::Id as Other;
+            )
+            .to_string()
+        );
+    }
 
     #[test]
     fn reads_the_top_level_package_name() {

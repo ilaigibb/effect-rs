@@ -336,3 +336,30 @@ async fn the_request_scope_closes_in_the_handlers_span() {
     assert!(handler.is_some());
     assert_eq!(finalizer, handler);
 }
+
+rpc_group!(struct Engine { GetNote });
+rpc_group!(struct Host { GetNote, Traced });
+
+impl rsfx::rpc::Includes<Engine> for Host {}
+
+#[tokio::test]
+async fn include_keeps_what_the_host_registered() {
+    let server = RpcServer::builder::<Host>()
+        .handle(|Traced {}, _| async move { Ok(true) })
+        .middleware_for::<GetNote>(PublicOnly)
+        .include(|_| {
+            RpcServer::builder::<Engine>()
+                .handle(|GetNote { id }, _| async move { Ok(format!("note {id}")) })
+        })
+        .build()
+        .unwrap();
+    let client = RpcClient::<Host>::memory(&server);
+    assert_eq!(client.call(Traced {}).await, Ok(true));
+    let secret = GetNote {
+        id: "secret".into(),
+    };
+    let denied = Denied {
+        id: "secret".into(),
+    };
+    assert_eq!(client.call(secret).await, Err(RpcError::Failure(denied)));
+}

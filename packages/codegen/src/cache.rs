@@ -1,6 +1,7 @@
 //! The cache under `target/rsfx/`: what Node last reported about the imported packages, keyed by
 //! a hash of every file it read. Node runs only when that hash changes.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -16,6 +17,54 @@ pub struct Config {
     pub missing: Vec<String>,
     /// `target/rsfx`.
     pub cache: PathBuf,
+    /// The cargo workspace's crates, or why cargo could not list them.
+    pub crates: Result<Vec<Crate>, String>,
+    /// Every `import!` in the workspace's Rust sources.
+    pub imports: Vec<Import>,
+    /// The workspace's Cargo.toml files: a new dependency can move where generated code lives.
+    pub manifests: Vec<PathBuf>,
+}
+
+/// One crate of the cargo workspace: a target of one of its packages.
+#[derive(Clone, Debug)]
+pub struct Crate {
+    pub name: String,
+    /// Its package's name, which with `root` tells it from every other crate of the workspace.
+    pub package: String,
+    /// The package's directory.
+    pub dir: PathBuf,
+    /// The root file, from `dir`, as `src/lib.rs`.
+    pub root: String,
+    /// A library, which other crates can depend on.
+    pub lib: bool,
+    /// The crates its code can name: its dependencies, and its package's library.
+    pub names: BTreeSet<String>,
+    /// Dependencies it renames, by their own crate name: generated code names neither.
+    pub renamed: BTreeMap<String, String>,
+    /// Dependencies it has only under a target or a feature, with the `cfg` predicate they need.
+    pub conditional: BTreeMap<String, String>,
+    /// Whether its root file holds an `import!`.
+    pub root_import: bool,
+}
+
+impl Crate {
+    /// The root file's path.
+    pub fn root_file(&self) -> PathBuf {
+        self.root
+            .split('/')
+            .fold(self.dir.clone(), |path, segment| path.join(segment))
+    }
+}
+
+/// One `import!` call.
+#[derive(Clone, Debug)]
+pub struct Import {
+    /// The importing crate, in [`Config::crates`].
+    pub krate: usize,
+    /// Its package's directory, which a specifier resolves from.
+    pub from: PathBuf,
+    pub specifier: String,
+    pub names: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]

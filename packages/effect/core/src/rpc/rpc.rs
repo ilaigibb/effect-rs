@@ -26,11 +26,14 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::schema::SchemaError;
+
 /// One RPC, implemented by its payload type, as `Rpc.make` in Effect.
 ///
 /// A payload-less RPC is a unit struct: it crosses as `null`, like Effect's `Schema.Void`.
 /// Typed errors are serde types tagged with `_tag`, usually an enum with
-/// `#[serde(tag = "_tag")]`. Errors that middleware can produce belong in `Error` too.
+/// `#[serde(tag = "_tag")]`. `Error` is what the handler returns; what a group's middleware can
+/// add belongs in that group's [`Member::Failure`](crate::rpc::Member::Failure).
 pub trait Rpc: Serialize + DeserializeOwned + Send + 'static {
     /// The tag that names this RPC on the wire.
     const TAG: &'static str;
@@ -39,6 +42,23 @@ pub trait Rpc: Serialize + DeserializeOwned + Send + 'static {
     /// The success value, or each streamed element for a [`Streaming`] RPC.
     type Success: Serialize + DeserializeOwned + Send + 'static;
     type Error: Serialize + DeserializeOwned + Send + 'static;
+
+    /// A success as it crosses. Generated RPCs check it against its schema, since the serde of a
+    /// Rust type a schema names does not run the schema's checks.
+    #[doc(hidden)]
+    fn encode_success(value: &Self::Success) -> Result<serde_json::Value, SchemaError> {
+        serde_json::to_value(value).map_err(|error| SchemaError::Serde(error.to_string()))
+    }
+
+    #[doc(hidden)]
+    fn decode_success(json: serde_json::Value) -> Result<Self::Success, SchemaError> {
+        serde_json::from_value(json).map_err(|error| SchemaError::Serde(error.to_string()))
+    }
+
+    #[doc(hidden)]
+    fn encode_error(error: &Self::Error) -> Result<serde_json::Value, SchemaError> {
+        serde_json::to_value(error).map_err(|error| SchemaError::Serde(error.to_string()))
+    }
 }
 
 /// An RPC that answers once.
