@@ -73,20 +73,29 @@ pub fn generate_module(
     }
 }
 
+/// What [`generate_types`] gives.
+pub struct Types {
+    pub module: String,
+    /// Each root's Rust type.
+    pub types: Vec<String>,
+    /// The items each root generated, so another module can re-export them.
+    pub items: Vec<Vec<String>>,
+}
+
 /// [`generate_module`] for roots that need no name of their own: a root that would be a newtype or
-/// an alias is its plain Rust type instead (`Vec<Todo>`, `String`, `Todo`). Gives the module and
-/// each root's type.
+/// an alias is its plain Rust type instead (`Vec<Todo>`, `String`, `Todo`).
 /// A root that holds a check or a `Schema.Number` keeps its newtype: serde reaches the check and
 /// Effect's `NaN`/`Infinity` only through a generated type's embedded schema and codec.
 pub fn generate_types(
     document: &MultiDocument,
     names: &[String],
     external: &HashMap<String, String>,
-) -> std::result::Result<(String, Vec<String>), Vec<CodegenError>> {
+) -> std::result::Result<Types, Vec<CodegenError>> {
     let mut generator = Generator::new(document);
     generator.reference_names.extend(external.clone());
     let mut errors = Vec::new();
     let mut types = Vec::new();
+    let mut root_items = Vec::new();
     let items: Vec<String> = names.iter().map(|name| generator.allocate(name)).collect();
     for ((name, item), representation) in names.iter().zip(items).zip(&document.representations) {
         if item != pascal_case(name) {
@@ -115,17 +124,29 @@ pub fn generate_types(
             } => true,
             other => needs_own_schema(other, &document.references),
         };
+        let start = generator.allocated.len();
         let result = match named {
             true => generator.root(&item, name, representation).map(|()| item),
             false => generator.map(representation, &item, true, name),
         };
         match result {
-            Ok(ty) => types.push(ty),
+            Ok(ty) => {
+                let mut items = generator.allocated[start..].to_vec();
+                if named {
+                    items.insert(0, ty.clone());
+                }
+                types.push(ty);
+                root_items.push(items);
+            }
             Err(error) => errors.push(error),
         }
     }
     match errors.is_empty() {
-        true => Ok((generator.finish(), types)),
+        true => Ok(Types {
+            module: generator.finish(),
+            types,
+            items: root_items,
+        }),
         false => Err(errors),
     }
 }
@@ -224,6 +245,8 @@ struct Generator<'a> {
     /// Rust item name for each reference, assigned on first use.
     reference_names: HashMap<String, String>,
     taken: HashSet<String>,
+    /// Every name `allocate` gave, in order.
+    allocated: Vec<String>,
     items: Vec<String>,
     /// Each generated type with the representation it embeds, in `SCHEMAS` order.
     schemas: Vec<(String, Representation)>,
@@ -368,6 +391,7 @@ impl<'a> Generator<'a> {
             references: &document.references,
             reference_names: HashMap::new(),
             taken: HashSet::new(),
+            allocated: Vec::new(),
             items: Vec::new(),
             schemas: Vec::new(),
         }
@@ -432,6 +456,7 @@ impl<'a> Generator<'a> {
             name = format!("{base}{suffix}");
         }
         self.taken.insert(name.clone());
+        self.allocated.push(name.clone());
         name
     }
 
@@ -1620,7 +1645,7 @@ mod tests {
         }));
         let external = HashMap::from([("Todo".to_string(), "crate::todos::Todo".to_string())]);
         let names = ["ListSuccess".into(), "CountSuccess".into(), "Ping".into()];
-        let (module, types) = generate_types(&document, &names, &external).unwrap();
+        let Types { module, types, .. } = generate_types(&document, &names, &external).unwrap();
         assert_eq!(types, ["Vec<crate::todos::Todo>", "CountSuccess", "Ping"]);
         assert!(module.contains("pub struct CountSuccess(pub f64);"));
         assert!(module.contains("impl ::rsfx::schema::JsonCodec for CountSuccess"));
@@ -1653,7 +1678,7 @@ mod tests {
             "ByIdSuccess".into(),
             "LetteredSuccess".into(),
         ];
-        let (_, types) = generate_types(&document, &names, &external).unwrap();
+        let types = generate_types(&document, &names, &external).unwrap().types;
         assert!(
             types[0].contains("BTreeMap<String, crate::todos::Todo>"),
             "{}",
@@ -1692,7 +1717,7 @@ mod tests {
             ("Todo".to_string(), "crate::todos::Todo".to_string()),
         ]);
         let names = ["GetSuccess".into(), "FindSuccess".into()];
-        let (_, types) = generate_types(&document, &names, &external).unwrap();
+        let types = generate_types(&document, &names, &external).unwrap().types;
         assert_eq!(
             types,
             [

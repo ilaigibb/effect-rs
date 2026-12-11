@@ -28,7 +28,7 @@ use crate::rpc::Headers;
 use crate::rpc::json::js_display;
 use crate::rpc::rpc_message::{RequestId, headers_from_value};
 use crate::rpc::rpc_middleware::{BoxFuture, ErasedMiddleware};
-use crate::rpc::{Member, Rpc, RpcGroup, RpcMiddleware, Streaming, Unary};
+use crate::rpc::{Includes, Member, Rpc, RpcGroup, RpcInfo, RpcMiddleware, Streaming, Unary};
 
 /// The most values sent in one `Chunk`. Effect sends whatever its stream pulled at once;
 /// a Rust stream yields one value at a time, so we gather what is ready, up to this many.
@@ -76,10 +76,28 @@ pub struct RpcServerOptions {
     pub disable_tracing: bool,
 }
 
+/// The RPCs a middleware runs for.
+#[derive(Clone, Copy)]
+enum Only {
+    Every,
+    Rpc(&'static str),
+    Group(&'static [RpcInfo]),
+}
+
+impl Only {
+    fn covers(self, tag: &str) -> bool {
+        match self {
+            Only::Every => true,
+            Only::Rpc(only) => only == tag,
+            Only::Group(rpcs) => rpcs.iter().any(|rpc| rpc.tag == tag),
+        }
+    }
+}
+
 /// Builds an [`RpcServer`] for group `G`, as `group.toLayer({...})` in Effect.
 pub struct RpcServerBuilder<G: RpcGroup> {
     handlers: HashMap<&'static str, Handler>,
-    middlewares: Vec<(Option<&'static str>, Arc<dyn ErasedMiddleware>)>,
+    middlewares: Vec<(Only, Arc<dyn ErasedMiddleware>)>,
     options: RpcServerOptions,
     group: PhantomData<G>,
 }
@@ -214,14 +232,46 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
 
     /// Runs `middleware` before every handler of the group.
     pub fn middleware(mut self, middleware: impl RpcMiddleware) -> Self {
-        self.middlewares.push((None, Arc::new(middleware)));
+        self.middlewares.push((Only::Every, Arc::new(middleware)));
         self
     }
 
     /// Runs `middleware` before the handler of `R` only.
     pub fn middleware_for<R: Member<G>>(mut self, middleware: impl RpcMiddleware) -> Self {
-        self.middlewares.push((Some(R::TAG), Arc::new(middleware)));
+        self.middlewares
+            .push((Only::Rpc(R::TAG), Arc::new(middleware)));
         self
+    }
+
+    /// Registers the handlers of a group `G` holds, written once for `H`:
+    /// `builder.include(engine::serve)` with `fn serve(RpcServerBuilder<H>) -> RpcServerBuilder<H>`.
+    /// Middleware `serve` adds runs for `H`'s RPCs only, as `H.middleware(...)` does in Effect.
+    pub fn include<H: RpcGroup>(
+        self,
+        serve: impl FnOnce(RpcServerBuilder<H>) -> RpcServerBuilder<H>,
+    ) -> Self
+    where
+        G: Includes<H>,
+    {
+        let before = self.middlewares.len();
+        let mut included = serve(self.regroup());
+        for (only, _) in &mut included.middlewares[before..] {
+            if let Only::Every = only {
+                *only = Only::Group(H::RPCS);
+            }
+        }
+        included.regroup()
+    }
+
+    /// The same handlers under another group's type. Sound only between groups whose shared RPCs
+    /// are the same Rust types, which [`Includes`] promises.
+    fn regroup<H: RpcGroup>(self) -> RpcServerBuilder<H> {
+        RpcServerBuilder {
+            handlers: self.handlers,
+            middlewares: self.middlewares,
+            options: self.options,
+            group: PhantomData,
+        }
     }
 
     pub fn options(mut self, options: RpcServerOptions) -> Self {
@@ -275,7 +325,7 @@ pub struct RpcServer {
 
 struct Inner {
     handlers: HashMap<&'static str, Handler>,
-    middlewares: Vec<(Option<&'static str>, Arc<dyn ErasedMiddleware>)>,
+    middlewares: Vec<(Only, Arc<dyn ErasedMiddleware>)>,
     options: RpcServerOptions,
     semaphore: Option<Arc<Semaphore>>,
     next_client: AtomicU64,
@@ -637,7 +687,7 @@ impl Connection {
         let middlewares: Vec<_> = inner
             .middlewares
             .iter()
-            .filter(|(only, _)| only.is_none_or(|only| only == tag))
+            .filter(|(only, _)| only.covers(tag))
             .map(|(_, middleware)| Arc::clone(middleware))
             .collect();
         let scope = Scope::new();

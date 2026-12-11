@@ -30,7 +30,8 @@ use serde::de::DeserializeOwned;
 ///
 /// A payload-less RPC is a unit struct: it crosses as `null`, like Effect's `Schema.Void`.
 /// Typed errors are serde types tagged with `_tag`, usually an enum with
-/// `#[serde(tag = "_tag")]`. Errors that middleware can produce belong in `Error` too.
+/// `#[serde(tag = "_tag")]`. `Error` is what the handler returns; what a group's middleware can
+/// add belongs in that group's [`Member::Failure`](crate::rpc::Member::Failure).
 pub trait Rpc: Serialize + DeserializeOwned + Send + 'static {
     /// The tag that names this RPC on the wire.
     const TAG: &'static str;

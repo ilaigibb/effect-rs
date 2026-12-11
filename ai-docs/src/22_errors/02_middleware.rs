@@ -56,11 +56,10 @@ fn server(token: String, todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
                     list.len() < before
                 });
                 println!("{admin} deleted {id}: {removed}");
-                // `DeleteTodoError` holds the RPC's error and the middleware's. Each member has
-                // a `From`, so `.into()` and `?` work on the shared types.
+                // A handler fails with the RPC's own error. The middleware's errors are its own.
                 ready(match removed {
                     true => Ok(()),
-                    false => Err(TodoNotFound { id }.into()),
+                    false => Err(TodoNotFound { id }),
                 })
             }
         })

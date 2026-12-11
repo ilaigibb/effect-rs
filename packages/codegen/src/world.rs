@@ -13,6 +13,8 @@ pub struct World {
     pub packages: Vec<Package>,
     pub files: Vec<File>,
     pub items: Vec<Item>,
+    /// Every RPC the groups hold, once each however many groups share it.
+    pub rpcs: Vec<RpcItem>,
     pub representations: Vec<Value>,
     pub references: serde_json::Map<String, Value>,
     /// Every file the load read. The cache is stale when one of them changes.
@@ -82,11 +84,11 @@ pub struct Item {
 pub enum ItemKind {
     Schema { representation: usize },
     Constant { value: Value },
-    RpcGroup { rpcs: Vec<RpcItem> },
+    RpcGroup { members: Vec<MemberItem> },
 }
 
-/// One RPC of a group. Each part is a representation, or `None` for a void payload or success
-/// and for an RPC that cannot fail. `error` already holds every failure Effect's `Exit` can carry.
+/// One RPC. Each part is a representation, or `None` for a void payload or success and for an
+/// RPC that cannot fail. `error` is what its handler can fail with: its error and its stream's.
 /// An RPC Rust cannot make has no parts, only the `problem`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RpcItem {
@@ -95,6 +97,17 @@ pub struct RpcItem {
     pub payload: Option<usize>,
     pub success: Option<usize>,
     pub error: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// An RPC in one group. `failure` is every failure its `Exit` carries there, when the group's
+/// middleware adds to the RPC's `error`. A `problem` is why this group's copy cannot cross.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MemberItem {
+    pub rpc: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }

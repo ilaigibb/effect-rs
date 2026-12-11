@@ -352,7 +352,7 @@ impl<G: RpcGroup> RpcClient<G> {
     }
 
     /// Calls a unary RPC.
-    pub async fn call<R>(&self, payload: R) -> Result<R::Success, RpcError<R::Error>>
+    pub async fn call<R>(&self, payload: R) -> Result<R::Success, RpcError<R::Failure>>
     where
         R: Rpc<Kind = Unary> + Member<G>,
     {
@@ -363,7 +363,7 @@ impl<G: RpcGroup> RpcClient<G> {
         &self,
         payload: R,
         options: CallOptions,
-    ) -> Result<R::Success, RpcError<R::Error>>
+    ) -> Result<R::Success, RpcError<R::Failure>>
     where
         R: Rpc<Kind = Unary> + Member<G>,
     {
@@ -376,7 +376,7 @@ impl<G: RpcGroup> RpcClient<G> {
         &self,
         payload: R,
         options: CallOptions,
-    ) -> Result<(), RpcError<R::Error>>
+    ) -> Result<(), RpcError<R::Failure>>
     where
         R: Rpc<Kind = Unary> + Member<G>,
     {
@@ -413,7 +413,7 @@ impl<G: RpcGroup> RpcClient<G> {
     }
 
     /// Calls a streaming RPC. The request is sent when the stream is first polled.
-    pub fn stream<R>(&self, payload: R) -> RpcStream<R::Success, R::Error>
+    pub fn stream<R>(&self, payload: R) -> RpcStream<R::Success, R::Failure>
     where
         R: Rpc<Kind = Streaming> + Member<G>,
     {
@@ -424,7 +424,7 @@ impl<G: RpcGroup> RpcClient<G> {
         &self,
         payload: R,
         options: CallOptions,
-    ) -> RpcStream<R::Success, R::Error>
+    ) -> RpcStream<R::Success, R::Failure>
     where
         R: Rpc<Kind = Streaming> + Member<G>,
     {

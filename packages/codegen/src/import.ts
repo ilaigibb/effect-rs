@@ -18,6 +18,8 @@ export interface ImportJson {
   readonly files: ReadonlyArray<FileInfo>;
   /** What Rust can generate: schemas, constants and RPC groups, each defined once in its home file. */
   readonly items: ReadonlyArray<Item>;
+  /** Every RPC the groups hold, once each however many groups share it. */
+  readonly rpcs: ReadonlyArray<RpcItem>;
   /** The representations schema items and RPC parts point at, sharing `references`. */
   readonly representations: ReadonlyArray<unknown>;
   readonly references: Record<string, unknown>;
@@ -55,14 +57,17 @@ interface Unsupported {
 export type Item = { readonly name: string; readonly home: number } & (
   | { readonly kind: "schema"; readonly representation: number }
   | { readonly kind: "constant"; readonly value: unknown }
-  | { readonly kind: "rpc-group"; readonly rpcs: ReadonlyArray<RpcItem> }
+  | { readonly kind: "rpc-group"; readonly members: ReadonlyArray<MemberItem> }
 );
 
 /**
- * One RPC of a group, as Effect's client and server encode it. Each part is a representation, or
- * null for a void payload or success and for an RPC that cannot fail. `error` is every failure the
- * RPC's `Exit` can carry: its error, its stream's error and its middleware's errors. An RPC Rust
- * cannot make has no parts, only the `problem`.
+ * One RPC, as Effect's client and server encode it. Each part is a representation, or null for a
+ * void payload or success and for an RPC that cannot fail. `error` is what its handler can fail
+ * with: its error and its stream's error. An RPC Rust cannot make has no parts, only the
+ * `problem`.
+ *
+ * `RpcGroup.merge` shares an RPC between groups, and `RpcGroup.middleware` copies it, so one RPC is
+ * the tag and schemas the copies share, whatever middleware each group adds.
  */
 export interface RpcItem {
   readonly tag: string;
@@ -70,6 +75,17 @@ export interface RpcItem {
   readonly payload: number | null;
   readonly success: number | null;
   readonly error: number | null;
+  readonly problem?: string;
+}
+
+/**
+ * An RPC in one group. `failure` is every failure its `Exit` carries there, as `Rpc.exitSchema`
+ * builds it, when the group's middleware adds to `error`. A `problem` is why this group's copy
+ * cannot cross, such as a middleware every client must run.
+ */
+export interface MemberItem {
+  readonly rpc: number;
+  readonly failure?: number;
   readonly problem?: string;
 }
 
@@ -121,6 +137,13 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
   });
 
   const items: Array<Item> = [];
+  const rpcs: Array<RpcItem> = [];
+  const rpcOf = new Map<string, number>();
+  const ids = new Map<unknown, number>();
+  const idOf = (value: unknown) => {
+    if (!ids.has(value)) ids.set(value, ids.size);
+    return ids.get(value)!;
+  };
   const itemOf = new Map<Group, number>();
   const unsupported = new Map<Group, Unsupported & { readonly home: number }>();
   const schemas: Array<{ readonly name: string; readonly schema: Schema.Top }> = [];
@@ -179,29 +202,39 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
       });
       schemas.push({ name: home.name, schema: group.value });
     } else if (isRpcGroup(group.value)) {
-      const rpcs = describeGroup(group.value, exported, problemOf);
-      const part = (ast: SchemaAST.AST | null) => {
-        if (ast === null) return null;
+      const part = (ast: SchemaAST.AST) => {
         parts.push(ast);
         return schemas.length + parts.length - 1;
       };
+      const members = [...(group.value.requests.values() as Iterable<Rpc.AnyWithProps>)].map(
+        (rpc): MemberItem => {
+          const own = describeRpc(rpc, exported, problemOf);
+          const identity = [rpc.payloadSchema, rpc.successSchema, rpc.errorSchema, rpc.defectSchema];
+          const key = [rpc._tag, ...identity.map(idOf)].join("\0");
+          let index = rpcOf.get(key);
+          if (index === undefined) {
+            rpcOf.set(key, (index = rpcs.length));
+            const stream = RpcSchema.isStreamSchema(rpc.successSchema);
+            rpcs.push(
+              typeof own === "string"
+                ? { tag: rpc._tag, stream, payload: null, success: null, error: null, problem: own }
+                : {
+                    tag: rpc._tag,
+                    stream,
+                    payload: own.payload && part(own.payload),
+                    success: own.success && part(own.success),
+                    error: own.failures.length === 0 ? null : part(unionOf(own.failures)),
+                  },
+            );
+          }
+          if (typeof own === "string") return { rpc: index };
+          const added = describeMiddleware(rpc, own.failures, exported, problemOf);
+          if (typeof added === "string") return { rpc: index, problem: added };
+          return added === undefined ? { rpc: index } : { rpc: index, failure: part(added) };
+        },
+      );
       itemOf.set(group, items.length);
-      items.push({
-        name: home.name,
-        home: home.file,
-        kind: "rpc-group",
-        rpcs: rpcs.map((rpc) =>
-          "problem" in rpc
-            ? { ...rpc, payload: null, success: null, error: null }
-            : {
-                tag: rpc.tag,
-                stream: rpc.stream,
-                payload: part(rpc.payload),
-                success: part(rpc.success),
-                error: part(rpc.error),
-              },
-        ),
-      });
+      items.push({ name: home.name, home: home.file, kind: "rpc-group", members });
     } else {
       itemOf.set(group, items.length);
       items.push({ name: home.name, home: home.file, kind: "constant", value: group.value });
@@ -228,6 +261,7 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
     packages,
     files,
     items,
+    rpcs,
     ...document,
     inputs: [...inputs].sort(),
   };
@@ -254,74 +288,91 @@ function isRpcGroup(value: unknown): value is RpcGroup.Any {
 }
 
 interface RpcParts {
-  readonly tag: string;
-  readonly stream: boolean;
   readonly payload: SchemaAST.AST | null;
   readonly success: SchemaAST.AST | null;
-  readonly error: SchemaAST.AST | null;
+  /** What its handler can fail with: its error and its stream's error, in `exitSchema`'s order. */
+  readonly failures: ReadonlyArray<SchemaAST.AST>;
 }
 
-/**
- * Each RPC of a group as the schemas that cross for it, or why it cannot cross. The error is the
- * union Effect's `Rpc.exitSchema` decodes, with inline unions flattened and repeats dropped.
- */
-function describeGroup(
-  group: RpcGroup.Any,
-  exported: ReadonlySet<SchemaAST.AST>,
-  problemOf: (schema: Schema.Top, part: boolean) => string | undefined,
-): Array<RpcParts | { readonly tag: string; readonly stream: boolean; readonly problem: string }> {
-  return [...(group.requests.values() as Iterable<Rpc.AnyWithProps>)].map((rpc) => {
-    const described = describeRpc(rpc, exported, problemOf);
-    return typeof described === "string"
-      ? { tag: rpc._tag, stream: RpcSchema.isStreamSchema(rpc.successSchema), problem: described }
-      : described;
-  });
-}
+type Problems = (schema: Schema.Top, part: boolean) => string | undefined;
 
+/** The schemas that cross for an RPC, whatever group holds it, or why it cannot cross. */
 function describeRpc(
   rpc: Rpc.AnyWithProps,
   exported: ReadonlySet<SchemaAST.AST>,
-  problemOf: (schema: Schema.Top, part: boolean) => string | undefined,
+  problemOf: Problems,
 ): RpcParts | string {
   const tag = `\`${rpc._tag}\``;
   if (encodedSide(rpc.defectSchema.ast) !== ANY_JSON)
     return `RPC ${tag} has a defect schema whose encoded side is not any JSON value, and a Rust defect can be any JSON value. Fix: remove its \`defect\` option, or use \`Schema.Defect()\``;
+  const stream = RpcSchema.isStreamSchema(rpc.successSchema) ? rpc.successSchema : undefined;
+  const failures = failureList([], exported, [
+    rpc.errorSchema.ast,
+    ...(stream ? [stream.error.ast] : []),
+  ]);
+  const success = (stream?.success ?? rpc.successSchema).ast;
+  const parts = {
+    payload: isVoid(rpc.payloadSchema.ast) ? null : rpc.payloadSchema.ast,
+    success: isVoid(success) ? null : success,
+    error: failures.length === 0 ? null : unionOf(failures),
+  };
+  for (const [part, ast] of Object.entries(parts)) {
+    const problem = ast && problemOf(Schema.make(ast), true);
+    if (problem) return `the ${part} of RPC ${tag} ${problem}`;
+  }
+  return { payload: parts.payload, success: parts.success, failures };
+}
+
+/**
+ * Every failure a group's copy of an RPC carries, when its middleware adds to the RPC's own
+ * `failures`: `undefined` when it adds none, or why the copy cannot cross.
+ */
+function describeMiddleware(
+  rpc: Rpc.AnyWithProps,
+  failures: ReadonlyArray<SchemaAST.AST>,
+  exported: ReadonlySet<SchemaAST.AST>,
+  problemOf: Problems,
+): SchemaAST.AST | string | undefined {
+  const tag = `\`${rpc._tag}\``;
   const middlewares = [...rpc.middlewares];
   const clientSide = middlewares.find((middleware) => middleware.requiredForClient);
   if (clientSide)
     return `RPC ${tag} uses the middleware \`${clientSide.key}\`, which every client must run, and a Rust client cannot run TypeScript middleware. Fix: drop \`requiredForClient\` and send what it adds as headers`;
-  const stream = RpcSchema.isStreamSchema(rpc.successSchema) ? rpc.successSchema : undefined;
-  const failures: Array<SchemaAST.AST> = [];
-  const fail = (ast: SchemaAST.AST) => {
+  for (const middleware of middlewares) {
+    const problem = problemOf(middleware.error, true);
+    if (problem) return `the error of RPC ${tag}'s middleware \`${middleware.key}\` ${problem}`;
+  }
+  const all = failureList(
+    failures,
+    exported,
+    middlewares.map((middleware) => middleware.error.ast),
+  );
+  return all.length === failures.length ? undefined : unionOf(all);
+}
+
+/** `failures` with each of `asts` added, inline unions flattened and repeats dropped. */
+function failureList(
+  failures: ReadonlyArray<SchemaAST.AST>,
+  exported: ReadonlySet<SchemaAST.AST>,
+  asts: ReadonlyArray<SchemaAST.AST>,
+): Array<SchemaAST.AST> {
+  const out = [...failures];
+  const add = (ast: SchemaAST.AST) => {
     if (SchemaAST.isNever(ast)) return;
     const inline =
       ast.annotations === undefined &&
       ast.checks === undefined &&
       ast.encoding === undefined &&
       !exported.has(ast);
-    if (SchemaAST.isUnion(ast) && inline && ast.options?.mode !== "oneOf") ast.types.forEach(fail);
-    else if (!failures.includes(ast)) failures.push(ast);
+    if (SchemaAST.isUnion(ast) && inline && ast.options?.mode !== "oneOf") ast.types.forEach(add);
+    else if (!out.includes(ast)) out.push(ast);
   };
-  fail(rpc.errorSchema.ast);
-  if (stream) fail(stream.error.ast);
-  for (const middleware of middlewares) fail(middleware.error.ast);
-  const success = (stream?.success ?? rpc.successSchema).ast;
-  const parts = {
-    payload: isVoid(rpc.payloadSchema.ast) ? null : rpc.payloadSchema.ast,
-    success: isVoid(success) ? null : success,
-    error:
-      failures.length === 0
-        ? null
-        : failures.length === 1
-          ? failures[0]!
-          : Schema.Union(failures.map((ast) => Schema.make(ast))).ast,
-  };
-  for (const [part, ast] of Object.entries(parts)) {
-    const problem = ast && problemOf(Schema.make(ast), true);
-    if (problem) return `the ${part} of RPC ${tag} ${problem}`;
-  }
-  return { tag: rpc._tag, stream: stream !== undefined, ...parts };
+  asts.forEach(add);
+  return out;
 }
+
+const unionOf = (asts: ReadonlyArray<SchemaAST.AST>): SchemaAST.AST =>
+  asts.length === 1 ? asts[0]! : Schema.Union(asts.map((ast) => Schema.make(ast))).ast;
 
 const encodedSide = (ast: SchemaAST.AST) =>
   JSON.stringify(

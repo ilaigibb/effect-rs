@@ -4,7 +4,8 @@
   "type": "module",
   "exports": {
     "./todos": "./src/10_contracts/01_todos.ts",
-    "./admin": "./src/22_errors/01_admin.ts"
+    "./admin": "./src/22_errors/01_admin.ts",
+    "./hosts": "./src/20_rpc-server/03_hosts.ts"
   },
   "scripts": {
     "check": "tsc -p ."

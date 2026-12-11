@@ -13,7 +13,7 @@ use rsfx::schema::{MultiDocument, Representation};
 use serde_json::Value;
 
 use crate::Config;
-use crate::world::{Export, ItemKind, RpcItem, Unsupported, World};
+use crate::world::{Export, ItemKind, MemberItem, RpcItem, Unsupported, World};
 
 /// The generated Rust for one TypeScript file.
 #[derive(Debug)]
@@ -101,10 +101,10 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         ItemKind::Constant { .. } | ItemKind::RpcGroup { .. } => None,
     };
 
-    // Which items cross: each one generated alone, with everything it reaches. A group crosses
-    // when its RPCs can be named, and then each RPC crosses or not on its own.
+    // Which items cross: each one generated alone, with everything it reaches. A group always
+    // crosses, and each of its RPCs crosses or not on its own: the RPC's parts, then the failures
+    // this group's middleware adds.
     let mut failed: HashMap<usize, String> = HashMap::new();
-    let mut rpc_problems: HashMap<usize, Vec<Option<String>>> = HashMap::new();
     for (index, item) in world.items.iter().enumerate() {
         let result = match &item.kind {
             ItemKind::Schema { representation } => {
@@ -113,21 +113,43 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     .map(drop)
                     .map_err(|errors| join_errors(&errors))
             }
-            ItemKind::RpcGroup { rpcs } => {
-                let problems = name_problems(rpcs)
-                    .into_iter()
-                    .zip(rpcs)
-                    .map(|(problem, rpc)| {
-                        problem.or_else(|| rpc_problem(rpc, &representations, &mut document))
-                    })
-                    .collect();
-                rpc_problems.insert(index, problems);
-                Ok(())
-            }
+            ItemKind::RpcGroup { .. } => Ok(()),
             ItemKind::Constant { value } => constant(&item.name, value).map(drop),
         };
         if let Err(reason) = result {
             failed.insert(index, reason);
+        }
+    }
+    let mut own_problems: Vec<Option<String>> = world
+        .rpcs
+        .iter()
+        .map(|rpc| match &rpc.problem {
+            Some(problem) => Some(with_filter_fix(problem)),
+            None => {
+                let parts = [
+                    ("payload", rpc.payload),
+                    ("success", rpc.success),
+                    ("error", rpc.error),
+                ];
+                parts_problem(&rpc.tag, &parts, &representations, &mut document)
+            }
+        })
+        .collect();
+    let mut failure_problems: HashMap<(usize, usize), String> = HashMap::new();
+    for (index, item) in world.items.iter().enumerate() {
+        let ItemKind::RpcGroup { members } = &item.kind else {
+            continue;
+        };
+        for (at, member) in members.iter().enumerate() {
+            let tag = &world.rpcs[member.rpc].tag;
+            if let Some(problem) = parts_problem(
+                tag,
+                &[("failure", member.failure)],
+                &representations,
+                &mut document,
+            ) {
+                failure_problems.insert((index, at), problem);
+            }
         }
     }
     // Something that fails because it uses a schema that fails names that schema: the fix is there.
@@ -176,27 +198,79 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             )
         })
         .collect();
-    for (&index, problems) in &mut rpc_problems {
-        let ItemKind::RpcGroup { rpcs } = &world.items[index].kind else {
-            continue;
-        };
-        for (rpc, problem) in rpcs.iter().zip(problems.iter_mut()) {
-            if rpc.problem.is_some() || problem.is_none() {
-                continue;
-            }
+    let caused_by = |tag: &str, parts: &[(&str, Option<usize>)]| {
+        parts.iter().find_map(|(part, representation)| {
+            representation
+                .and_then(&cause)
+                .map(|cause| format!("the {part} of RPC `{tag}` {cause}"))
+        })
+    };
+    for (rpc, problem) in world.rpcs.iter().zip(&mut own_problems) {
+        if rpc.problem.is_none() && problem.is_some() {
             let parts = [
                 ("payload", rpc.payload),
                 ("success", rpc.success),
                 ("error", rpc.error),
             ];
-            if let Some((part, cause)) = parts.into_iter().find_map(|(part, representation)| {
-                representation.and_then(|representation| cause(representation).map(|c| (part, c)))
-            }) {
-                *problem = Some(format!("the {part} of RPC `{}` {cause}", rpc.tag));
+            if let Some(cause) = caused_by(&rpc.tag, &parts) {
+                *problem = Some(cause);
             }
         }
     }
+    for (&(index, at), problem) in &mut failure_problems {
+        let ItemKind::RpcGroup { members } = &world.items[index].kind else {
+            continue;
+        };
+        let member = &members[at];
+        if let Some(cause) = caused_by(&world.rpcs[member.rpc].tag, &[("failure", member.failure)])
+        {
+            *problem = cause;
+        }
+    }
+    // Why each RPC of each group cannot be used there, if it cannot.
+    let mut rpc_problems: HashMap<usize, Vec<Option<String>>> = HashMap::new();
+    for (index, item) in world.items.iter().enumerate() {
+        let ItemKind::RpcGroup { members } = &item.kind else {
+            continue;
+        };
+        let tags: Vec<&str> = members
+            .iter()
+            .map(|member| world.rpcs[member.rpc].tag.as_str())
+            .collect();
+        let problems = name_problems(&tags)
+            .into_iter()
+            .zip(members.iter().enumerate())
+            .map(|(problem, (at, member))| {
+                problem
+                    .or_else(|| own_problems[member.rpc].clone())
+                    .or_else(|| member.problem.as_deref().map(with_filter_fix))
+                    .or_else(|| failure_problems.get(&(index, at)).cloned())
+            })
+            .collect();
+        rpc_problems.insert(index, problems);
+    }
     let failed = caused;
+    // Each RPC is defined once, in the module of a group that can use it: the smallest, which is
+    // the one the others merge. The other groups re-export it.
+    let mut rpc_homes: Vec<Option<usize>> = vec![None; world.rpcs.len()];
+    for (index, item) in world.items.iter().enumerate() {
+        let ItemKind::RpcGroup { members } = &item.kind else {
+            continue;
+        };
+        if failed.contains_key(&index) {
+            continue;
+        }
+        for (member, problem) in members.iter().zip(&rpc_problems[&index]) {
+            let home = &mut rpc_homes[member.rpc];
+            let smaller = |home: usize| match &world.items[home].kind {
+                ItemKind::RpcGroup { members: theirs } => members.len() < theirs.len(),
+                _ => false,
+            };
+            if problem.is_none() && home.is_none_or(smaller) {
+                *home = Some(index);
+            }
+        }
+    }
 
     // Each file's placeholders take their names before the generator names anything else.
     let unusable_name = |export: &Export| match export {
@@ -236,7 +310,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         if failed.contains_key(&index) {
             continue;
         }
-        let reached = item_representations(&item.kind).flat_map(|representation| {
+        let reached = item_representations(world, &item.kind).flat_map(|representation| {
             reachable(&world.representations[representation], &world.references)
         });
         for reference in reached.collect::<Vec<_>>() {
@@ -261,6 +335,50 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             (reference.clone(), format!("{}::{name}", module_path(*home)))
         })
         .collect();
+    let tags_of = |members: &[MemberItem]| -> Vec<String> {
+        members
+            .iter()
+            .map(|member| world.rpcs[member.rpc].tag.clone())
+            .collect()
+    };
+
+    // Each group's own definitions first, since a group re-exports what another one defines.
+    let mut definitions: HashMap<usize, Result<Definitions, String>> = HashMap::new();
+    for (index, item) in world.items.iter().enumerate() {
+        if let ItemKind::RpcGroup { members } = &item.kind
+            && !failed.contains_key(&index)
+        {
+            let group = Group {
+                index,
+                module: &module_name(&item.name),
+                members,
+                problems: &rpc_problems[&index],
+            };
+            let defined = define_group(
+                &group,
+                &world.rpcs,
+                &rpc_homes,
+                &representations,
+                &mut document,
+                &paths,
+            );
+            definitions.insert(index, defined);
+        }
+    }
+    let group_path = |index: usize| {
+        let item = &world.items[index];
+        format!(
+            "{}::{}",
+            module_path(item.home),
+            rust_item_name(&item.name, &item.kind)
+        )
+    };
+    let group_rpcs = |index: usize| -> HashSet<usize> {
+        match &world.items[index].kind {
+            ItemKind::RpcGroup { members } => members.iter().map(|member| member.rpc).collect(),
+            _ => HashSet::new(),
+        }
+    };
 
     let mut files = Vec::new();
     for (index, file) in world.files.iter().enumerate() {
@@ -349,10 +467,11 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                 // A group that cannot cross still has its module, so naming an RPC in it fails
                 // where it is named, with the group's reason.
                 if let Export::Item { item: index, .. } = export
-                    && let ItemKind::RpcGroup { rpcs } = &world.items[*index].kind
+                    && let ItemKind::RpcGroup { members } = &world.items[*index].kind
                 {
                     groups.push(name.to_string());
-                    content.push_str(&unusable_group_module(name, rpcs, &from, &reason));
+                    let tags = tags_of(members);
+                    content.push_str(&unusable_group_module(name, &tags, &from, &reason));
                 }
                 exports.push(Exported {
                     name: name.to_string(),
@@ -369,11 +488,11 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             let own = rust_item_name(&entry.name, &entry.kind);
             let local = rust_item_name(name, &entry.kind);
             let mut unusable_rpcs = Vec::new();
-            if let ItemKind::RpcGroup { rpcs } = &entry.kind {
+            if let ItemKind::RpcGroup { members } = &entry.kind {
                 groups.push(name.clone());
-                for (rpc, problem) in rpcs.iter().zip(&rpc_problems[item]) {
+                for (tag, problem) in tags_of(members).into_iter().zip(&rpc_problems[item]) {
                     if let Some(problem) = problem {
-                        unusable_rpcs.push((rpc.tag.clone(), problem.clone()));
+                        unusable_rpcs.push((tag, problem.clone()));
                     }
                 }
             }
@@ -381,16 +500,49 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                 defines.push(name.clone());
                 let code = match &entry.kind {
                     ItemKind::Constant { value } => constant(name, value),
-                    ItemKind::RpcGroup { rpcs } => group_source(
-                        &local,
-                        &module_name(name),
-                        rpcs,
-                        &rpc_problems[item],
-                        &key,
-                        &representations,
-                        &mut document,
-                        &paths,
-                    ),
+                    ItemKind::RpcGroup { members } => {
+                        let group = Group {
+                            index: *item,
+                            module: &module_name(name),
+                            members,
+                            problems: &rpc_problems[item],
+                        };
+                        let shared = |rpc: usize| {
+                            let home = rpc_homes[rpc]?;
+                            let names = match definitions.get(&home)? {
+                                Ok(defined) => defined.names.get(&rpc)?.clone(),
+                                Err(_) => return None,
+                            };
+                            let module = module_name(&world.items[home].name);
+                            Some((
+                                format!("{}::{module}", module_path(world.items[home].home)),
+                                names,
+                            ))
+                        };
+                        // `Includes` for every other group whose RPCs this one holds.
+                        let holds = group_rpcs(*item);
+                        let mut includes: Vec<String> = definitions
+                            .iter()
+                            .filter(|(other, defined)| {
+                                **other != *item
+                                    && defined.is_ok()
+                                    && group_rpcs(**other).is_subset(&holds)
+                            })
+                            .map(|(other, _)| group_path(*other))
+                            .collect();
+                        includes.sort();
+                        definitions[item].clone().map(|defined| {
+                            group_source(
+                                &local,
+                                &group,
+                                &defined,
+                                &world.rpcs,
+                                &key,
+                                &shared,
+                                &includes,
+                            )
+                        })
+                    }
                     ItemKind::Schema { .. } => Ok(String::new()),
                 };
                 if let (Ok(_), ItemKind::Schema { .. }) = (&code, &entry.kind) {
@@ -402,8 +554,9 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     // Never expected: each part already generated alone.
                     Err(reason) => {
                         content.push_str(&format!("\n{}", placeholder(&local, &key, &reason)));
-                        if let ItemKind::RpcGroup { rpcs } = &entry.kind {
-                            content.push_str(&unusable_group_module(name, rpcs, &key, &reason));
+                        if let ItemKind::RpcGroup { members } = &entry.kind {
+                            let tags = tags_of(members);
+                            content.push_str(&unusable_group_module(name, &tags, &key, &reason));
                         }
                         exports.push(Exported {
                             name: name.clone(),
@@ -785,8 +938,8 @@ fn placeholder(name: &str, from: &str, reason: &str) -> String {
 
 /// The module of a group that cannot cross: a placeholder for each RPC, failing with the group's
 /// reason.
-fn unusable_group_module(name: &str, rpcs: &[RpcItem], from: &str, reason: &str) -> String {
-    let mut names: Vec<String> = rpcs.iter().filter_map(|rpc| rpc_type(&rpc.tag)).collect();
+fn unusable_group_module(name: &str, tags: &[String], from: &str, reason: &str) -> String {
+    let mut names: Vec<String> = tags.iter().filter_map(|tag| rpc_type(tag)).collect();
     names.sort();
     names.dedup();
     let body: Vec<String> = names
@@ -815,16 +968,21 @@ fn rust_item_name(name: &str, kind: &ItemKind) -> String {
 }
 
 /// The representations an item generates from.
-fn item_representations(kind: &ItemKind) -> impl Iterator<Item = usize> + '_ {
-    let (schema, rpcs) = match kind {
+fn item_representations<'a>(
+    world: &'a World,
+    kind: &'a ItemKind,
+) -> impl Iterator<Item = usize> + 'a {
+    let (schema, members) = match kind {
         ItemKind::Schema { representation } => (Some(*representation), &[][..]),
-        ItemKind::RpcGroup { rpcs } => (None, rpcs.as_slice()),
+        ItemKind::RpcGroup { members } => (None, members.as_slice()),
         ItemKind::Constant { .. } => (None, &[][..]),
     };
-    schema.into_iter().chain(
-        rpcs.iter()
-            .flat_map(|rpc| [rpc.payload, rpc.success, rpc.error].into_iter().flatten()),
-    )
+    schema.into_iter().chain(members.iter().flat_map(|member| {
+        let rpc = &world.rpcs[member.rpc];
+        [rpc.payload, rpc.success, rpc.error, member.failure]
+            .into_iter()
+            .flatten()
+    }))
 }
 
 // ---------------------------------------------------------------- RPC groups
@@ -842,30 +1000,32 @@ fn rpc_type(tag: &str) -> Option<String> {
 
 /// For each RPC, why its tag gives it no Rust name of its own: no usable name, or a name another
 /// RPC in the group needs too. Clashing RPCs share one placeholder, whose message names them all.
-fn name_problems(rpcs: &[RpcItem]) -> Vec<Option<String>> {
+fn name_problems(tags: &[&str]) -> Vec<Option<String>> {
     let mut needs: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (index, rpc) in rpcs.iter().enumerate() {
-        if let Some(name) = rpc_type(&rpc.tag) {
-            for name in [format!("{name}Success"), format!("{name}Error"), name] {
-                needs.entry(name).or_default().push(index);
+    for (index, tag) in tags.iter().enumerate() {
+        if let Some(name) = rpc_type(tag) {
+            for suffix in ["", "Success", "Error", "Failure"] {
+                needs
+                    .entry(format!("{name}{suffix}"))
+                    .or_default()
+                    .push(index);
             }
         }
     }
-    let mut problems: Vec<Option<String>> = rpcs
+    let mut problems: Vec<Option<String>> = tags
         .iter()
-        .map(|rpc| match rpc_type(&rpc.tag) {
+        .map(|tag| match rpc_type(tag) {
             Some(_) => None,
             None => Some(format!(
-                "the RPC `{}` would be the Rust type `{}`, which Rust cannot use. Fix: rename the tag",
-                rpc.tag,
-                codegen::pascal_case(&rpc.tag)
+                "the RPC `{tag}` would be the Rust type `{}`, which Rust cannot use. Fix: rename the tag",
+                codegen::pascal_case(tag)
             )),
         })
         .collect();
     for (name, users) in needs.into_iter().filter(|(_, users)| users.len() > 1) {
         let tags: Vec<String> = users
             .iter()
-            .map(|&user| format!("`{}`", rpcs[user].tag))
+            .map(|&user| format!("`{}`", tags[user]))
             .collect();
         let problem = format!(
             "the RPCs {} all need the Rust type `{name}`. Fix: rename all but one of the tags",
@@ -884,29 +1044,26 @@ fn name_problems(rpcs: &[RpcItem]) -> Vec<Option<String>> {
     problems
 }
 
-/// Why an RPC cannot cross, if it cannot. Its parts are generated alone, with everything they
-/// reach.
-fn rpc_problem(
-    rpc: &RpcItem,
+/// Why parts of an RPC cannot cross, if they cannot. They are generated alone, with everything
+/// they reach.
+fn parts_problem(
+    tag: &str,
+    parts: &[(&str, Option<usize>)],
     representations: &[Representation],
     document: &mut MultiDocument,
 ) -> Option<String> {
-    if let Some(problem) = &rpc.problem {
-        return Some(with_filter_fix(problem));
-    }
     let mut names = Vec::new();
     let mut labels = Vec::new();
     let mut roots = Vec::new();
-    for (part, representation) in [
-        ("payload", rpc.payload),
-        ("success", rpc.success),
-        ("error", rpc.error),
-    ] {
+    for (part, representation) in parts {
         if let Some(representation) = representation {
             names.push(format!("rpc_{part}"));
-            labels.push(format!("the {part} of RPC `{}`", rpc.tag));
-            roots.push(representations[representation].clone());
+            labels.push(format!("the {part} of RPC `{tag}`"));
+            roots.push(representations[*representation].clone());
         }
+    }
+    if roots.is_empty() {
+        return None;
     }
     document.representations = roots;
     let errors = codegen::generate(document, &names).err()?;
@@ -928,96 +1085,189 @@ fn rpc_problem(
     Some(reasons.join("; "))
 }
 
-/// An RPC group as Rust: a module holding each RPC's payload type, its inline success and error
-/// types and its `Rpc` impl, then the group struct listing them. Schemas the group names are
-/// already Rust types at `paths`. An RPC with a problem is a placeholder, and the group lists it
-/// as unusable, so a server for the group never builds.
-#[allow(clippy::too_many_arguments)]
-fn group_source(
-    name: &str,
-    module: &str,
+/// One RPC group, with why each of its members cannot be used in it.
+struct Group<'a> {
+    index: usize,
+    module: &'a str,
+    members: &'a [MemberItem],
+    problems: &'a [Option<String>],
+}
+
+/// What a group's module defines itself: the RPCs whose home it is, and its members' failures.
+#[derive(Clone)]
+struct Definitions {
+    /// Its generated types and `impl Rpc`s.
+    code: String,
+    /// The items each RPC defined here brings, which groups that share it re-export.
+    names: HashMap<usize, Vec<String>>,
+    /// Every name the module defines.
+    taken: HashSet<String>,
+    /// Each member's `Failure` type as the group's `rpc_group!` names it, by member index.
+    failures: HashMap<usize, String>,
+}
+
+/// Generates the RPCs whose home is `group`: each RPC's payload type, its inline success and
+/// error types, and its `impl Rpc`. Then each member's failure where the group's middleware adds
+/// to its error. Schemas the group names are already Rust types at `paths`.
+fn define_group(
+    group: &Group,
     rpcs: &[RpcItem],
-    problems: &[Option<String>],
-    from: &str,
+    homes: &[Option<usize>],
     representations: &[Representation],
     document: &mut MultiDocument,
     paths: &HashMap<String, String>,
-) -> Result<String, String> {
+) -> Result<Definitions, String> {
     // A part is `None` when void or never, else the index of its root among `roots`, which the
     // generator turns into a type: a named schema's own type, an item for an inline struct or
     // union, a plain Rust type for anything else. A union of tagged errors becomes an enum that
     // decodes by `_tag`, with a `From` for each error.
     let mut names = Vec::new();
     let mut roots = Vec::new();
-    let mut parts = Vec::new();
-    let usable: Vec<&RpcItem> = rpcs
-        .iter()
-        .zip(problems)
-        .filter(|(_, problem)| problem.is_none())
-        .map(|(rpc, _)| rpc)
-        .collect();
-    for rpc in &usable {
+    let mut part = |representation: Option<usize>, inline: String| {
+        representation.map(|representation| {
+            names.push(inline);
+            roots.push(representations[representation].clone());
+            roots.len() - 1
+        })
+    };
+    let mut defined = Vec::new();
+    let mut failures = Vec::new();
+    for (at, (member, problem)) in group.members.iter().zip(group.problems).enumerate() {
+        if problem.is_some() {
+            continue;
+        }
+        let rpc = &rpcs[member.rpc];
         let rpc_type = codegen::pascal_case(&rpc.tag);
-        let mut part = |representation: Option<usize>, inline: String| {
-            representation.map(|representation| {
-                names.push(inline);
-                roots.push(representations[representation].clone());
-                roots.len() - 1
-            })
-        };
-        // An inline struct or union payload is the RPC's own type; anything else is wrapped in it.
-        let payload = part(rpc.payload, rpc_type.clone());
-        let success = part(rpc.success, format!("{rpc_type}Success"));
-        let error = part(rpc.error, format!("{rpc_type}Error"));
-        parts.push((rpc_type, payload, success, error));
-    }
-    document.representations = roots;
-    let (types, rust) =
-        codegen::generate_types(document, &names, paths).map_err(|errors| join_errors(&errors))?;
-    let mut items = String::new();
-    let mut members = Vec::new();
-    let mut unusable = Vec::new();
-    let mut placeholders = HashSet::new();
-    for (rpc, problem) in rpcs.iter().zip(problems) {
-        if let Some(problem) = problem {
-            if let Some(name) = rpc_type(&rpc.tag)
-                && placeholders.insert(name.clone())
-            {
-                let _ = write!(items, "\n{}", placeholder(&name, from, problem));
-            }
-            unusable.push(format!("{:?} => {:?}", rpc.tag, problem));
+        if homes[member.rpc] == Some(group.index) {
+            // An inline struct or union payload is the RPC's own type; anything else is wrapped.
+            let payload = part(rpc.payload, rpc_type.clone());
+            let success = part(rpc.success, format!("{rpc_type}Success"));
+            let error = part(rpc.error, format!("{rpc_type}Error"));
+            defined.push((member.rpc, rpc_type.clone(), payload, success, error));
+        }
+        if let Some(failure) = part(member.failure, format!("{rpc_type}Failure")) {
+            failures.push((at, format!("{rpc_type}Failure"), failure));
         }
     }
-    for (rpc, (rpc_type, payload, success, error)) in usable.into_iter().zip(parts) {
+    document.representations = roots;
+    let codegen::Types {
+        module,
+        types: rust,
+        items,
+    } = codegen::generate_types(document, &names, paths).map_err(|errors| join_errors(&errors))?;
+    let mut code = module
+        .split_once('\n')
+        .map_or("", |(_, rest)| rest)
+        .to_string();
+    let mut taken: HashSet<String> = items.iter().flatten().cloned().collect();
+    let mut brought = HashMap::new();
+    for (rpc, rpc_type, payload, success, error) in defined {
         let ty = |part: Option<usize>, empty: &str| {
             part.map_or(empty.to_string(), |at| rust[at].clone())
         };
         match payload {
-            None => items.push_str(&format!(
+            None => code.push_str(&format!(
                 "\n#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ::serde::Serialize, ::serde::Deserialize)]\npub struct {rpc_type};\n"
             )),
-            Some(at) if rust[at] != rpc_type => items.push_str(&format!(
+            Some(at) if rust[at] != rpc_type => code.push_str(&format!(
                 "\n#[derive(Clone, Debug, PartialEq, ::serde::Serialize, ::serde::Deserialize)]\n#[serde(transparent)]\npub struct {rpc_type}(pub {});\n",
                 rust[at]
             )),
             Some(_) => {}
         }
-        let kind = match rpc.stream {
+        let kind = match rpcs[rpc].stream {
             true => "Streaming",
             false => "Unary",
         };
         let _ = write!(
-            items,
+            code,
             "\nimpl ::rsfx::rpc::Rpc for {rpc_type} {{\n    const TAG: &'static str = {:?};\n    type Kind = ::rsfx::rpc::{kind};\n    type Success = {};\n    type Error = {};\n}}\n",
-            rpc.tag,
+            rpcs[rpc].tag,
             ty(success, "()"),
             ty(error, "::rsfx::Never"),
         );
-        members.push(format!("{module}::{rpc_type}"));
+        let mut names = vec![rpc_type];
+        for at in [payload, success, error].into_iter().flatten() {
+            for item in &items[at] {
+                if !names.contains(item) {
+                    names.push(item.clone());
+                }
+            }
+        }
+        taken.extend(names.iter().cloned());
+        brought.insert(rpc, names);
     }
-    // The generator's header comment is ours to replace; its `#![allow]` opens the module.
-    let types = types.split_once('\n').map_or("", |(_, rest)| rest);
-    let body = indent(&format!("{types}{items}"));
+    // A failure that is no item of its own gets its name as an alias, so every group's module
+    // spells a member's failure the same way.
+    let mut named_failures = HashMap::new();
+    for (at, name, root) in failures {
+        if rust[root] != name {
+            let _ = write!(code, "\npub type {name} = {};\n", rust[root]);
+            taken.insert(name.clone());
+        }
+        named_failures.insert(at, format!("{}::{name}", group.module));
+    }
+    Ok(Definitions {
+        code,
+        names: brought,
+        taken,
+        failures: named_failures,
+    })
+}
+
+/// An RPC group as Rust: a module holding the RPCs it defines and re-exports of the ones another
+/// group defines, then the group struct listing them. An RPC with a problem is a placeholder, and
+/// the group lists it as unusable, so a server for the group never builds. `shared` gives the
+/// module and items of an RPC another group defines; `includes` the other groups this one holds.
+fn group_source(
+    name: &str,
+    group: &Group,
+    defined: &Definitions,
+    rpcs: &[RpcItem],
+    from: &str,
+    shared: &dyn Fn(usize) -> Option<(String, Vec<String>)>,
+    includes: &[String],
+) -> String {
+    let mut body = defined.code.clone();
+    let mut taken = defined.taken.clone();
+    let mut members = Vec::new();
+    let mut unusable = Vec::new();
+    for (at, (member, problem)) in group.members.iter().zip(group.problems).enumerate() {
+        let tag = &rpcs[member.rpc].tag;
+        let reexport = match problem {
+            Some(problem) => Err(problem.clone()),
+            None if defined.names.contains_key(&member.rpc) => Ok(None),
+            None => shared(member.rpc)
+                .map(Some)
+                .ok_or_else(|| format!("the group that defines RPC `{tag}` cannot be generated")),
+        };
+        match reexport {
+            Err(problem) => {
+                if let Some(name) = rpc_type(tag)
+                    && taken.insert(name.clone())
+                {
+                    let _ = write!(body, "\n{}", placeholder(&name, from, &problem));
+                }
+                unusable.push(format!("{tag:?} => {problem:?}"));
+                continue;
+            }
+            Ok(Some((module, names))) => {
+                let fresh: Vec<String> = names
+                    .into_iter()
+                    .filter(|name| taken.insert(name.clone()))
+                    .collect();
+                let _ = writeln!(body, "\npub use {module}::{{{}}};", fresh.join(", "));
+            }
+            Ok(None) => {}
+        }
+        let rpc_type = codegen::pascal_case(tag);
+        members.push(match defined.failures.get(&at) {
+            Some(failure) => format!("{}::{rpc_type} => {failure}", group.module),
+            None => format!("{}::{rpc_type}", group.module),
+        });
+    }
+    // The generator's `#![allow]` opens the module.
+    let body = indent(&body);
     let unusable = match unusable.is_empty() {
         true => String::new(),
         false => format!(" unusable {{ {} }}", unusable.join(", ")),
@@ -1026,9 +1276,17 @@ fn group_source(
         true => "{}".to_string(),
         false => format!("{{ {} }}", members.join(", ")),
     };
-    Ok(format!(
-        "pub mod {module} {{\n{body}}}\n\n::rsfx::rpc::rpc_group!(pub struct {name} {members}{unusable});\n"
-    ))
+    let mut out = format!(
+        "pub mod {} {{\n{body}}}\n\n::rsfx::rpc::rpc_group!(pub struct {name} {members}{unusable});\n",
+        group.module
+    );
+    for included in includes {
+        let _ = writeln!(
+            out,
+            "impl ::rsfx::rpc::Includes<{included}> for {name} {{}}"
+        );
+    }
+    out
 }
 
 /// Indices of `entries`, each after the entries its representation reaches.
@@ -1335,17 +1593,9 @@ mod tests {
 
     #[test]
     fn only_rpcs_that_clash_lose_their_names() {
-        let rpc = |tag: &str| RpcItem {
-            tag: tag.into(),
-            stream: false,
-            payload: None,
-            success: None,
-            error: None,
-            problem: None,
-        };
         let clash = "the RPCs `todos.get` and `todos_get` both need the Rust type `TodosGet`. Fix: rename one of the tags";
         assert_eq!(
-            name_problems(&[rpc("todos.get"), rpc("todos.list"), rpc("todos_get"), rpc("Vec")]),
+            name_problems(&["todos.get", "todos.list", "todos_get", "Vec"]),
             [
                 Some(clash.to_string()),
                 None,

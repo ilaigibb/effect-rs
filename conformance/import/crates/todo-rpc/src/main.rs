@@ -85,7 +85,7 @@ fn server() -> RpcServer {
         .handle(|TodosGet(TodoRef { id }), _| async move {
             match id.0.to_string() == SEEDED {
                 true => Ok(seeded()),
-                false => Err(TodosGetError::TodoNotFound(TodoNotFound { id })),
+                false => Err(TodoNotFound { id }),
             }
         })
         .handle(|create: TodosCreate, _| async move {
@@ -134,9 +134,9 @@ fn server() -> RpcServer {
                 ],
                 LOCKED => vec![
                     Ok(TodoEvent::Deleted { id: id.clone() }),
-                    Err(TodosWatchError::TodoNotFound(TodoNotFound { id })),
+                    Err(TodoNotFound { id }),
                 ],
-                _ => vec![Err(TodosWatchError::TodoNotFound(TodoNotFound { id }))],
+                _ => vec![Err(TodoNotFound { id })],
             };
             stream::iter(events)
         })

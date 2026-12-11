@@ -369,6 +369,13 @@ cannot tell it from an Effect server. Every transport Effect's server has works:
 a websocket, HTTP, and any byte stream (see
 [HTTP and sockets](#http-and-sockets)).
 
+A group built with Effect's `merge` holds the merged group's RPCs as the same
+Rust types, whatever middleware each group adds, and implements
+`Includes<MergedGroup>`. Write the shared handlers once, on a
+`RpcServerBuilder<MergedGroup>`, and `include` them in each group's server. A
+middleware added there runs for the merged group's RPCs only, as Effect's
+`group.middleware(...)` does.
+
 ### Serving an RPC group over a websocket
 
 Keep the logic in a plain struct, as an Effect app keeps it in a service, and route each RPC
@@ -511,6 +518,156 @@ export const completeFirst = Effect.gen(function* () {
 );
 ```
 
+### A group merged into others
+
+The `./hosts` export of `@acme/contracts`. One engine runs in two hosts, a server and a desktop
+app. Each host's group merges the engine's RPCs with its own and adds its own middleware.
+
+```ts
+import { Schema } from "effect";
+import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc";
+import { Todo, TodoNotFound } from "../10_contracts/01_todos.ts";
+import { Unauthorized } from "../22_errors/01_admin.ts";
+
+export const EngineRpcs = RpcGroup.make(
+  Rpc.make("ArchiveTodo", { payload: { id: Schema.String }, success: Todo, error: TodoNotFound }),
+);
+
+export class SessionExpired extends Schema.TaggedError<SessionExpired>()("SessionExpired", {}) {}
+
+export class ServerAuth extends RpcMiddleware.Service<ServerAuth>()("acme/ServerAuth", {
+  error: Unauthorized,
+}) {}
+
+export class DesktopSession extends RpcMiddleware.Service<DesktopSession>()(
+  "acme/DesktopSession",
+  { error: SessionExpired },
+) {}
+
+// `ArchiveTodo` is one RPC in all three groups. Only the middleware errors differ.
+export const ServerRpcs = EngineRpcs.merge(
+  RpcGroup.make(Rpc.make("ServerStatus", { success: Schema.String })),
+).middleware(ServerAuth);
+
+export const DesktopRpcs = EngineRpcs.merge(RpcGroup.make(Rpc.make("OpenWindow"))).middleware(
+  DesktopSession,
+);
+```
+
+### Serving a shared RPC once, from every host
+
+A merged group holds the RPCs of the group it merges as the same Rust types, so the engine
+writes each handler once, for `EngineRpcs`, and each host includes them in its own server.
+
+```rust
+use std::future::ready;
+
+use rsfx::rpc::{RpcClient, RpcContext, RpcError, RpcMiddleware, RpcServer};
+use rsfx::{SubscriptionRef, import};
+
+import!({ DesktopRpcs, ServerRpcs, SessionExpired } from "@acme/contracts/hosts");
+import!({ Unauthorized } from "@acme/contracts/admin");
+import!({ Todo } from "@acme/contracts/todos");
+
+/// The engine knows nothing of the hosts or their middleware.
+mod engine {
+    use std::future::ready;
+
+    use rsfx::rpc::RpcServerBuilder;
+    use rsfx::{SubscriptionRef, import};
+
+    import!({ EngineRpcs } from "@acme/contracts/hosts");
+    import!({ Todo, TodoNotFound } from "@acme/contracts/todos");
+
+    use engine_rpcs::ArchiveTodo;
+
+    /// Every handler of `EngineRpcs`. A host passes it to `include`.
+    pub fn serve(
+        builder: RpcServerBuilder<EngineRpcs>,
+        todos: SubscriptionRef<Vec<Todo>>,
+    ) -> RpcServerBuilder<EngineRpcs> {
+        builder.handle(move |ArchiveTodo { id }, _| {
+            let archived = todos.update(|list| {
+                let at = list.iter().position(|todo| todo.id == id)?;
+                Some(list.remove(at))
+            });
+            // The handler fails with the RPC's own error, whichever host serves it.
+            ready(archived.ok_or(TodoNotFound { id }))
+        })
+    }
+}
+
+struct ServerAuth;
+
+impl RpcMiddleware for ServerAuth {
+    type Error = Unauthorized;
+
+    async fn call(&self, context: &mut RpcContext) -> Result<(), Unauthorized> {
+        match context.headers().get("authorization") {
+            Some(_) => Ok(()),
+            None => Err(Unauthorized {
+                reason: "sign in".into(),
+            }),
+        }
+    }
+}
+
+struct DesktopSession;
+
+impl RpcMiddleware for DesktopSession {
+    type Error = SessionExpired;
+
+    async fn call(&self, _: &mut RpcContext) -> Result<(), SessionExpired> {
+        Ok(())
+    }
+}
+
+fn server(todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
+    RpcServer::builder::<ServerRpcs>()
+        .middleware(ServerAuth)
+        // `ServerRpcs` includes `EngineRpcs`, so the engine's handlers serve it.
+        .include(|builder| engine::serve(builder, todos))
+        .handle(|_: server_rpcs::ServerStatus, _| ready(Ok("up".to_string())))
+        .build()
+        .expect("every RPC has a handler")
+}
+
+fn desktop(todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
+    RpcServer::builder::<DesktopRpcs>()
+        .middleware(DesktopSession)
+        .include(|builder| engine::serve(builder, todos))
+        .handle(|_: desktop_rpcs::OpenWindow, _| ready(Ok(())))
+        .build()
+        .expect("every RPC has a handler")
+}
+
+use server_rpcs::{ArchiveTodo, ArchiveTodoFailure};
+
+/// `None` when there is no such todo. A caller gets the middleware errors of the group it calls
+/// through: `server_rpcs::ArchiveTodoFailure` holds `Unauthorized`, and the one in
+/// `desktop_rpcs` holds `SessionExpired`.
+async fn archive(
+    client: &RpcClient<ServerRpcs>,
+    id: &str,
+) -> Result<Option<Todo>, RpcError<ArchiveTodoFailure>> {
+    match client.call(ArchiveTodo { id: id.into() }).await {
+        Ok(todo) => Ok(Some(todo)),
+        Err(RpcError::Failure(ArchiveTodoFailure::TodoNotFound(_))) => Ok(None),
+        Err(other) => Err(other),
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let todos = SubscriptionRef::new(Vec::new());
+    let (server, _desktop) = (server(todos.clone()), desktop(todos));
+    // No `authorization` header, so `ServerAuth` answers with `Unauthorized`.
+    let client = RpcClient::<ServerRpcs>::memory(&server);
+    println!("{:?}", archive(&client, "1").await);
+    Ok(())
+}
+```
+
 ## Calling TypeScript from Rust
 
 `RpcClient` calls an Effect RPC server the way Effect's own client does. A call
@@ -583,10 +740,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Typed errors
 
 An RPC's errors are Rust types: the imported error itself when there is one, or
-an enum named after the RPC (`CompleteTodoError`) when its error is a union or
-its group has middleware with errors. The enum has a `From` for each member, so
-`?` and `.into()` work on the shared error types. Middleware errors join it as
-they join Effect's `Rpc.exitSchema`.
+an enum named after the RPC (`CompleteTodoError`) when its error is a union. The
+enum has a `From` for each member, so `?` and `.into()` work on the shared error
+types. A handler fails with that error.
+
+A caller also gets the errors of the group's middleware, as Effect's
+`Rpc.exitSchema` adds them. When middleware adds errors, the group's module has
+`{Rpc}Failure` (`DeleteTodoFailure`), the RPC's error and the middleware's
+together, and `RpcClient` returns it. In generic code it is
+`<R as Member<G>>::Failure`.
 
 Return a typed error with `Err`. A broken invariant is a defect: call
 `rsfx::die`, as `Effect.die`. A panic is a defect too, and crosses as Effect's
@@ -612,9 +774,10 @@ export class AdminAuth extends RpcMiddleware.Service<AdminAuth>()("acme/AdminAut
 }) {}
 
 export const AdminRpcs = RpcGroup.make(
-  // Rust gets `DeleteTodoError` with a variant for `TodoNotFound` and one for `Unauthorized`.
+  // Its handler fails with `TodoNotFound`. A caller gets `DeleteTodoFailure`, with a variant
+  // for `TodoNotFound` and one for `Unauthorized`.
   Rpc.make("DeleteTodo", { payload: { id: Schema.String }, error: TodoNotFound }),
-  // No error of its own, so only `Unauthorized`.
+  // No error of its own, so a caller's `ClearDoneFailure` is `Unauthorized`.
   Rpc.make("ClearDone", { success: Schema.Number }),
 ).middleware(AdminAuth);
 ```
@@ -679,11 +842,10 @@ fn server(token: String, todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
                     list.len() < before
                 });
                 println!("{admin} deleted {id}: {removed}");
-                // `DeleteTodoError` holds the RPC's error and the middleware's. Each member has
-                // a `From`, so `.into()` and `?` work on the shared types.
+                // A handler fails with the RPC's own error. The middleware's errors are its own.
                 ready(match removed {
                     true => Ok(()),
-                    false => Err(TodoNotFound { id }.into()),
+                    false => Err(TodoNotFound { id }),
                 })
             }
         })
@@ -882,7 +1044,9 @@ use todo_rpcs::*;
 /// defect, as it would be in an Effect handler that let it through.
 async fn forward<R>(upstream: &RpcClient<TodoRpcs>, payload: R) -> Result<R::Success, R::Error>
 where
-    R: Rpc<Kind = Unary> + Member<TodoRpcs>,
+    // A call fails with the group's `Failure`. `TodoRpcs` has no middleware, so that is the
+    // RPC's own `Error`, which the handler returns.
+    R: Rpc<Kind = Unary> + Member<TodoRpcs, Failure = <R as Rpc>::Error>,
     R::Error: std::fmt::Debug,
 {
     match upstream.call(payload).await {
