@@ -38,5 +38,5 @@ Each is a place where Rust cannot or should not match Effect. The eval counts th
 - Dates are read as ISO 8601 only. Effect also accepts whatever `new Date(text)` guesses, in the sender's local time zone.
 - Dates are chrono's, which holds the years -262143 to 262142; JavaScript's `Date` reaches ±275760. A date beyond fails to decode.
 - Dates hold milliseconds, as Effect's do, so digits past the millisecond are dropped when a date is read.
-- A derived type writes its chrono dates through chrono's serde: whole seconds without `.000` and digits past the millisecond, which Effect reads (to the millisecond), and a year outside 0 to 9999 in a form `Date` cannot read, which `schema::encode` rejects with an error that says so. Generated types write Effect's spelling.
+- A derived type's own serde writes chrono's spelling of a date (`10:00:00Z`, digits past the millisecond, `-0001` for a year outside 0 to 9999), which `Date` reads differently or not at all. `schema::encode`, and so a generated type that holds the derived one, respells each date Effect's way (`10:00:00.000Z`, `-000001`) as it checks the value. Only plain serde of the derived type, as an RPC written in Rust sends it, keeps chrono's.
 - `uuid::Uuid` writes lowercase, so a UUID Effect sent in uppercase comes back lowercase.
