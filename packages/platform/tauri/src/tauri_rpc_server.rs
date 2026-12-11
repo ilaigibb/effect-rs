@@ -64,6 +64,12 @@ impl<T> Default for Owned<T> {
 }
 
 impl<T: Clone> Owned<T> {
+    pub(crate) fn get(&self, id: u64, webview: &str) -> Option<T> {
+        self.with(id, webview, |value| value.clone())
+    }
+}
+
+impl<T> Owned<T> {
     pub(crate) fn insert<R: Runtime>(&self, webview: &Webview<R>, value: T) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let entry = Entry {
@@ -75,11 +81,12 @@ impl<T: Clone> Owned<T> {
         id
     }
 
-    pub(crate) fn get(&self, id: u64, webview: &str) -> Option<T> {
-        let open = self.open.lock().unwrap();
-        open.get(&id)
+    /// Runs `f` on `id`'s value, if `webview` opened it.
+    pub(crate) fn with<U>(&self, id: u64, webview: &str, f: impl FnOnce(&mut T) -> U) -> Option<U> {
+        let mut open = self.open.lock().unwrap();
+        open.get_mut(&id)
             .filter(|entry| entry.webview == webview)
-            .map(|entry| entry.value.clone())
+            .map(|entry| f(&mut entry.value))
     }
 
     /// Removes `id`, if `webview` opened it.

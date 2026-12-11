@@ -4,7 +4,8 @@
  * `TauriSocket` is an Effect `Socket` to a byte stream the app's Rust opens with
  * `Builder::socket`, such as a tunnel to a server the page can't reach itself. An `RpcClient`
  * over it is an ordinary Effect client, so a web build swaps the transport by changing only the
- * layer. Bytes cross as binary, and Rust stops reading once 1 MiB waits unread in the page.
+ * layer. Bytes cross as binary. In the window, Rust stops reading once 1 MiB waits unacked by
+ * the page; a dev browser tab has no such limit.
  */
 import { TauriSocket } from "@rsfx/platform-tauri";
 import { SampleRpcs } from "@rsfx/platform-tauri-sample/contract";

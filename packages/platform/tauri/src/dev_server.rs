@@ -191,20 +191,31 @@ async fn relay(socket: Socket, stream: Opened) {
                 Frame::Binary(bytes) => &bytes[..],
                 Frame::Text(text) => text.as_bytes(),
             };
-            if write.write_all(bytes).await.is_err() {
+            // An opener may hand back a buffered stream, which holds a small write until flushed.
+            if write.write_all(bytes).await.is_err() || write.flush().await.is_err() {
                 return;
             }
         }
     };
     let down = async {
         let mut buffer = vec![0; 64 << 10];
-        while let Ok(length @ 1..) = read.read(&mut buffer).await {
+        let close = loop {
+            let length = match read.read(&mut buffer).await {
+                Ok(0) => break CloseEvent::default(),
+                Ok(length) => length,
+                // 1011, an error rather than an end. A close reason holds 123 bytes, so the
+                // terminal gets the message.
+                Err(error) => {
+                    eprintln!("rsfx: a socket's stream failed: {error}");
+                    break CloseEvent::new(1011, "the stream failed");
+                }
+            };
             let frame = Frame::Binary(buffer[..length].to_vec().into());
             if writer.write(frame).await.is_err() {
                 return;
             }
-        }
-        let _ = writer.close(CloseEvent::default()).await;
+        };
+        let _ = writer.close(close).await;
     };
     futures_util::future::select(std::pin::pin!(up), std::pin::pin!(down)).await;
 }

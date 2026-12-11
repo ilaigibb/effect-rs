@@ -61,13 +61,16 @@ const openIpc = (name: string) =>
       if (message.error === undefined) controller.close();
       else controller.error(new Error(message.error));
     });
-    id = yield* Effect.acquireRelease(
-      Effect.tryPromise({
-        try: () => invoke<number>(command("socket_open"), { name, channel }),
-        catch: openError,
-      }),
-      (id) => Effect.promise(() => invoke(command("socket_close"), { id }).catch(() => undefined)),
-    );
+    const close = (id: number) => invoke(command("socket_close"), { id }).catch(() => undefined);
+    // An opener can take long, as a tunnel does to an unreachable host, so the open stays
+    // interruptible, and a socket that opens after all is closed when it lands.
+    id = yield* Effect.uninterruptibleMask((restore) => {
+      const opening = invoke<number>(command("socket_open"), { name, channel });
+      return restore(Effect.tryPromise({ try: () => opening, catch: openError })).pipe(
+        Effect.onInterrupt(() => Effect.sync(() => void opening.then(close, () => undefined))),
+        Effect.tap((id) => Effect.addFinalizer(() => Effect.promise(() => close(id)))),
+      );
+    });
     const headers = { "rsfx-socket": String(id) };
     const writable = new WritableStream<Uint8Array>({
       write: (chunk) => invoke<void>(command("socket_write"), chunk, { headers }),

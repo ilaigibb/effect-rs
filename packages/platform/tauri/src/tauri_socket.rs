@@ -5,7 +5,8 @@
 //! one write in flight, so they arrive in order.
 //!
 //! A socket belongs to its webview and closes as RPC connections do: when the page closes it,
-//! reloads or navigates, or its window is destroyed.
+//! reloads or navigates, or its window is destroyed. Its slot is taken before the opener runs, so
+//! these cancel an open still under way too, and closing stops a write the stream is holding.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -18,7 +19,7 @@ use serde_json::json;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Runtime, State, Webview};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Semaphore, watch};
 
 use crate::CallerWindow;
 use crate::tauri_rpc_server::{NOT_APP_PAGE, Owned, is_app_page};
@@ -113,14 +114,24 @@ const CLOSED: &str = "the rsfx socket is closed";
 
 pub(crate) struct Sockets {
     openers: Arc<Openers>,
-    pub(crate) open: Owned<Arc<OpenSocket>>,
+    pub(crate) open: Owned<Slot>,
 }
 
-pub(crate) struct OpenSocket {
+/// A socket's place in the registry, from before its opener runs.
+pub(crate) struct Slot {
+    // Dropped with the slot, which wakes everything working on the socket to stop.
+    stop: watch::Sender<()>,
+    socket: Option<Arc<OpenSocket>>,
+}
+
+struct OpenSocket {
     write: tokio::sync::Mutex<WriteHalf<Opened>>,
     credit: Arc<Semaphore>,
-    // Dropping it stops the task that reads the stream.
-    _stop: oneshot::Sender<()>,
+}
+
+/// Resolves once the socket's slot is gone.
+async fn stopped(mut stop: watch::Receiver<()>) {
+    let _ = stop.changed().await;
 }
 
 impl Sockets {
@@ -145,20 +156,32 @@ pub(crate) async fn socket_open<R: Runtime>(
         return Err(NOT_APP_PAGE.to_owned());
     }
     let window = CallerWindow(webview.window().label().to_owned());
-    let stream = sockets.openers.open(&name, Some(window)).await?;
+    let label = webview.label();
+    let (stop, stop_signal) = watch::channel(());
+    let id = sockets.open.insert(&webview, Slot { stop, socket: None });
+    let opening = std::pin::pin!(sockets.openers.open(&name, Some(window)));
+    let opened = match future::select(opening, std::pin::pin!(stopped(stop_signal.clone()))).await {
+        Either::Left((opened, _)) => opened,
+        Either::Right(_) => return Err(CLOSED.to_owned()),
+    };
+    let stream = opened.inspect_err(|_| sockets.open.remove(id, label))?;
     let (read, write) = tokio::io::split(stream);
     let credit = Arc::new(Semaphore::new(WINDOW));
-    let (stop, stopped) = oneshot::channel();
-    let socket = OpenSocket {
+    let socket = Arc::new(OpenSocket {
         write: tokio::sync::Mutex::new(write),
         credit: Arc::clone(&credit),
-        _stop: stop,
-    };
-    let id = sockets.open.insert(&webview, Arc::new(socket));
+    });
+    // The page may have closed it, or reloaded, while the opener ran.
+    sockets
+        .open
+        .with(id, label, |slot| slot.socket = Some(socket))
+        .ok_or(CLOSED)?;
     let remove = sockets.open.remover();
     tauri::async_runtime::spawn(async move {
         let reading = std::pin::pin!(read_to_page(read, &credit, &channel));
-        if let Either::Right(_) = future::select(stopped, reading).await {
+        if let Either::Right(_) =
+            future::select(std::pin::pin!(stopped(stop_signal)), reading).await
+        {
             remove(id);
         }
     });
@@ -205,13 +228,22 @@ pub(crate) async fn socket_write<R: Runtime>(
     let InvokeBody::Raw(bytes) = request.body() else {
         return Err("rsfx: socket_write takes raw bytes".to_owned());
     };
-    let socket = sockets.open.get(id, webview.label()).ok_or(CLOSED)?;
-    let mut write = socket.write.lock().await;
-    write
-        .write_all(bytes)
-        .await
-        .map_err(|error| error.to_string())?;
-    write.flush().await.map_err(|error| error.to_string())
+    let (socket, stop) = sockets
+        .open
+        .with(id, webview.label(), |slot| {
+            Some((Arc::clone(slot.socket.as_ref()?), slot.stop.subscribe()))
+        })
+        .flatten()
+        .ok_or(CLOSED)?;
+    let writing = async {
+        let mut write = socket.write.lock().await;
+        write.write_all(bytes).await?;
+        write.flush().await
+    };
+    match future::select(std::pin::pin!(writing), std::pin::pin!(stopped(stop))).await {
+        Either::Left((written, _)) => written.map_err(|error| error.to_string()),
+        Either::Right(_) => Err(CLOSED.to_owned()),
+    }
 }
 
 /// The page read `bytes` more of what Rust sent.
@@ -222,9 +254,15 @@ pub(crate) async fn socket_ack<R: Runtime>(
     id: u64,
     bytes: usize,
 ) -> Result<(), String> {
-    let socket = sockets.open.get(id, webview.label()).ok_or(CLOSED)?;
-    socket.credit.add_permits(bytes.min(WINDOW));
-    Ok(())
+    sockets
+        .open
+        .with(id, webview.label(), |slot| {
+            let socket = slot.socket.as_ref()?;
+            socket.credit.add_permits(bytes.min(WINDOW));
+            Some(())
+        })
+        .flatten()
+        .ok_or_else(|| CLOSED.to_owned())
 }
 
 #[tauri::command]
