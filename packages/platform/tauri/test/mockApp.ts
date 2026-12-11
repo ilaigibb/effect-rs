@@ -20,7 +20,8 @@ type Line =
   | { readonly ready: true }
   | { readonly id: number; readonly ok: unknown }
   | { readonly id: number; readonly err: unknown }
-  | { readonly callback: number; readonly index: number; readonly message: unknown };
+  | { readonly callback: number; readonly index: number; readonly message: unknown }
+  | { readonly callback: number; readonly index: number; readonly raw: ReadonlyArray<number> };
 
 interface Internals {
   readonly runCallback: (id: number, data: unknown) => void;
@@ -31,17 +32,26 @@ export type Webview = "main" | "other" | "outside";
 
 export interface MockApp {
   /** Sends an invoke as if `webview` made it. */
-  readonly invoke: (webview: Webview, cmd: string, args: unknown) => Promise<unknown>;
+  readonly invoke: (
+    webview: Webview,
+    cmd: string,
+    args: unknown,
+    headers?: Record<string, string>,
+  ) => Promise<unknown>;
+  /** Ends every stream the app's `conformance` socket opener opened, from the app's side. */
+  readonly cut: () => void;
   readonly stop: () => void;
 }
 
 /**
  * Starts the mock app. With `ipc`, this process's Tauri IPC (`invoke`, `Channel`) reaches the
- * app's `main` window; one per process. With `devUrl`, the app runs as under `tauri dev`.
+ * app's `main` window; one per process. With `devUrl`, the app runs as under `tauri dev`. `net`
+ * is the one `host:port` the app lets `TauriSocket.makeNet` reach.
  */
 export const startTauri = async (options: {
   readonly ipc: boolean;
   readonly devUrl?: string | undefined;
+  readonly net?: string | undefined;
 }): Promise<MockApp> => {
   execFileSync("cargo", ["build", "-q", "--example", "tauri_conformance"], {
     cwd: crate,
@@ -50,7 +60,11 @@ export const startTauri = async (options: {
   // Handlers that crash on purpose log to stderr; keep it out of the report.
   const child = spawn(binary, [], {
     stdio: ["pipe", "pipe", "ignore"],
-    env: options.devUrl ? { ...process.env, RSFX_DEV_URL: options.devUrl } : process.env,
+    env: {
+      ...process.env,
+      ...(options.devUrl && { RSFX_DEV_URL: options.devUrl }),
+      ...(options.net && { RSFX_NET: options.net }),
+    },
   });
   const pending = new Map<
     number,
@@ -65,7 +79,8 @@ export const startTauri = async (options: {
       if ("callback" in line) {
         const internals = (globalThis as unknown as { __TAURI_INTERNALS__: Internals })
           .__TAURI_INTERNALS__;
-        return internals.runCallback(line.callback, { message: line.message, index: line.index });
+        const message = "raw" in line ? new Uint8Array(line.raw).buffer : line.message;
+        return internals.runCallback(line.callback, { message, index: line.index });
       }
       const call = pending.get(line.id);
       pending.delete(line.id);
@@ -73,17 +88,27 @@ export const startTauri = async (options: {
       else call?.reject(line.err);
     });
   });
-  const invoke = (webview: Webview, cmd: string, args: unknown) =>
+  const invoke = (webview: Webview, cmd: string, args: unknown, headers?: Record<string, string>) =>
     new Promise((resolve, reject) => {
       const id = nextId++;
       pending.set(id, { resolve, reject });
       // JSON turns a `Channel` into its `__CHANNEL__:<id>` reference, as Tauri's IPC does.
-      child.stdin.write(`${JSON.stringify({ id, webview, cmd, args })}\n`);
+      const body = args instanceof Uint8Array ? { raw: Array.from(args) } : { args };
+      child.stdin.write(`${JSON.stringify({ id, webview, cmd, headers, ...body })}\n`);
     });
   if (options.ipc) {
     Object.assign(globalThis, { window: globalThis });
-    mockIPC((cmd, args) => invoke("main", cmd, args));
+    mockIPC(() => undefined);
+    // `mockIPC` drops an invoke's headers, which carry a socket's id.
+    Object.assign((globalThis as unknown as { __TAURI_INTERNALS__: object }).__TAURI_INTERNALS__, {
+      invoke: (cmd: string, args: unknown, options?: { headers?: Record<string, string> }) =>
+        invoke("main", cmd, args, options?.headers),
+    });
   }
   await ready;
-  return { invoke, stop: () => child.kill() };
+  return {
+    invoke,
+    cut: () => child.stdin.write(`${JSON.stringify({ cut: true })}\n`),
+    stop: () => child.kill(),
+  };
 };

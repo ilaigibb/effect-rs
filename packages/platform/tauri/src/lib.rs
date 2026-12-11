@@ -14,6 +14,9 @@
 //! the same RPC is also served on a localhost websocket, so the dev URL works in a browser tab at
 //! the same time as the window. Files and images are served by the `rsfx` URI scheme.
 //!
+//! The page's `TauriSocket` is an Effect `Socket` to a byte stream the app opens here, with
+//! [`Builder::socket`], such as a tunnel to a server only Rust can reach ([`tauri_socket`]).
+//!
 //! It is its own Cargo workspace, so building rsfx never builds Tauri.
 
 #[cfg(debug_assertions)]
@@ -22,12 +25,17 @@ pub mod services;
 mod tauri_rpc_server;
 mod tauri_rpcs;
 mod tauri_services;
+mod tauri_socket;
+
+use std::future::Future;
 
 use rsfx::rpc::RpcServer;
 use tauri::Runtime;
 use tauri::plugin::Plugin;
+use tokio::io::{AsyncRead, AsyncWrite};
 
 pub use tauri_rpc_server::CallerWindow;
+pub use tauri_socket::SocketRequest;
 
 /// The dev server's port, unless [`Builder::dev_port`] moves it.
 pub const DEV_PORT: u16 = 1430;
@@ -43,6 +51,7 @@ pub struct Builder {
     dev_port: u16,
     single_instance: bool,
     deep_links: bool,
+    openers: tauri_socket::Openers,
 }
 
 impl Builder {
@@ -52,6 +61,7 @@ impl Builder {
             dev_port: DEV_PORT,
             single_instance: true,
             deep_links: true,
+            openers: Default::default(),
         }
     }
 
@@ -72,6 +82,32 @@ impl Builder {
     /// `AppEvents.deepLinks`. On by default.
     pub fn deep_links(mut self, enabled: bool) -> Self {
         self.deep_links = enabled;
+        self
+    }
+
+    /// Lets the page open `TauriSocket.make(name)` for any name whose first segment is `name`:
+    /// `open` gets the rest, and the window, and returns the stream the socket reads and writes.
+    /// Its error is the page's `SocketOpenError`.
+    ///
+    /// ```ignore
+    /// .socket("core", |request| async move { tunnel::connect(&request.path).await })
+    /// ```
+    pub fn socket<F, Fut, S, E>(mut self, name: &str, open: F) -> Self
+    where
+        F: Fn(SocketRequest) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<S, E>> + Send + 'static,
+        S: AsyncRead + AsyncWrite + Send + 'static,
+        E: std::fmt::Display,
+    {
+        self.openers.add(name, open);
+        self
+    }
+
+    /// The `host:port`s the page may reach over TCP with `TauriSocket.makeNet`. None by default.
+    pub fn net(mut self, hosts: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        for host in hosts {
+            self.openers.allow_net(host.into());
+        }
         self
     }
 

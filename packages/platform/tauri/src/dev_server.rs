@@ -1,6 +1,7 @@
 //! Debug builds only: the same RPC on a localhost websocket, so the dev URL works in a browser
-//! tab as in the window. `/app` and `/platform` are the two servers, and `/files/<secret>/<path>`
-//! stands in for the custom protocol.
+//! tab as in the window. `/app` and `/platform` are the two servers, `/socket?name=` a
+//! `TauriSocket` as binary messages, and `/files/<secret>/<path>` stands in for the custom
+//! protocol.
 //!
 //! Browsers apply no CORS to websockets, and these services read files, so a connection needs
 //! the dev page's exact origin and a secret made fresh each run. The secret reaches the tab
@@ -9,14 +10,19 @@
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use futures_util::StreamExt;
 use rsfx::http::http::{Request, Response, StatusCode, header};
-use rsfx::http::{Body, Handler, HttpServer, empty_response};
+use rsfx::http::{Body, Handler, HttpServer, WebSocketUpgrade, empty_response};
 use rsfx::rpc::{RpcSerialization, RpcServer};
+use rsfx::socket::{CloseEvent, Frame, Socket};
 use tauri::Url;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::services::file_server;
 use crate::tauri_rpc_server::annotations;
+use crate::tauri_socket::{Opened, Openers};
 
 /// Where the secret for the dev page on `page_port` waits for the Vite plugin, which reads the
 /// same path: `rsfx-dev/<page port>.json` in a folder only this user can read, the runtime
@@ -83,8 +89,8 @@ impl DevServer {
         self,
         listener: std::net::TcpListener,
         dev_url: &Url,
-        app: RpcServer,
-        platform: RpcServer,
+        (app, platform): (RpcServer, RpcServer),
+        openers: Arc<Openers>,
     ) {
         if let Some(page_port) = dev_url.port_or_known_default() {
             let file = handoff_file(page_port);
@@ -96,7 +102,7 @@ impl DevServer {
                 );
             }
         }
-        let handler = self.handler(app, platform);
+        let handler = self.handler(app, platform, openers);
         tauri::async_runtime::spawn(async move {
             let served = match tokio::net::TcpListener::from_std(listener) {
                 Ok(listener) => HttpServer::from_listener(listener).serve(handler).await,
@@ -108,11 +114,12 @@ impl DevServer {
         });
     }
 
-    fn handler(self, app: RpcServer, platform: RpcServer) -> impl Handler {
+    fn handler(self, app: RpcServer, platform: RpcServer, openers: Arc<Openers>) -> impl Handler {
         let app = app.websocket_handler(RpcSerialization::Json);
         let platform = platform.websocket_handler(RpcSerialization::Json);
         move |mut request: Request<Body>| {
             let (app, platform) = (app.clone(), platform.clone());
+            let openers = Arc::clone(&openers);
             let files = format!("/files/{}/", self.secret);
             let allowed = self.allowed(&request);
             async move {
@@ -132,6 +139,7 @@ impl DevServer {
                         request.extensions_mut().extend(annotations(None));
                         platform.call(request).await
                     }
+                    "/socket" => open_socket(&openers, request).await,
                     _ => empty_response(StatusCode::NOT_FOUND),
                 }
             }
@@ -151,6 +159,54 @@ impl DevServer {
         });
         origin && secret
     }
+}
+
+/// A `TauriSocket` in a tab. The opener runs before the upgrade, so its failure fails the open;
+/// a browser hides why, so the app's terminal shows it.
+async fn open_socket(openers: &Openers, mut request: Request<Body>) -> Response<Body> {
+    let Some(upgrade) = WebSocketUpgrade::from_request(&mut request) else {
+        return empty_response(StatusCode::BAD_REQUEST);
+    };
+    let query = Url::parse(&format!("http://127.0.0.1{}", request.uri())).ok();
+    let name = query.and_then(|url| {
+        url.query_pairs()
+            .find_map(|(key, value)| (key == "name").then(|| value.into_owned()))
+    });
+    match openers.open(&name.unwrap_or_default(), None).await {
+        Ok(stream) => upgrade.accept(move |socket| relay(socket, stream)),
+        Err(error) => {
+            eprintln!("{error}");
+            empty_response(StatusCode::NOT_FOUND)
+        }
+    }
+}
+
+/// Copies bytes both ways until either side ends, then drops both.
+async fn relay(socket: Socket, stream: Opened) {
+    let (mut frames, mut writer) = socket.split();
+    let (mut read, mut write) = tokio::io::split(stream);
+    let up = async {
+        while let Some(Ok(frame)) = frames.next().await {
+            let bytes = match &frame {
+                Frame::Binary(bytes) => &bytes[..],
+                Frame::Text(text) => text.as_bytes(),
+            };
+            if write.write_all(bytes).await.is_err() {
+                return;
+            }
+        }
+    };
+    let down = async {
+        let mut buffer = vec![0; 64 << 10];
+        while let Ok(length @ 1..) = read.read(&mut buffer).await {
+            let frame = Frame::Binary(buffer[..length].to_vec().into());
+            if writer.write(frame).await.is_err() {
+                return;
+            }
+        }
+        let _ = writer.close(CloseEvent::default()).await;
+    };
+    futures_util::future::select(std::pin::pin!(up), std::pin::pin!(down)).await;
 }
 
 async fn serve_file(path: String, request: Request<Body>) -> Response<Body> {
@@ -205,7 +261,7 @@ mod tests {
             .handle(|_: Ping, _| async { Ok(()) })
             .build()
             .unwrap();
-        let handler = dev.handler(server.clone(), server);
+        let handler = dev.handler(server.clone(), server, Arc::default());
         tokio::spawn(HttpServer::from_listener(listener).serve(handler));
         let page = Some("http://localhost:1420");
         let good = format!("/platform?secret={secret}");

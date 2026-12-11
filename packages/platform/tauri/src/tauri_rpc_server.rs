@@ -23,6 +23,7 @@ use tauri::{AppHandle, Manager, RunEvent, Runtime, State, Url, Webview};
 use crate::Builder;
 use crate::services::file_system::OpenFiles;
 use crate::tauri_services::{self, Hub, WithPlugins};
+use crate::tauri_socket::{self, Sockets};
 
 /// The label of the window a request came from, as [`RpcContext::client`] annotations. A dev
 /// browser tab's requests have none.
@@ -34,39 +35,96 @@ pub struct CallerWindow(pub String);
 pub(crate) struct Clients {
     app: RpcServer,
     platform: RpcServer,
-    next_id: AtomicU64,
-    open: Arc<Mutex<HashMap<u64, Client>>>,
+    open: Owned<Arc<Connection>>,
 }
 
-struct Client {
-    connection: Arc<Connection>,
+const CLOSED: &str = "the rsfx connection is closed";
+pub(crate) const NOT_APP_PAGE: &str = "rsfx serves the app's own pages only";
+
+/// What the pages opened, each kept by the webview that opened it, so another page finds
+/// nothing. Values drop outside the lock: dropping a connection interrupts its requests.
+pub(crate) struct Owned<T> {
+    next_id: AtomicU64,
+    open: Arc<Mutex<HashMap<u64, Entry<T>>>>,
+}
+
+struct Entry<T> {
+    value: T,
     webview: String,
     window: String,
 }
 
-const CLOSED: &str = "the rsfx connection is closed";
+impl<T> Default for Owned<T> {
+    fn default() -> Self {
+        Self {
+            next_id: AtomicU64::new(0),
+            open: Arc::default(),
+        }
+    }
+}
 
-impl Clients {
-    fn get(&self, id: u64, webview: &str) -> Result<Arc<Connection>, String> {
+impl<T: Clone> Owned<T> {
+    pub(crate) fn insert<R: Runtime>(&self, webview: &Webview<R>, value: T) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let entry = Entry {
+            value,
+            webview: webview.label().to_owned(),
+            window: webview.window().label().to_owned(),
+        };
+        self.open.lock().unwrap().insert(id, entry);
+        id
+    }
+
+    pub(crate) fn get(&self, id: u64, webview: &str) -> Option<T> {
         let open = self.open.lock().unwrap();
-        match open.get(&id) {
-            Some(client) if client.webview == webview => Ok(Arc::clone(&client.connection)),
-            _ => Err(CLOSED.to_owned()),
+        open.get(&id)
+            .filter(|entry| entry.webview == webview)
+            .map(|entry| entry.value.clone())
+    }
+
+    /// Removes `id`, if `webview` opened it.
+    pub(crate) fn remove(&self, id: u64, webview: &str) {
+        let removed = {
+            let mut open = self.open.lock().unwrap();
+            match open.get(&id) {
+                Some(entry) if entry.webview == webview => open.remove(&id),
+                _ => None,
+            }
+        };
+        drop(removed);
+    }
+
+    /// A handle that removes entries from a task that outlives the command.
+    pub(crate) fn remover(&self) -> impl Fn(u64) + Send + 'static
+    where
+        T: Send + 'static,
+    {
+        let open = Arc::clone(&self.open);
+        move |id| {
+            let removed = open.lock().unwrap().remove(&id);
+            drop(removed);
         }
     }
 
-    fn drop_where(&self, matches: impl Fn(&Client) -> bool) {
-        // Dropped outside the lock: a connection's drop interrupts its requests.
-        let dropped: Vec<Client> = {
+    fn drop_where(&self, matches: impl Fn(&Entry<T>) -> bool) {
+        let dropped: Vec<Entry<T>> = {
             let mut open = self.open.lock().unwrap();
             let ids: Vec<u64> = open
                 .iter()
-                .filter(|(_, client)| matches(client))
+                .filter(|(_, entry)| matches(entry))
                 .map(|(id, _)| *id)
                 .collect();
             ids.iter().filter_map(|id| open.remove(id)).collect()
         };
         drop(dropped);
+    }
+
+    pub(crate) fn drop_webview(&self, label: &str) {
+        self.drop_where(|entry| entry.webview == label);
+    }
+
+    pub(crate) fn drop_window(&self, label: &str) {
+        self.drop_where(|entry| entry.window == label);
     }
 }
 
@@ -103,9 +161,19 @@ pub(crate) fn plugin<R: Runtime>(builder: Builder) -> impl Plugin<R> {
         dev_port,
         single_instance,
         deep_links,
+        openers,
     } = builder;
+    let openers = Arc::new(openers);
     let rsfx = tauri::plugin::Builder::new("rsfx")
-        .invoke_handler(tauri::generate_handler![connect, send, disconnect])
+        .invoke_handler(tauri::generate_handler![
+            connect,
+            send,
+            disconnect,
+            tauri_socket::socket_open,
+            tauri_socket::socket_write,
+            tauri_socket::socket_ack,
+            tauri_socket::socket_close,
+        ])
         .register_asynchronous_uri_scheme_protocol(
             tauri_services::SCHEME,
             tauri_services::serve_file,
@@ -118,8 +186,7 @@ pub(crate) fn plugin<R: Runtime>(builder: Builder) -> impl Plugin<R> {
                     Ok((dev, listener)) => Some((dev, listener, url)),
                     Err(error) => {
                         eprintln!(
-                            "rsfx: cannot serve browser tabs on port {dev_port}: {error}. Fix: free the \
-                             port, or move it with Builder::dev_port"
+                            "rsfx: cannot serve browser tabs on port {dev_port}: {error}. Fix: free the                              port, or move it with Builder::dev_port"
                         );
                         None
                     }
@@ -137,14 +204,15 @@ pub(crate) fn plugin<R: Runtime>(builder: Builder) -> impl Plugin<R> {
             let platform = tauri_services::platform_server(app, Arc::clone(&hub));
             #[cfg(debug_assertions)]
             if let Some((dev, listener, url)) = dev {
-                dev.start(listener, &url, app_server.clone(), platform.clone());
+                let servers = (app_server.clone(), platform.clone());
+                dev.start(listener, &url, servers, Arc::clone(&openers));
             }
             app.manage(Clients {
                 app: app_server,
                 platform,
-                next_id: AtomicU64::new(0),
-                open: Arc::default(),
+                open: Owned::default(),
             });
+            app.manage(Sockets::new(openers));
             if deep_links {
                 tauri_services::listen_for_deep_links(app, &hub);
             }
@@ -153,16 +221,15 @@ pub(crate) fn plugin<R: Runtime>(builder: Builder) -> impl Plugin<R> {
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Started {
                 let label = webview.label();
-                webview
-                    .state::<Clients>()
-                    .drop_where(|client| client.webview == label);
+                webview.state::<Clients>().open.drop_webview(label);
+                webview.state::<Sockets>().open.drop_webview(label);
             }
         })
         .on_event(|app, event| {
             if let RunEvent::WindowEvent { label, event, .. } = event {
                 if let tauri::WindowEvent::Destroyed = event {
-                    app.state::<Clients>()
-                        .drop_where(|client| &client.window == label);
+                    app.state::<Clients>().open.drop_window(label);
+                    app.state::<Sockets>().open.drop_window(label);
                 }
                 app.state::<Arc<Hub>>().window_event(label, event);
             }
@@ -181,16 +248,16 @@ async fn connect<R: Runtime>(
 ) -> Result<u64, String> {
     let url = webview.url().map_err(|error| error.to_string())?;
     if !is_app_page(&app, &url) {
-        return Err("rsfx serves the app's own pages only".to_owned());
+        return Err(NOT_APP_PAGE.to_owned());
     }
     let window = webview.window().label().to_owned();
     let (server, annotations) = match server.as_str() {
         "app" => {
             let mut annotations = Extensions::new();
-            annotations.insert(CallerWindow(window.clone()));
+            annotations.insert(CallerWindow(window));
             (&clients.app, annotations)
         }
-        "platform" => (&clients.platform, annotations(Some(window.clone()))),
+        "platform" => (&clients.platform, annotations(Some(window))),
         other => return Err(format!("no rsfx server named {other}")),
     };
     let (connection, mut outbox) = server.connect(ConnectionOptions {
@@ -199,24 +266,14 @@ async fn connect<R: Runtime>(
         headers: Vec::new(),
         annotations,
     });
-    let id = clients.next_id.fetch_add(1, Ordering::Relaxed);
-    clients.open.lock().unwrap().insert(
-        id,
-        Client {
-            connection: Arc::new(connection),
-            webview: webview.label().to_owned(),
-            window,
-        },
-    );
-    let open = Arc::clone(&clients.open);
+    let id = clients.open.insert(&webview, Arc::new(connection));
+    let remove = clients.open.remover();
     tauri::async_runtime::spawn(async move {
         while let Some(outgoing) = outbox.recv().await {
             if let Outgoing::Message(message) = outgoing
                 && channel.send(message).is_err()
             {
-                let client = open.lock().unwrap().remove(&id);
-                drop(client);
-                return;
+                return remove(id);
             }
         }
     });
@@ -231,10 +288,10 @@ async fn send<R: Runtime>(
     id: u64,
     messages: Vec<Value>,
 ) -> Result<(), String> {
-    let connection = clients.get(id, webview.label())?;
+    let connection = clients.open.get(id, webview.label()).ok_or(CLOSED)?;
     for message in messages {
         if connection.receive(message).is_break() {
-            clients.drop_where(|client| Arc::ptr_eq(&client.connection, &connection));
+            clients.open.remove(id, webview.label());
             return Err(CLOSED.to_owned());
         }
     }
@@ -247,14 +304,6 @@ async fn disconnect<R: Runtime>(
     clients: State<'_, Clients>,
     id: u64,
 ) -> Result<(), String> {
-    let label = webview.label();
-    let client = {
-        let mut open = clients.open.lock().unwrap();
-        match open.get(&id) {
-            Some(client) if client.webview == label => open.remove(&id),
-            _ => None,
-        }
-    };
-    drop(client);
+    clients.open.remove(id, webview.label());
     Ok(())
 }

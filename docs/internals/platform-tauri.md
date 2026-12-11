@@ -8,6 +8,14 @@ Everything between the page and Rust is Effect RPC: the `connect`, `send` and `d
 
 A connection belongs to the webview that opened it, and only the app's own pages connect. Without these, a page could drive another window's connection, and a window showing an outside site, such as a sign-in page, would reach the app's Rust.
 
+## Sockets carry raw bytes
+
+`TauriSocket` is an Effect `Socket` to a byte stream the app's Rust opens, so a page can reach what only Rust can, such as Amberite's tunnel to a Core, with a plain `RpcClient`. The page names a stream and Rust picks the opener by the name's first segment; it cannot name anything Rust did not register, and `net` reaches only the hosts the app lists.
+
+Bytes never cross as JSON. Rust sends them down a Tauri `Channel` as raw bodies, which reach the page as ArrayBuffers, and ends the stream with one JSON message. The page writes raw `invoke` bodies with the socket's id in a header, and keeps one write in flight, because separate invokes can finish out of order. A socket follows a connection's ownership rules: its webview's alone, opened only by app pages, and closed on page load or window destroy.
+
+A `Channel` has no backpressure, so without flow control a fast remote fills the page's memory. Rust takes credit per byte read from a 1 MiB window before sending, and the page gives it back with `socket_ack` once its reader has taken everything that arrived. That moment is the `pull` of a `ReadableStream` with no high-water mark, which runs only when the reader waits on an empty queue. The dev tab's websocket has no flow control: a browser reads all it gets.
+
 ## The platform RPCs are a wire, written twice
 
 The platform's RPC group is TypeScript in [`internal/tauriRpcs.ts`](../../packages/platform/tauri/src/internal/tauriRpcs.ts) and Rust by hand in [`tauri_rpcs.rs`](../../packages/platform/tauri/src/tauri_rpcs.rs). `import!` can't generate it: rsfx generates only the imports of the app's own workspace, and the plugin is a dependency. So it is treated like `rsfx::rpc`'s messages: internal on both sides, never seen by users, and held together by tests that run Effect's `NodeFileSystem` and `FetchHttpClient` and the window's on the same programs. Once rsfx can ship a library's imports, it should be imported instead.

@@ -2,7 +2,7 @@
 // Tauri window it is Tauri's IPC: batches of messages up in `invoke` calls, one in flight at a
 // time so they arrive in order, and replies down a Tauri `Channel`, which keeps theirs. A dev
 // browser tab has no IPC, so the same messages go over the plugin's dev websocket instead.
-// `TauriServices.layer` picks the carrier once, at startup.
+// `TauriServices.layer` picks the carrier once, at startup, with `carrier`.
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { Context, Effect, Layer, Queue, Schema } from "effect";
 import { RpcClient, RpcClientError, type RpcMessage, RpcSerialization } from "effect/rpc";
@@ -15,6 +15,27 @@ export type Server = "app" | "platform";
 export type Carrier =
   | { readonly _tag: "Ipc" }
   | { readonly _tag: "DevSocket"; readonly port: number; readonly secret: string };
+
+declare global {
+  /** Set in a dev browser tab by `@rsfx/platform-tauri/vite`. */
+  var __RSFX_DEV__: { readonly port: number; readonly secret: string } | undefined;
+}
+
+/**
+ * The one place the carrier is chosen: Tauri's IPC in the window, else the dev websocket whose
+ * port and secret the dev server put in the page.
+ */
+export const carrier = Effect.suspend((): Effect.Effect<Carrier> => {
+  if ("__TAURI_INTERNALS__" in globalThis) return Effect.succeed({ _tag: "Ipc" });
+  const dev = globalThis.__RSFX_DEV__;
+  if (dev) return Effect.succeed({ _tag: "DevSocket", port: dev.port, secret: dev.secret });
+  return Effect.die(
+    new Error(
+      "rsfx: this page is outside the Tauri window, and no dev server gave it the app's secret. " +
+        "Fix: add rsfxTauri() from @rsfx/platform-tauri/vite to vite.config's plugins, and start the app in dev",
+    ),
+  );
+});
 
 export class CurrentCarrier extends Context.Service<CurrentCarrier, Carrier>()(
   "@rsfx/platform-tauri/TauriRpcClient/CurrentCarrier",

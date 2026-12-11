@@ -31,8 +31,12 @@ services runs in the app's Rust process: HTTP on reqwest, files on tokio, and
 dialogs, opening, deep links and second launches through the Rust APIs of
 Tauri's official plugins. The page never calls a Tauri plugin's JavaScript.
 
-Not yet: mobile, file watching, and bytes as binary. Files and HTTP bodies cross
-as base64 inside JSON.
+`TauriSocket` is not in the layer: like `NodeSocket.layerNet`, a socket is per
+target. It reaches byte streams the app's Rust opens, so the page can talk to a
+server only Rust can reach with a plain `RpcClient`.
+
+Not yet: mobile, and file watching. Files and HTTP bodies cross as base64 inside
+JSON; only sockets carry raw bytes.
 
 ## The app's Rust
 
@@ -46,7 +50,7 @@ use std::time::Duration;
 use futures_util::stream;
 use rsfx::import;
 use rsfx::rpc::{RpcContext, RpcServer};
-use rsfx_platform_tauri::CallerWindow;
+use rsfx_platform_tauri::{CallerWindow, SocketRequest};
 
 import!({ SampleRpcs } from "@rsfx/platform-tauri-sample/contract");
 
@@ -84,6 +88,13 @@ fn main() {
         .dev_port(1430)
         // A second launch hands its arguments to this one, as `AppEvents.openedAgain`.
         .single_instance(true)
+        // `TauriSocket.make("core/3")` in the page opens this, with the path "3". Any tokio byte
+        // stream works, such as a TLS tunnel to a server only Rust can reach.
+        .socket("core", |request: SocketRequest| async move {
+            tokio::net::TcpStream::connect(format!("core-{}.internal:7000", request.path)).await
+        })
+        // The `host:port`s `TauriSocket.makeNet` may reach. None by default.
+        .net(["example.com:443"])
         .build();
     tauri::Builder::default()
         .plugin(rsfx)
@@ -143,6 +154,37 @@ program.pipe(
   Effect.provide(AppRust.layer.pipe(Layer.provideMerge(TauriServices.layer))),
   Effect.runFork,
 );
+```
+
+## Sockets to what only Rust reaches
+
+`TauriSocket` is an Effect `Socket` to a byte stream the app's Rust opens with
+`Builder::socket`, such as a tunnel to a server the page can't reach itself. An `RpcClient`
+over it is an ordinary Effect client, so a web build swaps the transport by changing only the
+layer. Bytes cross as binary, and Rust stops reading once 1 MiB waits unread in the page.
+
+```ts
+import { TauriSocket } from "@rsfx/platform-tauri";
+import { SampleRpcs } from "@rsfx/platform-tauri-sample/contract";
+import { Effect, Layer } from "effect";
+import { RpcClient, RpcSerialization } from "effect/rpc";
+
+// The opener Rust registered as "core" gets "3", and the calling window.
+const coreProtocol = (core: number) =>
+  RpcClient.layerProtocolSocket({ retryTransientErrors: true }).pipe(
+    // Each read opens a new stream, so the client reconnects when one drops.
+    Layer.provide(TauriSocket.layer(`core/${core}`)),
+    // A byte stream has no messages of its own, so the serialization frames them.
+    Layer.provide(RpcSerialization.layerNdjson),
+  );
+
+export const greetCore = Effect.gen(function* () {
+  const core = yield* RpcClient.make(SampleRpcs);
+  return yield* core.Greet({ name: "page" });
+}).pipe(Effect.scoped, Effect.provide(coreProtocol(3)));
+
+// TCP from Rust, as `NodeSocket.layerNet`, to a `host:port` the app lists with `Builder::net`.
+export const exampleCom = TauriSocket.layerNet({ host: "example.com", port: 443 });
 ```
 
 ## More examples

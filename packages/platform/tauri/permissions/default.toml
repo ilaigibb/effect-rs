@@ -1,8 +1,13 @@
 [default]
 description = "Lets the app's own pages reach its Rust through rsfx."
-permissions = ["allow-rpc"]
+permissions = ["allow-rpc", "allow-sockets"]
 
 [[permission]]
 identifier = "allow-rpc"
 description = "Allows the commands that carry RPC messages between a page and the app's Rust."
 commands.allow = ["connect", "send", "disconnect"]
+
+[[permission]]
+identifier = "allow-sockets"
+description = "Allows the commands that carry a TauriSocket's bytes to the streams the app's Rust opens."
+commands.allow = ["socket_open", "socket_write", "socket_ack", "socket_close"]
