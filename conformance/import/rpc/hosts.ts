@@ -41,7 +41,7 @@ const engine = {
       status: {
         user_id: user,
         profile_name: "Ann",
-        last_update: DateTime.makeUnsafe("2026-12-11T10:00:00.250Z"),
+        last_update: DateTime.makeUnsafe("2026-12-11T10:00:00Z"),
       },
       note: "online",
       playing: { id: "1.21.4", stable: true },

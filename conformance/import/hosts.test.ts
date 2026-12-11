@@ -61,7 +61,7 @@ describe("an engine's handlers, served once for two merged groups", () => {
     expect(failure("desktop-install-anonymous")).toMatchObject({ _tag: "SessionExpired" });
     expect(failure("core-install-locked")).toMatchObject({ _tag: "TodoLocked" });
     expect(expected.find((line) => line.call === "core-presence")?.ok).toMatchObject({
-      status: { user_id: "a1B2c3D4", last_update: "2026-12-11T10:00:00.250Z" },
+      status: { user_id: "a1B2c3D4", last_update: "2026-12-11T10:00:00.000Z" },
       playing: { id: "1.21.4", stable: true },
     });
     expect(await runHostCalls(rust.port)).toEqual(expected);

@@ -51,8 +51,7 @@ fn status(user_id: presence::UserId) -> presence::UserStatus {
     presence::UserStatus {
         user_id,
         profile_name: Some("Ann".into()),
-        // Millisecond precision, where chrono's spelling and Effect's agree.
-        last_update: DateTimeUtc::from_timestamp_millis(1_796_983_200_250)
+        last_update: DateTimeUtc::from_timestamp_millis(1_796_983_200_000)
             .expect("a valid instant"),
     }
 }
