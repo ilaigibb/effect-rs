@@ -13,6 +13,7 @@ rsfx = { workspace = true, features = ["sql-sqlite"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
 
 [dev-dependencies]
+chrono = { version = "0.4", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 rsfx = { workspace = true, features = ["derive", "rpc"] }
 serde = { workspace = true, features = ["derive"] }
