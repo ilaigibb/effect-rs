@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crate::{Config, Crate, Import};
+use crate::{Config, Crate, Import, find_imports};
 
 impl Config {
     /// The packages imported by the Rust sources under `root` (when cargo's workspace is known) and
@@ -47,8 +47,9 @@ impl Config {
         let mut packages = BTreeSet::new();
         let mut missing = BTreeSet::new();
         for (from, specifier) in wanted {
-            match package_dir(&specifier, &from) {
-                Some(directory) => {
+            // A relative path counts only while it leads to a file: a request outlives its typo.
+            match import_target(&specifier, &from) {
+                Some((directory, _)) => {
                     packages.insert(directory);
                 }
                 // A relative path that leads nowhere is the macro's error, at its import line.
@@ -136,7 +137,8 @@ fn crates_of(metadata: &serde_json::Value) -> Vec<Crate> {
             continue;
         };
         let dir = real(dir).unwrap_or_else(|| dir.to_path_buf());
-        let dependencies = |dev: bool| -> BTreeSet<String> {
+        // Each dependency as its code names it, and its own crate name.
+        let dependencies = |dev: bool| -> Vec<(String, String)> {
             let list = package["dependencies"]
                 .as_array()
                 .cloned()
@@ -148,18 +150,20 @@ fn crates_of(metadata: &serde_json::Value) -> Vec<Crate> {
                     Some(_) => false,
                 })
                 .filter_map(|dependency| {
-                    if let Some(rename) = dependency["rename"].as_str() {
-                        return Some(crate_name(rename));
-                    }
                     let name = dependency["name"].as_str()?;
-                    Some(
-                        libraries
-                            .get(name)
-                            .cloned()
-                            .unwrap_or_else(|| crate_name(name)),
-                    )
+                    let own = libraries
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| crate_name(name));
+                    let named = dependency["rename"]
+                        .as_str()
+                        .map_or_else(|| own.clone(), crate_name);
+                    Some((named, own))
                 })
                 .collect()
+        };
+        let Some(package_name) = package["name"].as_str() else {
+            continue;
         };
         let library = package["name"]
             .as_str()
@@ -195,16 +199,26 @@ fn crates_of(metadata: &serde_json::Value) -> Vec<Crate> {
             let dev = kinds
                 .iter()
                 .any(|kind| matches!(*kind, "test" | "bench" | "example"));
-            let mut names = dependencies(dev);
+            let dependencies = dependencies(dev);
+            let mut names: BTreeSet<String> = dependencies
+                .iter()
+                .map(|(named, _)| named.clone())
+                .collect();
             if let (false, Some(library)) = (lib, library) {
                 names.insert(library.clone());
             }
             crates.push(Crate {
                 name: crate_name(name),
+                package: package_name.to_string(),
                 dir: dir.clone(),
                 root: root.join("/"),
                 lib,
                 names,
+                renamed: dependencies
+                    .into_iter()
+                    .filter(|(named, own)| named != own)
+                    .map(|(named, own)| (own, named))
+                    .collect(),
                 root_import: false,
             });
         }
@@ -484,87 +498,9 @@ fn workspace_rust_files(root: &Path) -> Vec<PathBuf> {
     files
 }
 
-pub struct FoundImport {
-    pub line: usize,
-    /// Written `import!` rather than `rsfx::import!`.
-    pub bare: bool,
-    pub names: Vec<String>,
-    pub specifier: String,
-}
-
-/// `import!({ A, B as C } from "spec")` calls in Rust source, found by text.
-pub fn find_imports(text: &str) -> Vec<FoundImport> {
-    let mut found = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("import!") {
-        let offset = text.len() - rest.len() + at;
-        let bare = !text[..offset].ends_with("::");
-        rest = &rest[at + "import!".len()..];
-        let line_start = text[..offset].rfind('\n').map_or(0, |at| at + 1);
-        if text[line_start..offset].trim_start().starts_with("//") {
-            continue;
-        }
-        // `import!(` then `{`, with only whitespace between: anything else is prose or a string.
-        let Some(open) = rest
-            .trim_start()
-            .strip_prefix('(')
-            .and_then(|call| call.trim_start().strip_prefix('{'))
-            .map(|names| rest.len() - names.len() - 1)
-        else {
-            continue;
-        };
-        let Some(close) = rest[open..].find('}').map(|at| open + at) else {
-            break;
-        };
-        let after = rest[close + 1..].trim_start();
-        let Some(after) = after.strip_prefix("from") else {
-            continue;
-        };
-        let Some(start) = after.find('"') else {
-            continue;
-        };
-        let Some(end) = after[start + 1..].find('"') else {
-            continue;
-        };
-        let names = rest[open + 1..close]
-            .split(',')
-            .filter_map(|part| part.split_whitespace().next())
-            .map(str::to_string)
-            .collect();
-        found.push(FoundImport {
-            line: text[..offset].matches('\n').count() + 1,
-            bare,
-            names,
-            specifier: after[start + 1..start + 1 + end].to_string(),
-        });
-    }
-    found
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn finds_import_calls_in_source() {
-        let text = "//! import!({ Doc } from \"x\");\nuse x;\n\nimport!({ Todo, TodoId as Id } from \"@acme/contracts\");\nrsfx::import!({ A }\n  from \"../a.ts\");\nfail(\"`import!` needs {braces}\");";
-        let found = find_imports(text);
-        assert_eq!(found.len(), 2);
-        assert_eq!(
-            (
-                found[0].line,
-                found[0].names.clone(),
-                found[0].specifier.as_str()
-            ),
-            (
-                4,
-                vec!["Todo".to_string(), "TodoId".to_string()],
-                "@acme/contracts"
-            )
-        );
-        assert_eq!((found[1].line, found[1].specifier.as_str()), (5, "../a.ts"));
-        assert!(found[0].bare && !found[1].bare);
-    }
 
     #[test]
     fn each_target_names_its_dependencies_and_its_library() {
@@ -615,6 +551,15 @@ mod tests {
                 ),
                 ("app", "src/main.rs", false, vec!["theseus_engine"]),
             ]
+        );
+        // A rename is kept by its own crate name, which generated code would name.
+        assert_eq!(
+            crates[1].renamed.get("meta").map(String::as_str),
+            Some("manifest")
+        );
+        assert_eq!(
+            (crates[1].package.as_str(), crates[2].package.as_str()),
+            ("theseus-engine", "app")
         );
     }
 

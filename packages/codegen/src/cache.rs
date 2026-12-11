@@ -1,7 +1,7 @@
 //! The cache under `target/rsfx/`: what Node last reported about the imported packages, keyed by
 //! a hash of every file it read. Node runs only when that hash changes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -29,6 +29,8 @@ pub struct Config {
 #[derive(Clone, Debug)]
 pub struct Crate {
     pub name: String,
+    /// Its package's name, which with `root` tells it from every other crate of the workspace.
+    pub package: String,
     /// The package's directory.
     pub dir: PathBuf,
     /// The root file, from `dir`, as `src/lib.rs`.
@@ -37,8 +39,19 @@ pub struct Crate {
     pub lib: bool,
     /// The crates its code can name: its dependencies, and its package's library.
     pub names: BTreeSet<String>,
+    /// Dependencies it renames, by their own crate name: generated code names neither.
+    pub renamed: BTreeMap<String, String>,
     /// Whether its root file holds an `import!`.
     pub root_import: bool,
+}
+
+impl Crate {
+    /// The root file's path.
+    pub fn root_file(&self) -> PathBuf {
+        self.root
+            .split('/')
+            .fold(self.dir.clone(), |path, segment| path.join(segment))
+    }
 }
 
 /// One `import!` call.

@@ -10,6 +10,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::{Ident, LitStr, Token, braced};
 
 use crate::module_name::module_name;
+use crate::scan::find_imports;
 
 syn::custom_keyword!(from);
 
@@ -109,8 +110,8 @@ pub fn expand(input: TokenStream) -> TokenStream {
     quote!(#host #imports)
 }
 
-/// `::rsfx::__host!(crate "src/lib.rs")` from the first `import!` of each file: the `rsfx` crate
-/// answers the one in the crate's root file with the code this crate holds for others.
+/// `::rsfx::__host!("package" crate "src/lib.rs")` from the first `import!` of each file: the
+/// `rsfx` crate answers the one in the crate's root file with the code this crate holds.
 fn host_call(crate_dir: &Path) -> TokenStream {
     if !proc_macro::is_available() {
         return TokenStream::new();
@@ -122,11 +123,12 @@ fn host_call(crate_dir: &Path) -> TokenStream {
     let file = std::fs::canonicalize(&file).unwrap_or(file);
     let first = std::fs::read_to_string(&file)
         .ok()
-        .and_then(|text| first_import_line(&text));
+        .and_then(|text| Some(find_imports(&text).first()?.line));
     let crate_dir = std::fs::canonicalize(crate_dir).unwrap_or_else(|_| crate_dir.to_path_buf());
-    let (Some(first), Ok(relative), Ok(krate)) = (
+    let (Some(first), Ok(relative), Ok(package), Ok(krate)) = (
         first,
         file.strip_prefix(&crate_dir),
+        std::env::var("CARGO_PKG_NAME"),
         std::env::var("CARGO_CRATE_NAME"),
     ) else {
         return TokenStream::new();
@@ -139,17 +141,14 @@ fn host_call(crate_dir: &Path) -> TokenStream {
         .map(|component| component.as_os_str().to_string_lossy().into_owned())
         .collect();
     let relative = LitStr::new(&relative.join("/"), proc_macro2::Span::call_site());
+    let package = LitStr::new(&package, proc_macro2::Span::call_site());
     let krate = Ident::new(&krate, proc_macro2::Span::call_site());
-    quote!(::rsfx::__host!(#krate #relative);)
+    quote!(::rsfx::__host!(#package #krate #relative);)
 }
 
-/// The line of a file's first `import!(` call, as the build script finds it: not in a `//` comment.
-fn first_import_line(text: &str) -> Option<usize> {
-    text.lines().enumerate().find_map(|(index, line)| {
-        let at = line.find("import!")?;
-        let call = line[at + "import!".len()..].trim_start().starts_with('(');
-        (call && !line.trim_start().starts_with("//")).then_some(index + 1)
-    })
+/// Whether the file at `path` has an `import!`, as the build script finds them.
+fn has_import(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|text| !find_imports(&text).is_empty())
 }
 
 /// The module an imported RPC group brings its RPCs in (see [`module_name`]).
@@ -331,9 +330,9 @@ pub fn replan(input: TokenStream) -> TokenStream {
     }
 }
 
-/// `__root_import!("<root file>" "<requests file>" "<request>" "<crate>")`, from the first `import!`
-/// of a file that is not the root of a crate that holds code: nothing while the root file has an
-/// `import!` to bring that code, else a request, since the plan is stale.
+/// `__root_import!("<root file>" "<requests file>" "<request>" "<crate>")`, wherever code may name
+/// the code `crate` holds: in its other files, and in the crates that depend on it. Nothing while
+/// its root file has an `import!` to bring that code, else a request, since the plan is stale.
 pub fn root_import(input: TokenStream) -> TokenStream {
     let parser = |input: ParseStream| -> syn::Result<[LitStr; 4]> {
         Ok([
@@ -348,11 +347,7 @@ pub fn root_import(input: TokenStream) -> TokenStream {
         Err(error) => return error.to_compile_error(),
     };
     let root = PathBuf::from(root.value());
-    if std::fs::read_to_string(&root)
-        .ok()
-        .and_then(|text| first_import_line(&text))
-        .is_some()
-    {
+    if has_import(&root) {
         return TokenStream::new();
     }
     let message = match record(Path::new(&file.value()), &request.value()) {
@@ -369,26 +364,40 @@ pub fn root_import(input: TokenStream) -> TokenStream {
     syn::Error::new(proc_macro2::Span::call_site(), message).to_compile_error()
 }
 
-/// `__home_dependency!(krate name [planned importers] "<requests file>" "<request>" { uses })`:
-/// `uses` when the importing crate can name `krate`, the crate that holds `name`'s Rust code. Else
-/// a crate the build script did not plan for records a request, since planning it may move the
-/// code, and any other gets an error at `name` that says to depend on `krate`.
+/// `__home_dependency!(krate name [planned importers] [renaming crates] "<root file>"
+/// "<requests file>" "<request>" { uses })`: `uses` when the importing crate can name `krate`, the
+/// crate that defines `name`'s Rust item, and `krate`'s root file (if it holds generated code)
+/// still brings it. A crate that renames `krate` gets an error that says not to, since generated
+/// code names it by its own name. Else a crate the build script did not plan for, or one whose
+/// `krate` no longer brings its code, records a request, since the plan is stale, and any other
+/// gets an error at `name` that says to depend on `krate`.
 pub fn home_dependency(input: TokenStream) -> TokenStream {
-    type Parsed = (Ident, Ident, Vec<Ident>, LitStr, LitStr, TokenStream);
+    type Parsed = (
+        Ident,
+        Ident,
+        Vec<Ident>,
+        Vec<Ident>,
+        [LitStr; 3],
+        TokenStream,
+    );
     let parser = |input: ParseStream| -> syn::Result<Parsed> {
         let (krate, name) = (input.parse()?, input.parse()?);
-        let planned;
-        syn::bracketed!(planned in input);
-        let mut importers = Vec::new();
-        while !planned.is_empty() {
-            importers.push(planned.parse()?);
-        }
-        let (file, request) = (input.parse()?, input.parse()?);
+        let idents = |input: ParseStream| -> syn::Result<Vec<Ident>> {
+            let list;
+            syn::bracketed!(list in input);
+            let mut idents = Vec::new();
+            while !list.is_empty() {
+                idents.push(list.parse()?);
+            }
+            Ok(idents)
+        };
+        let (planned, renaming) = (idents(input)?, idents(input)?);
+        let strings = [input.parse()?, input.parse()?, input.parse()?];
         let uses;
         braced!(uses in input);
-        Ok((krate, name, importers, file, request, uses.parse()?))
+        Ok((krate, name, planned, renaming, strings, uses.parse()?))
     };
-    let (krate, name, planned, file, request, uses) =
+    let (krate, name, planned, renaming, [root, file, request], uses) =
         match syn::parse::Parser::parse2(parser, input) {
             Ok(parsed) => parsed,
             Err(error) => return error.to_compile_error(),
@@ -398,9 +407,29 @@ pub fn home_dependency(input: TokenStream) -> TokenStream {
     let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
         .map(|dir| PathBuf::from(dir).join("Cargo.toml"))
         .unwrap_or_default();
-    let manifest_text = std::fs::read_to_string(&manifest).unwrap_or_default();
-    if here == krate || depends_on(&manifest_text, &krate) {
+    if here == krate {
         return uses;
+    }
+    if renaming.iter().any(|renamer| *renamer == here) {
+        let message = format!(
+            "`{name}` lives in the Rust crate `{krate}`, which {} renames, and rsfx names a crate by its own name. Fix: depend on `{krate}` without renaming it",
+            manifest.display()
+        );
+        return syn::Error::new(name.span(), message).to_compile_error();
+    }
+    let root = root.value();
+    let manifest_text = std::fs::read_to_string(&manifest).unwrap_or_default();
+    if depends_on(&manifest_text, &krate) {
+        if root.is_empty() || has_import(Path::new(&root)) {
+            return uses;
+        }
+        let message = match record(Path::new(&file.value()), &request.value()) {
+            Ok(()) => format!(
+                "{root} has no `import!` now to bring the Rust code `{krate}` holds, which rsfx plans for again on the next build. Fix: build again"
+            ),
+            Err(error) => format!("{root} lost its `import!`, and recording it failed: {error}"),
+        };
+        return syn::Error::new(name.span(), message).to_compile_error();
     }
     // A Rust type's own crate plans nothing: its importers must depend on it.
     let message = if planned.is_empty() || planned.iter().any(|importer| *importer == here) {

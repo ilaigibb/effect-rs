@@ -35,6 +35,8 @@ pub fn derive_schema(input: proc_macro::TokenStream) -> proc_macro::TokenStream 
 
 mod import;
 mod module_name;
+#[allow(dead_code)]
+mod scan;
 
 /// Imports TypeScript contracts into Rust: `import!({ Todo, TodoRpcs } from "@acme/contracts/todos")`.
 /// See the `rsfx` crate.

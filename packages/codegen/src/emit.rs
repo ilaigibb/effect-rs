@@ -56,14 +56,23 @@ pub struct Exported {
     pub at: Option<String>,
     /// For an RPC group at `at`: the module of its RPCs there.
     pub module: Option<String>,
-    /// The crate at `at`, which an importing crate must name, and the importers the plan made it
-    /// for. A Rust type's own crate has none.
-    pub host: Option<(String, Vec<String>)>,
+    /// The crate at `at`, which an importing crate must name.
+    pub host: Option<Home>,
     /// It names Rust types and no crate imports it, so nothing holds its Rust code yet.
     pub unplanned: bool,
     /// No crate could hold its Rust code. That depends on what imports it, so importing it asks the
     /// build script to plan again.
     pub replan: bool,
+}
+
+/// The crate that defines an export's Rust item, other than `rsfx`.
+#[derive(Debug)]
+pub struct Home {
+    pub krate: String,
+    /// The importers the plan made it for. A Rust type's own crate has none.
+    pub planned: Vec<String>,
+    /// The root file that brings the generated code it holds. A Rust type's own crate has none.
+    pub root: Option<PathBuf>,
 }
 
 /// The generated code a crate holds because it names Rust types that `rsfx` cannot name. The
@@ -435,12 +444,13 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         }
     }
 
-    // A file's module for the code that lives `at`, as code that lives `from` names it.
+    // A file's module for the code that lives `at`, as code that lives `from` names it. Only a
+    // binary or a test itself names the code it holds, as nothing depends on it.
     let module_in = |file: usize, at: &Option<usize>, from: &Option<usize>| {
         let root = match (at, from) {
             (None, None) => "crate::__files".to_string(),
             (None, Some(_)) => "::rsfx::__files".to_string(),
-            (Some(_), _) if at == from => "crate::__rsfx".to_string(),
+            (Some(krate), _) if at == from || !crates[*krate].lib => "crate::__rsfx".to_string(),
             (Some(krate), _) => format!("::{}::__rsfx", crates[*krate].name),
         };
         format!("{root}::{}", modules[file].join("::"))
@@ -652,7 +662,11 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     unusable_rpcs: Vec::new(),
                     at: Some(format!("::{module}")),
                     module: None,
-                    host: Some((krate.to_string(), Vec::new())),
+                    host: Some(Home {
+                        krate: krate.to_string(),
+                        planned: Vec::new(),
+                        root: None,
+                    }),
                     unplanned: false,
                     replan: false,
                 });
@@ -691,7 +705,11 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     Some(module_in(entry.home, at, &None)),
                     Some(module_name(&entry.name)),
                     own.clone(),
-                    Some((crates[*krate].name.clone(), importers(*item))),
+                    Some(Home {
+                        krate: crates[*krate].name.clone(),
+                        planned: importers(*item),
+                        root: Some(crates[*krate].root_file()),
+                    }),
                 ),
             };
             let content = sections.entry(*at).or_default();
@@ -808,7 +826,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             };
             // `_` starts no npm package name, so no package folder takes this one.
             let folder = crates[krate].root.trim_end_matches(".rs").split('/').fold(
-                cache.join("_crates").join(&crates[krate].name),
+                cache.join("_crates").join(&crates[krate].package),
                 |path, segment| path.join(segment),
             );
             hosted_files.entry(krate).or_default().push(HostedFile {
@@ -906,6 +924,7 @@ fn lib_source(
     };
     let error = |message: &str| format!("::core::compile_error!({message:?});");
     let requests = crate::requests_file(&config.cache).display().to_string();
+    let crates: &[Crate] = config.crates.as_deref().unwrap_or_default();
     // An RPC group brings the module of its RPCs along, named after the alias (`$module`). A
     // name that cannot be used in Rust imports its placeholder, which fails where it is used.
     let uses_of = |file: &RustFile, path: &str, export: &Exported| match &export.item {
@@ -923,12 +942,26 @@ fn lib_source(
                     .unwrap_or_else(|| module_name(&export.name));
                 let _ = write!(uses, " use {path}::{module} as $module;");
             }
-            // Code in another crate: only a crate that depends on it can name it.
+            // Code in another crate: only a crate that depends on it, by its own name, can name it.
             match &export.host {
-                Some((krate, planned)) => format!(
-                    "$crate::__home_dependency!({krate} $alias [{}] {requests:?} $request {{ {uses} }});",
-                    planned.join(" ")
-                ),
+                Some(home) => {
+                    let renamers: Vec<&str> = crates
+                        .iter()
+                        .filter(|krate| krate.renamed.contains_key(&home.krate))
+                        .map(|krate| krate.name.as_str())
+                        .collect();
+                    let root = home
+                        .root
+                        .as_ref()
+                        .map(|root| root.display().to_string())
+                        .unwrap_or_default();
+                    format!(
+                        "$crate::__home_dependency!({} $alias [{}] [{}] {root:?} {requests:?} $request {{ {uses} }});",
+                        home.krate,
+                        home.planned.join(" "),
+                        renamers.join(" ")
+                    )
+                }
                 None => uses,
             }
         }
@@ -1053,9 +1086,11 @@ fn lib_source(
     Ok(out)
 }
 
-/// `__host!(crate "file")`, which the first `import!` of each file expands: in each [`Hosted`]
-/// crate's root file, the code it holds. Elsewhere in that crate, if its root file has no
-/// `import!` to bring it, an error that says to add one.
+/// `__host!("package" crate "file")`, which the first `import!` of each file expands: in each
+/// [`Hosted`] crate's root file, the code it holds. Elsewhere in that crate, if its root file has
+/// no `import!` to bring it, an error that says to add one. A package and a root file name one
+/// crate, where two crates of the workspace can share a name. A library and a binary of one
+/// package can share one too, so their other files check both roots.
 fn host_macro(
     out: &mut String,
     config: &Config,
@@ -1064,16 +1099,29 @@ fn host_macro(
 ) -> Result<(), String> {
     let crates: &[Crate] = config.crates.as_deref().unwrap_or_default();
     let requests = crate::requests_file(&config.cache).display().to_string();
+    let request = |krate: &Crate| format!("{}\t#host\t{}", krate.dir.display(), krate.name);
+    // Whether the root file still has an `import!`, as the plan assumes: if not, the plan is stale.
+    let root_import = |krate: &Crate| {
+        format!(
+            "$crate::__root_import!({:?} {requests:?} {:?} {:?});",
+            krate.root_file().display().to_string(),
+            request(krate),
+            krate.name
+        )
+    };
     out.push_str("\n#[doc(hidden)]\n#[macro_export]\nmacro_rules! __host {\n");
+    // A crate's other files, by package and crate name, after every root file's arm.
+    let mut elsewhere: BTreeMap<(&str, &str), Vec<String>> = BTreeMap::new();
     for host in hosted {
         let krate = &crates[host.krate];
-        let (name, root) = (&krate.name, &krate.root);
-        let request = format!("{}\t#host\t{name}", krate.dir.display());
+        let (name, root, package) = (&krate.name, &krate.root, &krate.package);
+        let elsewhere = elsewhere.entry((package, name)).or_default();
         if !krate.root_import {
             // The root file gained an `import!` since the build script last ran.
             let _ = writeln!(
                 out,
-                "    ({name} {root:?}) => {{ $crate::__import_request!({requests:?} {request:?} {name:?}); }};"
+                "    ({package:?} {name} {root:?}) => {{ $crate::__import_request!({requests:?} {:?} {name:?}); }};",
+                request(krate)
             );
             let mut held: Vec<&str> = host
                 .files
@@ -1084,7 +1132,7 @@ fn host_macro(
                         .filter(|file| file.module == hosted.module)
                         .flat_map(|file| &file.exports)
                 })
-                .filter(|export| export.host.as_ref().is_some_and(|(at, _)| at == name))
+                .filter(|export| export.host.as_ref().is_some_and(|home| home.krate == *name))
                 .map(|export| export.name.as_str())
                 .collect();
             held.sort_unstable();
@@ -1096,10 +1144,7 @@ fn host_macro(
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-            let _ = writeln!(
-                out,
-                "    ({name} $file:literal) => {{ ::core::compile_error!({message:?}); }};"
-            );
+            elsewhere.push(format!("::core::compile_error!({message:?});"));
             continue;
         }
         let mut tree = Tree::default();
@@ -1108,31 +1153,39 @@ fn host_macro(
         }
         let mut body = String::new();
         tree.print(&mut body, 3);
-        // `::{name}` names the crate's own types and code from any of its files. A binary whose
-        // library has its name gets that library there instead.
-        let own_library = !krate.lib
-            && crates
-                .iter()
-                .any(|other| other.lib && other.name == *name && other.dir == krate.dir);
-        let alias = match own_library {
-            true => String::new(),
-            false => format!("        extern crate self as {name};\n"),
+        // `::{name}` names a library's own code from any of its files, as its dependents do. A
+        // binary or a test names its own as `crate::__rsfx`.
+        let alias = match krate.lib {
+            true => format!("        extern crate self as {name};\n"),
+            false => String::new(),
         };
+        // The libraries it depends on whose code its own may name must still bring theirs.
+        let held_below: String = hosted
+            .iter()
+            .map(|other| &crates[other.krate])
+            .filter(|other| {
+                other.lib
+                    && other.root_import
+                    && other.name != *name
+                    && krate.names.contains(&other.name)
+            })
+            .map(|other| format!("        {}\n", root_import(other)))
+            .collect();
         let message = format!(
             "the first `import!` in {root} brings the Rust code `{name}` holds for its imports, so it must be outside any `mod`. Fix: move it to the top of {root}"
         );
         let _ = writeln!(
             out,
-            "    ({name} {root:?}) => {{\n{alias}        #[doc(hidden)]\n        #[allow(missing_docs, unreachable_pub, unused, clippy::all)]\n        pub mod __rsfx {{\n{body}        }}\n        const _: () = ::core::assert!(::rsfx::__is_root(::core::module_path!()), {message:?});\n    }};"
+            "    ({package:?} {name} {root:?}) => {{\n{alias}{held_below}        #[doc(hidden)]\n        #[allow(missing_docs, unreachable_pub, unused, clippy::all)]\n        pub mod __rsfx {{\n{body}        }}\n        const _: () = ::core::assert!(::rsfx::__is_root(::core::module_path!()), {message:?});\n    }};"
         );
         // The root file may have lost its `import!` since the build script last ran.
-        let root_file = root
-            .split('/')
-            .fold(krate.dir.clone(), |path, segment| path.join(segment));
+        elsewhere.push(root_import(krate));
+    }
+    for ((package, name), checks) in elsewhere {
         let _ = writeln!(
             out,
-            "    ({name} $file:literal) => {{ $crate::__root_import!({:?} {requests:?} {request:?} {name:?}); }};",
-            root_file.display().to_string()
+            "    ({package:?} {name} $file:literal) => {{ {} }};",
+            checks.join(" ")
         );
     }
     out.push_str("    ($($input:tt)*) => {};\n}\n");
@@ -1891,7 +1944,7 @@ fn plan(
             let mut seen = HashSet::new();
             let mut stack = vec![from];
             while let Some(at) = stack.pop() {
-                for name in &listed[at].names {
+                for name in listed[at].names.iter().chain(listed[at].renamed.keys()) {
                     if let Some(&library) = libraries.get(name.as_str())
                         && library != from
                         && seen.insert(library)
@@ -2034,6 +2087,20 @@ impl Planner<'_> {
             .copied()
             .filter(|&krate| needs.iter().all(|name| can_name(krate, name)))
             .collect();
+        // Generated code names a crate by its own name, which a renamed dependency hides.
+        let renamed = importers.iter().find_map(|&krate| {
+            needs.iter().find_map(|name| {
+                let alias = crates[krate].renamed.get(name)?;
+                Some((krate, name, alias))
+            })
+        });
+        if let (true, Some((krate, name, alias))) = (able.is_empty(), renamed) {
+            return failed(format!(
+                "its Rust code names the crate `{name}`, which `{}` renames `{alias}`, and rsfx names a crate by its own name. Fix: depend on `{name}` without renaming it in {}",
+                crates[krate].name,
+                crates[krate].dir.join("Cargo.toml").display()
+            ));
+        }
         if able.is_empty() {
             let first = *importers.first().unwrap_or(&0);
             return failed(format!(
@@ -2341,10 +2408,12 @@ mod tests {
     fn code_lives_in_the_lowest_importer_that_names_its_crates() {
         let krate = |name: &str, lib: bool, names: &[&str]| Crate {
             name: name.into(),
+            package: name.into(),
             dir: PathBuf::from(name),
             root: "src/lib.rs".into(),
             lib,
             names: names.iter().map(|name| name.to_string()).collect(),
+            renamed: Default::default(),
             root_import: true,
         };
         let crates = [
@@ -2352,6 +2421,10 @@ mod tests {
             krate("desktop", true, &["engine", "presence", "catalog"]),
             krate("core", false, &["engine", "presence", "catalog"]),
             krate("web", false, &[]),
+            Crate {
+                renamed: [("presence".to_string(), "status".to_string())].into(),
+                ..krate("app", false, &["engine", "status", "catalog"])
+            },
         ];
         let world = World::default();
         let (uses, importers) = (HashMap::new(), HashMap::new());
@@ -2360,6 +2433,7 @@ mod tests {
             HashSet::from([0]),
             HashSet::from([0]),
             HashSet::new(),
+            HashSet::from([0]),
         ];
         let planner = Planner {
             world: &world,
@@ -2386,6 +2460,12 @@ mod tests {
         assert!(
             reason(choose(&[3])).contains("Fix: add `catalog`, `presence` to [dependencies] in")
         );
+        // A crate that renames a crate the code names cannot hold it, but can use it from another.
+        assert!(
+            reason(choose(&[4]))
+                .contains("its Rust code names the crate `presence`, which `app` renames `status`")
+        );
+        assert!(matches!(choose(&[0, 4]), Placed::At(Some(0))));
         assert!(matches!(planner.choose(&needs, None), Placed::Unplanned));
         assert!(matches!(
             planner.choose(&BTreeSet::new(), None),

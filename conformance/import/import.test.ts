@@ -609,6 +609,103 @@ describe("a package imported after a build", () => {
   }, 600_000);
 });
 
+describe("code held by a crate that is not a library", () => {
+  /** Writes each `crates/<package>` file, and removes the packages when `run` ends. */
+  const withPackages = (files: Record<string, string>, run: () => void) => {
+    const lock = readFileSync(join(workspace, "Cargo.lock"), "utf8");
+    const packages = new Set(Object.keys(files).map((path) => path.split("/")[0]!));
+    try {
+      for (const [path, content] of Object.entries(files)) {
+        mkdirSync(join(workspace, "crates", path, ".."), { recursive: true });
+        writeFileSync(join(workspace, "crates", path), content);
+      }
+      run();
+    } finally {
+      for (const name of packages)
+        rmSync(join(workspace, "crates", name), { recursive: true, force: true });
+      writeFileSync(join(workspace, "Cargo.lock"), lock);
+    }
+  };
+  const manifest = (name: string, dependencies = "") =>
+    `[package]\nname = "${name}"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\nrsfx.workspace = true\nserde.workspace = true\n${dependencies}`;
+  // A Rust type of the package's own library, which its contract holds.
+  const ownType = (name: string) =>
+    `#[derive(Clone, Debug, PartialEq, rsfx::schema::Schema, serde::Serialize, serde::Deserialize)]\n#[serde(transparent)]\npub struct ${name}(pub String);\n`;
+  const contract = (crate: string, type: string, items: Record<string, string>) =>
+    `import * as Schema from "effect/Schema";\n\nexport const ${type} = Schema.String.annotate({ identifier: "${type}", "rsfx/rust": "${crate}::${type}" });\n` +
+    Object.entries(items)
+      .map(([name, fields]) => `export const ${name} = Schema.Struct({ ${fields} });\n`)
+      .join("");
+  const packageJson = (name: string) =>
+    `{ "name": "${name}", "type": "module", "exports": { ".": "./contract.ts" } }\n`;
+  // A new package's first build asks rsfx for it, and the next one plans it.
+  const build = (args: ReadonlyArray<string>) => {
+    const first = cargo(args);
+    return first.status === 0 ? first : cargo(args);
+  };
+
+  it("a binary beside a library of its name, and tests of one name in two packages, each use their own", () => {
+    const test = (item: string, type: string, crate: string) =>
+      `rsfx::import!({ ${item} } from "./contract.ts");\n\n#[test]\nfn holds_its_own_code() {\n    let value = ${item} { own: ${crate}::${type}("x".into()) };\n    assert_eq!(rsfx::schema::encode(&value).unwrap().to_string(), r#"{"own":"x"}"#);\n}\n`;
+    withPackages(
+      {
+        "held-a/Cargo.toml": manifest("held-a"),
+        "held-a/package.json": packageJson("held-a"),
+        "held-a/contract.ts": contract("held_a", "Weight", {
+          Parcel: "own: Weight",
+          Pallet: "own: Weight",
+        }),
+        "held-a/src/lib.rs": ownType("Weight"),
+        // Tauri's shape: the binary's `::held_a` is the library, not itself.
+        "held-a/src/main.rs": `rsfx::import!({ Parcel } from "./contract.ts");\n\nfn main() {\n    let parcel = Parcel { own: held_a::Weight("x".into()) };\n    println!("{}", rsfx::schema::encode(&parcel).unwrap());\n}\n`,
+        "held-a/tests/held.rs": test("Pallet", "Weight", "held_a"),
+        "held-b/Cargo.toml": manifest("held-b"),
+        "held-b/package.json": packageJson("held-b"),
+        "held-b/contract.ts": contract("held_b", "Volume", { Bin: "own: Volume" }),
+        "held-b/src/lib.rs": ownType("Volume"),
+        "held-b/tests/held.rs": test("Bin", "Volume", "held_b"),
+      },
+      () => {
+        const result = build(["test", "-p", "held-a", "-p", "held-b"]);
+        expect(result.stderr).not.toContain("error");
+        expect(result.status).toBe(0);
+        const binary = join(workspace, "target", "debug", `held-a${exe}`);
+        expect(execFileSync(binary, { encoding: "utf8" }).trim()).toBe('{"own":"x"}');
+      },
+    );
+  }, 600_000);
+
+  it("a library that stops importing gives up the code it held on the next build", () => {
+    withPackages(
+      {
+        "stale-lib/Cargo.toml": manifest("stale-lib"),
+        "stale-lib/package.json": packageJson("stale-lib"),
+        "stale-lib/contract.ts": contract("stale_lib", "Grade", {
+          Inner: "own: Grade",
+          Outer: "inner: Inner",
+        }),
+        "stale-lib/src/lib.rs": `${ownType("Grade")}\nrsfx::import!({ Inner } from "./contract.ts");\n\npub fn inner() -> Inner {\n    Inner { own: Grade("x".into()) }\n}\n`,
+        // `Outer` lives here, and its code names `Inner`, which the library holds.
+        "stale-bin/Cargo.toml": manifest("stale-bin", 'stale-lib = { path = "../stale-lib" }\n'),
+        "stale-bin/src/main.rs": `rsfx::import!({ Outer } from "../stale-lib/contract.ts");\n\nfn main() {\n    let _: Option<Outer> = None;\n}\n`,
+      },
+      () => {
+        expect(build(["build", "-p", "stale-bin"]).status).toBe(0);
+        // The library stops importing, so it holds `Inner` no longer: the binary holds both.
+        writeFileSync(join(workspace, "crates", "stale-lib", "src", "lib.rs"), ownType("Grade"));
+        const first = cargo(["build", "-p", "stale-bin", "--message-format", "short"]);
+        expect(first.status).not.toBe(0);
+        expect(first.stderr).toContain(
+          "has no `import!` now to bring the Rust code `stale_lib` holds, which rsfx plans for again on the next build. Fix: build again",
+        );
+        const second = cargo(["build", "-p", "stale-bin"]);
+        expect(second.stderr).not.toContain("error");
+        expect(second.status).toBe(0);
+      },
+    );
+  }, 600_000);
+});
+
 describe("a user crate depends on rsfx alone", () => {
   it("even when its name looks like one of rsfx's own crates", () => {
     const crate = join(workspace, "crates", "rsfx-app");
