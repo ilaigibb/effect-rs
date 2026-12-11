@@ -2,7 +2,7 @@
 //! tests that call the real Effect server.
 
 use rsfx::rpc::{rpc, rpc_group};
-use rsfx::schema::{DateTimeUtc, Schema};
+use rsfx::schema::DateTimeUtc;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34,8 +34,8 @@ pub struct Echo {
     pub message: String,
 }
 
-/// A derived type the handler returns as it is, never passing through `schema::encode`.
-#[derive(Debug, Clone, PartialEq, Schema, Serialize, Deserialize)]
+/// A serde type the handler returns as it is, never passing through `schema::encode`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Stamped {
     pub at: DateTimeUtc,
 }
