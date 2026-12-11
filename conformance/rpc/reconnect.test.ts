@@ -25,22 +25,14 @@ const outcome = (exit: Exit.Exit<unknown, unknown>): Outcome => {
   return { error: String(error) };
 };
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const server = createServer().listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      const port = typeof address === "object" && address ? address.port : 0;
-      server.close(() => resolve(port));
-    });
-  });
-
 /**
- * A proxy on `port` to the server on `target`. `kill` refuses new connections and cuts the open
+ * A proxy to the server on `target`, on a port the first `restart` picks. `kill` refuses new connections and cuts the open
  * ones, as the server's death would; `restart` accepts again. Restarting a server process takes as
  * long as it takes, and a restart that lands on a retry decides how many failed opens each client
  * counts, which sets every later retry.
  */
-const proxy = (port: number, target: number) => {
+const proxy = (target: number) => {
+  let port = 0;
   const sockets = new Set<NetSocket>();
   const server = createServer((socket) => {
     const upstream = connect(target, "127.0.0.1");
@@ -57,7 +49,14 @@ const proxy = (port: number, target: number) => {
     }
     socket.pipe(upstream).pipe(socket);
   });
-  const restart = () => new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const restart = () =>
+    new Promise<number>((resolve) =>
+      server.listen(port, "127.0.0.1", () => {
+        const address = server.address();
+        if (typeof address === "object" && address) port = address.port;
+        resolve(port);
+      }),
+    );
   const kill = () => {
     server.close();
     for (const socket of sockets) socket.destroy();
@@ -104,13 +103,14 @@ const startRust = async (serialization: SerializationName, url: string) => {
 
 const scenario = (serialization: SerializationName) =>
   Effect.gen(function* () {
-    const port = yield* Effect.promise(freePort);
     const server = yield* Effect.acquireRelease(
       Effect.promise(() => startServer("effect", serialization)),
       (server) => Effect.sync(server.stop),
     );
-    const link = proxy(port, server.port);
-    yield* Effect.acquireRelease(Effect.promise(link.restart), () => Effect.sync(link.kill));
+    const link = proxy(server.port);
+    const port = yield* Effect.acquireRelease(Effect.promise(link.restart), () =>
+      Effect.sync(link.kill),
+    );
     const url = `ws://127.0.0.1:${port}/rpc`;
     const rust = yield* Effect.acquireRelease(
       Effect.promise(() => startRust(serialization, url)),
