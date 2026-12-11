@@ -183,6 +183,7 @@ interface SchemaResult {
     failed: number;
     loneSurrogate: number;
     nonFinite: number;
+    beyondChrono: number;
     undefinedDropped: number;
     total: number;
   };
@@ -192,6 +193,7 @@ interface SchemaResult {
     rustStrict: number;
     nonFinite: number;
     informalDate: number;
+    beyondChrono: number;
     total: number;
   };
   document?: {
@@ -621,6 +623,19 @@ function crateName(repo: string): string {
   return `rsfx-eval-${repo.replaceAll(/[^\w-]/g, "-")}`;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** `json` with every UUID-shaped string and key in lowercase, as `uuid::Uuid` writes them. */
+function lowercaseUuids(json: Json): Json {
+  const lower = (text: string) => (UUID.test(text) ? text.toLowerCase() : text);
+  if (typeof json === "string") return lower(json);
+  if (Array.isArray(json)) return json.map(lowercaseUuids);
+  if (json === null || typeof json !== "object") return json;
+  return Object.fromEntries(
+    Object.entries(json).map(([key, value]) => [lower(key), lowercaseUuids(value)]),
+  );
+}
+
 /** `original` without the null-valued keys that `rust` does not have, at any depth. */
 function withoutNullKeysMissingIn(original: Json, rust: Json): Json {
   if (Array.isArray(original) && Array.isArray(rust))
@@ -644,6 +659,8 @@ function withoutNullKeysMissingIn(original: Json, rust: Json): Json {
 
 /** Serde reading Effect's "NaN"/"Infinity" into an `f64` that `rsfx::schema::number` does not cover. */
 const NON_FINITE = /string "(NaN|-?Infinity)", expected f64/;
+/** JavaScript's `Date` reaches years ±275760, chrono's `DateTime<Utc>` only ±262143. */
+const BEYOND_CHRONO = /Expected a date between the years -262143 and 262142/;
 /** Rust reads dates as ISO 8601 only; Effect also takes whatever `new Date(text)` guesses in local time. */
 const INFORMAL_DATE = /Expected a valid date string/;
 
@@ -819,6 +836,7 @@ export async function evalRepo(target: string, options: { readonly reuse?: boole
         failed: 0,
         loneSurrogate: 0,
         nonFinite: 0,
+        beyondChrono: 0,
         undefinedDropped: 0,
         total: 0,
       });
@@ -830,6 +848,10 @@ export async function evalRepo(target: string, options: { readonly reuse?: boole
       }
       if (response.error && NON_FINITE.test(response.error)) {
         round.nonFinite++;
+        return;
+      }
+      if (response.error && BEYOND_CHRONO.test(response.error)) {
+        round.beyondChrono++;
         return;
       }
       if (response.error) {
@@ -851,6 +873,9 @@ export async function evalRepo(target: string, options: { readonly reuse?: boole
           `effect: ${JSON.stringify(original).slice(0, 200)}
   rust:   ${JSON.stringify(rust).slice(0, 200)}`,
         );
+      } else if (deepEqual(lowercaseUuids(rust), lowercaseUuids(original))) {
+        // A known gap: `uuid::Uuid` writes the UUID Effect sent in uppercase in lowercase.
+        round.equivalent++;
       } else {
         const cases = judgeCases.get(data.file) ?? [];
         cases.push({ id: request.id, name: data.name, original, rust });
@@ -865,6 +890,7 @@ export async function evalRepo(target: string, options: { readonly reuse?: boole
       rustStrict: 0,
       nonFinite: 0,
       informalDate: 0,
+      beyondChrono: 0,
       total: 0,
     });
     if (hasLoneSurrogate(mutation.json)) return;
@@ -878,6 +904,11 @@ export async function evalRepo(target: string, options: { readonly reuse?: boole
     if (!rustAccepts && mutation.effect && INFORMAL_DATE.test(response.error ?? "")) {
       invalid.total--;
       invalid.informalDate++;
+      return;
+    }
+    if (!rustAccepts && mutation.effect && BEYOND_CHRONO.test(response.error ?? "")) {
+      invalid.total--;
+      invalid.beyondChrono++;
       return;
     }
     if (rustAccepts === mutation.effect) invalid.agree++;
@@ -966,7 +997,12 @@ export function score(report: RepoReport) {
     samples: ran.reduce((sum, result) => sum + result.roundTrip!.total, 0),
     loneSurrogateSamples: ran.reduce((sum, result) => sum + result.roundTrip!.loneSurrogate, 0),
     nonFiniteSamples: ran.reduce((sum, result) => sum + result.roundTrip!.nonFinite, 0),
+    beyondChronoSamples: ran.reduce((sum, result) => sum + result.roundTrip!.beyondChrono, 0),
     informalDates: ran.reduce((sum, result) => sum + (result.invalid?.informalDate ?? 0), 0),
+    beyondChronoMutations: ran.reduce(
+      (sum, result) => sum + (result.invalid?.beyondChrono ?? 0),
+      0,
+    ),
   };
 }
 
@@ -989,19 +1025,22 @@ function render(reports: ReadonlyArray<RepoReport>): string {
   }
   lines.push(
     "",
-    'Samples skipped as known gaps: lone UTF-16 surrogates (no Rust `String` holds them) and "NaN"/"Infinity" where `rsfx::schema::number` does not reach (tuples mixing numbers with other types, `optional(NullOr(Number))`):',
+    'Samples skipped as known gaps: lone UTF-16 surrogates (no Rust `String` holds them), "NaN"/"Infinity" where `rsfx::schema::number` does not reach (tuples mixing numbers with other types, `optional(NullOr(Number))`), and dates past the years -262143 to 262142 that chrono holds:',
     "",
   );
   for (const report of reports)
     lines.push(
-      `- ${report.repo}: ${score(report).loneSurrogateSamples} lone-surrogate and ${score(report).nonFiniteSamples} non-finite of ${score(report).samples} samples`,
+      `- ${report.repo}: ${score(report).loneSurrogateSamples} lone-surrogate, ${score(report).nonFiniteSamples} non-finite and ${score(report).beyondChronoSamples} beyond-chrono of ${score(report).samples} samples`,
     );
   lines.push(
     "",
-    "Mutated values skipped as a known gap: non-ISO date strings, which Effect reads with `new Date(text)` in the local time zone and Rust rejects:",
+    "Mutated values skipped as known gaps: non-ISO date strings, which Effect reads with `new Date(text)` in the local time zone and Rust rejects, and dates past the years chrono holds:",
     "",
   );
-  for (const report of reports) lines.push(`- ${report.repo}: ${score(report).informalDates}`);
+  for (const report of reports)
+    lines.push(
+      `- ${report.repo}: ${score(report).informalDates} informal and ${score(report).beyondChronoMutations} beyond-chrono`,
+    );
   for (const report of reports) {
     lines.push("", `## ${report.repo}`, "");
     const categories = new Map<string, Array<SchemaResult>>();

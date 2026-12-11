@@ -3208,6 +3208,7 @@ name = "rsfx-core"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "chrono",
  "futures-core",
  "futures-util",
  "http",
@@ -3226,6 +3227,7 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "tracing",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 

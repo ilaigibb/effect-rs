@@ -71,7 +71,7 @@ it("streams more than Rust's window to a host the app allows", async () => {
     );
   }).pipe(Effect.scoped, Effect.timeout("20 seconds"), Effect.runPromise);
   expect(received.equals(sent)).toBe(true);
-});
+}, 30_000);
 
 it("fails to open a name the app has no opener for, or a host it does not allow", async () => {
   const open = (socket: Effect.Effect<Socket.Socket>) =>

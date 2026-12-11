@@ -1,5 +1,5 @@
-//! `DateTimeUtc`: a UTC instant that crosses the wire as Effect's `Schema.DateTimeUtc` does, an ISO
-//! 8601 string such as `"2024-05-01T12:00:00.000Z"`.
+//! `DateTimeUtc`: chrono's UTC instant, which crosses the wire as Effect's `Schema.DateTimeUtc`
+//! does, an ISO 8601 string such as `"2024-05-01T12:00:00.000Z"`.
 //!
 //! Effect parses with JavaScript's `Date`, which also accepts informal forms (`"Jan 1 2020"`).
 //! Rust accepts the ISO 8601 forms only; Effect itself always writes ISO, so values Effect sends
@@ -7,43 +7,21 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+/// `Schema.DateTimeUtc`, read to the millisecond as Effect holds it. Generated types write it as
+/// Effect does; chrono's own serde, which a derived type uses, writes whole seconds without `.000`
+/// and keeps finer digits, which Effect reads to the millisecond.
+pub type DateTimeUtc = chrono::DateTime<chrono::Utc>;
 
 /// Milliseconds in JavaScript's `Date` range (±100,000,000 days from the epoch).
 const MAX_MILLIS: i64 = 8_640_000_000_000_000;
 
-/// A UTC instant with millisecond precision, the precision of JavaScript's `Date`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct DateTimeUtc {
-    epoch_millis: i64,
-}
+/// Epoch milliseconds as `Date.prototype.toISOString` spells them.
+pub(crate) struct Iso(pub i64);
 
-impl DateTimeUtc {
-    /// `None` outside JavaScript's `Date` range.
-    pub fn from_epoch_millis(epoch_millis: i64) -> Option<Self> {
-        (epoch_millis.abs() <= MAX_MILLIS).then_some(Self { epoch_millis })
-    }
-
-    pub fn epoch_millis(self) -> i64 {
-        self.epoch_millis
-    }
-
-    /// The current time from [`crate::clock::now`], as Effect's `DateTime.now` reads its `Clock`.
-    pub fn now() -> Self {
-        let since_epoch = crate::clock::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        Self {
-            epoch_millis: since_epoch.as_millis() as i64,
-        }
-    }
-}
-
-impl fmt::Display for DateTimeUtc {
-    /// `Date.prototype.toISOString`.
+impl fmt::Display for Iso {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let days = self.epoch_millis.div_euclid(86_400_000);
-        let millis_of_day = self.epoch_millis.rem_euclid(86_400_000);
+        let days = self.0.div_euclid(86_400_000);
+        let millis_of_day = self.0.rem_euclid(86_400_000);
         let (year, month, day) = civil_from_days(days);
         let (hour, minute) = (millis_of_day / 3_600_000, millis_of_day / 60_000 % 60);
         let (second, millis) = (millis_of_day / 1000 % 60, millis_of_day % 1000);
@@ -56,25 +34,6 @@ impl fmt::Display for DateTimeUtc {
             f,
             "-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z"
         )
-    }
-}
-
-impl Serialize for DateTimeUtc {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-impl<'de> Deserialize<'de> for DateTimeUtc {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        parse_millis(&text)
-            .map(|epoch_millis| Self { epoch_millis })
-            .ok_or_else(|| {
-                serde::de::Error::custom(format!(
-                    "Expected a valid UTC DateTime string, got {text:?}"
-                ))
-            })
     }
 }
 
@@ -222,8 +181,7 @@ mod tests {
             (-62_198_755_200_000, "-000001-01-01T00:00:00.000Z"),
         ];
         for (millis, iso) in cases {
-            let date = DateTimeUtc::from_epoch_millis(millis).unwrap();
-            assert_eq!(date.to_string(), iso);
+            assert_eq!(Iso(millis).to_string(), iso);
             assert_eq!(parse_millis(iso), Some(millis), "{iso}");
         }
     }

@@ -48,6 +48,7 @@ pub use types::{
     BigInt, BoolLiteral, IntLiteral, Json, NonEmptyArray, Null, StringInt, TaggedOption,
     Uint8Array, double_option, number,
 };
+pub use uuid::Uuid;
 
 /// `Schema.Unknown`: any JSON value.
 pub type Unknown = Value;

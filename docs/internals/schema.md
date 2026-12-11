@@ -36,3 +36,7 @@ Each is a place where Rust cannot or should not match Effect. The eval counts th
 - Rust `String` cannot hold a lone UTF-16 surrogate.
 - `Schema.optional(T)` becomes `Option<T>` with the key skipped, so `{ a: undefined }` comes back as `{}`. Effect calls these different values.
 - Dates are read as ISO 8601 only. Effect also accepts whatever `new Date(text)` guesses, in the sender's local time zone.
+- Dates are chrono's, which holds the years -262143 to 262142; JavaScript's `Date` reaches ±275760. A date beyond fails to decode.
+- Dates hold milliseconds, as Effect's do, so digits past the millisecond are dropped when a date is read.
+- A derived type writes its chrono dates through chrono's serde: whole seconds without `.000` and digits past the millisecond, which Effect reads (to the millisecond), and a year outside 0 to 9999 in a form `Date` cannot read, which `schema::encode` rejects with an error that says so. Generated types write Effect's spelling.
+- `uuid::Uuid` writes lowercase, so a UUID Effect sent in uppercase comes back lowercase.

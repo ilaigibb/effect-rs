@@ -1,7 +1,9 @@
 //! `rsfx::testing::roundtrip`: proves every imported type survives Effect to Rust and back.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 
+use rsfx::schema::codec::OUT_OF_CHRONO_RANGE;
 use rsfx::schema::{self, Document, Representation, Schema};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -76,18 +78,30 @@ pub fn roundtrip() {
             notes.push(format!("{}: {note}", entry.name));
         }
         let undefined = (entry.undefined_keys)();
-        let lost_undefined = std::cell::Cell::new(false);
+        let lost_undefined = Cell::new(false);
+        let lowercased = Cell::new(false);
+        let out_of_range = Cell::new(0);
         let survives = |made_by: &str, value: &Value| match (entry.echo)(value.clone()) {
             Ok(back) if same(&back, value, &undefined) => {
                 lost_undefined.set(lost_undefined.get() || !same(&back, value, &HashSet::new()));
                 None
             }
+            Ok(back) if same(&lowercase_uuids(&back), &lowercase_uuids(value), &undefined) => {
+                lowercased.set(true);
+                None
+            }
             Ok(back) => Some(format!(
-                "{}, made by {made_by}: {value}\n    Rust gave back {back}",
+                "{}, made by {made_by}: {value}
+    Rust gave back {back}",
                 entry.name
             )),
+            Err(error) if error.contains(OUT_OF_CHRONO_RANGE) => {
+                out_of_range.set(out_of_range.get() + 1);
+                None
+            }
             Err(error) => Some(format!(
-                "{}, made by {made_by}: {value}\n    Rust: {error}",
+                "{}, made by {made_by}: {value}
+    Rust: {error}",
                 entry.name
             )),
         };
@@ -98,6 +112,19 @@ pub fn roundtrip() {
             notes.push(format!(
                 "{}: an optional key Effect wrote as null (undefined) came back missing",
                 entry.name
+            ));
+        }
+        if lowercased.get() {
+            notes.push(format!(
+                "{}: a UUID Effect wrote in uppercase came back lowercase",
+                entry.name
+            ));
+        }
+        if out_of_range.get() > 0 {
+            notes.push(format!(
+                "{}: skipped {} values with a date beyond chrono's years -262143 to 262142",
+                entry.name,
+                out_of_range.get()
             ));
         }
     }
@@ -144,6 +171,35 @@ fn same(left: &Value, right: &Value, undefined: &HashSet<String>) -> bool {
         }
         _ => left == right,
     }
+}
+
+/// `value` as Rust's `uuid::Uuid` gives it back: every UUID in lowercase, as values and as keys,
+/// where keys that then match keep the last value, as a map does.
+fn lowercase_uuids(value: &Value) -> Value {
+    let fold = |text: &String| match is_uuid(text) {
+        true => text.to_ascii_lowercase(),
+        false => text.clone(),
+    };
+    match value {
+        Value::String(text) => Value::String(fold(text)),
+        Value::Array(items) => Value::Array(items.iter().map(lowercase_uuids).collect()),
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(key, value)| (fold(key), lowercase_uuids(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// The `8-4-4-4-12` hexadecimal shape of a UUID.
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
 }
 
 /// The keys `T` declares with `Schema.optional(X)` and no `null` of its own. Effect writes such a

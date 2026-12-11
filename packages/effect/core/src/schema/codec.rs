@@ -687,9 +687,23 @@ impl JsonCodec for Uint8Array {
 
 impl JsonCodec for DateTimeUtc {
     fn from_json(json: Value) -> Result<Self, SchemaError> {
-        super::date_time::parse_millis(string(&json)?)
-            .and_then(DateTimeUtc::from_epoch_millis)
-            .ok_or_else(|| invalid("Expected a valid UTC DateTime string"))
+        let millis = super::date_time::parse_millis(string(&json)?)
+            .ok_or_else(|| invalid("Expected a valid UTC DateTime string"))?;
+        // JavaScript's `Date` reaches years ±275760, chrono only ±262143.
+        DateTimeUtc::from_timestamp_millis(millis).ok_or_else(|| invalid(OUT_OF_CHRONO_RANGE))
+    }
+    fn to_json(&self) -> Value {
+        Value::String(super::date_time::Iso(self.timestamp_millis()).to_string())
+    }
+}
+
+/// Why a date Effect takes does not decode: `rsfx::testing::roundtrip` counts it as a known gap.
+#[doc(hidden)]
+pub const OUT_OF_CHRONO_RANGE: &str = "Expected a date between the years -262143 and 262142";
+
+impl JsonCodec for uuid::Uuid {
+    fn from_json(json: Value) -> Result<Self, SchemaError> {
+        uuid::Uuid::parse_str(string(&json)?).map_err(|_| invalid("Expected a UUID"))
     }
     fn to_json(&self) -> Value {
         Value::String(self.to_string())

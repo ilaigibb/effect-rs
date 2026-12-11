@@ -116,6 +116,10 @@ still imports. It fails where you use it, with the reason and the fix. An RPC
 group with such an RPC imports too: clients call the rest, and a server's
 `build` names what it cannot serve.
 
+Dates and UUIDs come as the types Rust code already uses: `Schema.DateTimeUtc`
+is chrono's `DateTime<Utc>` (`rsfx::schema::DateTimeUtc` names it), and a string
+checked with `Schema.isUUID()` is `uuid::Uuid` (`rsfx::schema::Uuid`).
+
 ### Writing a contract in TypeScript
 
 A contract is plain Effect: a `Schema` or an `RpcGroup`, exported from a package. Nothing in it
@@ -211,7 +215,9 @@ types already have it.
 `#[schema(...)]` adds what serde cannot say: `check(...)` with Effect's check
 names in snake case, `safe_int`, `optional_key`, and `as = OtherType` for a
 field serde writes with `with`. An attribute the derive cannot describe, such as
-`deny_unknown_fields`, fails at compile time.
+`deny_unknown_fields`, fails at compile time. chrono's `DateTime<Utc>` and
+`uuid::Uuid` need no attribute: they are `Schema.DateTimeUtc` and
+`Schema.String.check(Schema.isUUID())`.
 
 A contract's home is TypeScript unless a Rust crate must own the type, such as
 a crate kept close to an upstream that changes it. TypeScript then imports the

@@ -931,7 +931,12 @@ impl<'a> Generator<'a> {
                         "strings with encoded content (Schema.fromJsonString and friends) have no Rust form yet",
                     );
                 }
-                "String".into()
+                // Effect's UUID, `Schema.String.check(Schema.isUUID())`, versioned or not. Any other
+                // check might care about the case `Uuid` loses, so it keeps the string.
+                match !checks.is_empty() && checks.iter().all(is_uuid) {
+                    true => "::rsfx::schema::Uuid".into(),
+                    false => "String".into(),
+                }
             }
             // The pattern is checked by the embedded schema.
             Representation::TemplateLiteral { .. } => "String".into(),
@@ -1079,6 +1084,10 @@ impl<'a> Generator<'a> {
 const RESERVED_TYPES: &[&str] = &[
     "Option", "Some", "None", "Result", "Ok", "Err", "Vec", "Box", "String", "Self", "SCHEMAS",
 ];
+
+fn is_uuid(check: &Check) -> bool {
+    matches!(check, Check::Filter { representation: Some(check), .. } if check.id == "effect/schema/isUUID")
+}
 
 /// `Schema.Int` is `i64`; the opt-in small sizes are `Int` with exactly their range.
 fn number_type(checks: &[Check]) -> &'static str {
@@ -1523,6 +1532,32 @@ mod tests {
         assert_eq!(snake_case("HTTPServer"), "http_server");
         assert_eq!(pascal_case("user-id"), "UserId");
         assert_eq!(FieldNames::default().allocate("type"), "r#type");
+    }
+
+    #[test]
+    fn dates_and_uuids_are_chrono_and_uuid() {
+        let uuid = serde_json::json!({ "_tag": "Filter", "aborted": false,
+            "representation": { "id": "effect/schema/isUUID", "payload": { "version": 4 } } });
+        let upper = serde_json::json!({ "_tag": "Filter", "aborted": false,
+            "representation": { "id": "effect/schema/isPattern", "payload": { "source": "^[A-F0-9-]+$", "flags": "" } } });
+        let document = document(serde_json::json!({
+            "representations": [{ "_tag": "Objects", "checks": [], "indexSignatures": [], "propertySignatures": [
+                { "name": { "type": "string", "value": "id" }, "isOptional": false, "isMutable": false,
+                  "type": { "_tag": "String", "checks": [uuid] } },
+                { "name": { "type": "string", "value": "upper" }, "isOptional": false, "isMutable": false,
+                  "type": { "_tag": "String", "checks": [uuid, upper] } },
+                { "name": { "type": "string", "value": "at" }, "isOptional": false, "isMutable": false,
+                  "type": { "_tag": "Declaration", "representation": { "id": "effect/schema/DateTimeUtc", "payload": null }, "typeParameters": [], "checks": [] } }
+            ]}],
+            "references": {}
+        }));
+        let code = generate(&document, &["Event".into()]).unwrap();
+        assert!(code.contains("pub id: ::rsfx::schema::Uuid,"), "{code}");
+        assert!(code.contains("pub upper: String,"), "{code}");
+        assert!(
+            code.contains("pub at: ::rsfx::schema::DateTimeUtc,"),
+            "{code}"
+        );
     }
 
     #[test]
