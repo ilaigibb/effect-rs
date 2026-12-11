@@ -19,7 +19,7 @@ import {
   watch as watchFiles,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { identifier, toTypeScript, type ExportJson } from "./document.ts";
 
 /** A crate TypeScript can import: a workspace member that depends on `rsfx`. */
@@ -29,7 +29,9 @@ interface Crate {
   readonly packageName: string;
   readonly manifest: string;
   readonly root: string;
-  /** The crate and the local crates it depends on, whose sources make its schemas. */
+  /** The features the workspace builds it with. */
+  readonly features: ReadonlyArray<string>;
+  /** The folders of the crate and the local crates it depends on, whose sources make its schemas. */
   readonly sources: ReadonlyArray<string>;
   readonly rsfx: Source;
 }
@@ -65,7 +67,8 @@ export function packageName(crate: string): string {
  * Writes a package for every crate `project`'s sources import, building each crate's program
  * only when its Rust sources changed. Returns the package names written.
  */
-export async function generate(project: string): Promise<ReadonlyArray<string>> {
+export async function generate(directory: string): Promise<ReadonlyArray<string>> {
+  const project = resolve(directory);
   const workspace = cargoWorkspace(project);
   const imported = importedCrates(project, workspace.crates);
   for (const crate of imported) await writePackage(project, workspace, crate);
@@ -76,7 +79,9 @@ export async function generate(project: string): Promise<ReadonlyArray<string>> 
  * `generate`, then again whenever a source of the project or of an imported crate changes. A
  * failure is logged and the watch goes on. Runs until the process ends.
  */
-export async function watch(project: string, log: (line: string) => void): Promise<void> {
+export async function watch(directory: string, log: (line: string) => void): Promise<void> {
+  const project = resolve(directory);
+  let manifests: string | undefined;
   let queue: Promise<void> = Promise.resolve();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let folders = new Set<string>();
@@ -89,6 +94,7 @@ export async function watch(project: string, log: (line: string) => void): Promi
     queue = queue.then(async () => {
       try {
         const workspace = cargoWorkspace(project);
+        manifests = workspace.root;
         const crates = importedCrates(project, workspace.crates);
         folders = new Set(crates.flatMap((crate) => crate.sources));
         for (const crate of crates) await writePackage(project, workspace, crate);
@@ -97,15 +103,24 @@ export async function watch(project: string, log: (line: string) => void): Promi
         log(`rsfx: ${error instanceof Error ? error.message : String(error)}`);
       }
       for (const watcher of watchers) watcher.close();
+      const rust = (file: string | null) =>
+        file !== null && /\.rs$|Cargo\.(toml|lock)$/.test(file) && !skipped(file);
+      const folder = (
+        path: string,
+        recursive: boolean,
+        wanted: (file: string | null) => boolean,
+      ) => {
+        try {
+          return [watchFiles(path, { recursive }, (_, file) => wanted(file) && later())];
+        } catch (error) {
+          log(`rsfx: cannot watch ${path}: ${error instanceof Error ? error.message : error}`);
+          return [];
+        }
+      };
       watchers = [
-        watchFiles(project, { recursive: true }, (_, file) => {
-          if (file !== null && isSource(file) && !skipped(file)) later();
-        }),
-        ...[...folders].map((folder) =>
-          watchFiles(folder, { recursive: true }, (_, file) => {
-            if (file !== null && /\.rs$|Cargo\.(toml|lock)$/.test(file) && !skipped(file)) later();
-          }),
-        ),
+        ...folder(project, true, (file) => file !== null && isSource(file) && !skipped(file)),
+        ...(manifests === undefined ? [] : folder(manifests, false, rust)),
+        ...[...folders].flatMap((path) => folder(path, true, rust)),
       ];
     });
   };
@@ -121,10 +136,11 @@ function cargoWorkspace(project: string): Workspace {
   const metadata = cargo(["metadata", "--format-version", "1"], project) as Metadata;
   const byId = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
   const deps = new Map(metadata.resolve.nodes.map((node) => [node.id, node.deps]));
+  const features = new Map(metadata.resolve.nodes.map((node) => [node.id, node.features]));
   const crates = metadata.workspace_members.flatMap((id): Array<Crate> => {
     const pkg = byId.get(id)!;
     const rsfx = deps.get(id)?.find((dep) => byId.get(dep.pkg)?.name === "rsfx");
-    const lib = pkg.targets.find((target) => target.kind.includes("lib"));
+    const lib = library(pkg);
     if (rsfx === undefined || lib === undefined) return [];
     return [
       {
@@ -132,6 +148,7 @@ function cargoWorkspace(project: string): Workspace {
         packageName: packageName(pkg.name),
         manifest: pkg.manifest_path,
         root: lib.src_path,
+        features: features.get(id) ?? [],
         sources: localClosure(id, byId, deps),
         rsfx: source(byId.get(rsfx.pkg)!),
       },
@@ -140,7 +157,17 @@ function cargoWorkspace(project: string): Workspace {
   return { root: metadata.workspace_root, target: metadata.target_directory, crates };
 }
 
-/** The folders of `id` and of every crate it depends on that has no registry or git source. */
+/** The target Rust code links to: a `lib`, or one built as `rlib` or `dylib` too. */
+function library(pkg: Package) {
+  return pkg.targets.find((target) =>
+    target.kind.some((kind) => kind === "lib" || kind === "rlib" || kind === "dylib"),
+  );
+}
+
+/**
+ * The folders of `id` and of every crate it depends on that has no registry or git source, and
+ * of each one's library root where it sits outside its folder.
+ */
 function localClosure(
   id: string,
   byId: Map<string, Package>,
@@ -156,7 +183,13 @@ function localClosure(
       }
     }
   }
-  return [...seen].map((pkg) => dirname(byId.get(pkg)!.manifest_path)).sort();
+  const folders = [...seen].flatMap((id) => {
+    const pkg = byId.get(id)!;
+    const folder = dirname(pkg.manifest_path);
+    const root = library(pkg)?.src_path;
+    return root === undefined || isInside(root, folder) ? [folder] : [folder, dirname(root)];
+  });
+  return [...new Set(folders)].sort();
 }
 
 function source(pkg: Package): Source {
@@ -230,10 +263,11 @@ function packageFiles(crate: Crate, printed: Printed): Map<string, string> {
   const files = new Map<string, string>();
   const exports: Record<string, string> = { ".": "./index.ts" };
   files.set("index.ts", header + moduleSource(root(crate, printed.modules)));
+  // Under `modules/`, so a Rust module named `index` or `schemas` keeps a file of its own.
   for (const [path, names] of Object.entries(printed.modules)) {
     if (path === "") continue;
-    exports[`./${path}`] = `./${path}.ts`;
-    files.set(`${path}.ts`, header + moduleSource(new Map(Object.entries(names))));
+    exports[`./${path}`] = `./modules/${path}.ts`;
+    files.set(`modules/${path}.ts`, header + moduleSource(new Map(Object.entries(names))));
   }
   if (printed.export.names.length > 0) {
     files.set("schemas.ts", toTypeScript(printed.export, crate.name));
@@ -286,8 +320,9 @@ function moduleSource(names: ReadonlyMap<string, string>): string {
 /** Links `node_modules/<package>` to the generated folder, refusing to replace a real package. */
 function link(path: string, target: string, crate: Crate): void {
   const stat = lstatSafe(path);
-  if (stat?.isSymbolicLink()) {
-    if (resolve(dirname(path), readlinkSync(path)) === resolve(target)) return;
+  // A link into some `.rsfx` folder is one of ours, perhaps from a checkout since moved.
+  const ours = (link: string) => link.split(/[\\/]/).includes(".rsfx");
+  if (stat?.isSymbolicLink() && ours(resolve(dirname(path), readlinkSync(path)))) {
     if (realpathSafe(path) === realpathSafe(target)) return;
     rmSync(path);
   } else if (stat !== undefined) {
@@ -313,13 +348,13 @@ publish = false
 [workspace]
 
 [dependencies]
-krate = { package = ${toml(crate.name)}, path = ${toml(dirname(crate.manifest))} }
+krate = { package = ${toml(crate.name)}, path = ${toml(dirname(crate.manifest))}, default-features = false, features = ${JSON.stringify(crate.features)} }
 rsfx = { ${dependency(crate.rsfx)}, default-features = false }
 
 [build-dependencies]
 rsfx-build = { ${dependency(build)}, features = ["typescript"] }
 `,
-    "build.rs": `fn main() {\n    rsfx_build::typescript::generator_script(${toml(crate.root)}, "krate");\n}\n`,
+    "build.rs": `fn main() {\n    rsfx_build::typescript::generator_script(${toml(crate.root)}, "krate", &${JSON.stringify(crate.features)});\n}\n`,
     "src/main.rs": `include!(concat!(env!("OUT_DIR"), "/main.rs"));\n`,
   };
   for (const [file, content] of Object.entries(files)) writeIfChanged(join(cache, file), content);
@@ -389,6 +424,7 @@ function toml(text: string): string {
 function sourceHash(workspace: Workspace, crate: Crate): string {
   const hash = createHash("sha256");
   hash.update(GENERATOR_VERSION);
+  hash.update(JSON.stringify(crate.features));
   for (const folder of crate.sources) {
     for (const file of rustFiles(folder)) {
       hash.update(relative(workspace.root, file));
@@ -451,6 +487,11 @@ function realpathSafe(path: string): string | undefined {
   }
 }
 
+function isInside(path: string, folder: string): boolean {
+  const rest = relative(folder, path);
+  return rest !== "" && !rest.startsWith("..") && !isAbsolute(rest);
+}
+
 function escape(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -476,6 +517,7 @@ interface Metadata {
     readonly nodes: ReadonlyArray<{
       readonly id: string;
       readonly deps: ReadonlyArray<{ readonly pkg: string }>;
+      readonly features: ReadonlyArray<string>;
     }>;
   };
 }

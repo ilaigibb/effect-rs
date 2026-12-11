@@ -4,10 +4,11 @@
 //! build script, and turns what it prints into a TypeScript package.
 //!
 //! A type counts when a public path reaches it from the crate root, through `pub mod` and
-//! `pub use`, as rustc would see it. What the source alone cannot show (macro-made items, `cfg`)
-//! the generated program's compile catches.
+//! `pub use`, as rustc would see it, with `cfg` read for the crate's features and the build's
+//! target. What the source alone cannot show (macro-made items) the generated program's compile
+//! catches.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use syn::{Item, UseTree, Visibility};
@@ -25,9 +26,11 @@ pub struct Exports {
 }
 
 /// The build script of the program `@rsfx/codegen` writes for a crate: reads the crate whose root
-/// file is `root` and writes `OUT_DIR/main.rs`, which prints the crate's exports.
-pub fn generator_script(root: &str, krate: &str) {
-    let exports = scan(Path::new(root)).unwrap_or_else(|error| panic!("rsfx: {error}"));
+/// file is `root`, built with `features`, and writes `OUT_DIR/main.rs`, which prints the crate's
+/// exports.
+pub fn generator_script(root: &str, krate: &str, features: &[&str]) {
+    let features = features.iter().map(|feature| feature.to_string()).collect();
+    let exports = scan(Path::new(root), features).unwrap_or_else(|error| panic!("rsfx: {error}"));
     for skipped in &exports.skipped {
         println!("cargo:warning=rsfx: {skipped}");
     }
@@ -36,9 +39,12 @@ pub fn generator_script(root: &str, krate: &str) {
         .expect("cannot write to OUT_DIR");
 }
 
-/// Reads the crate whose root file is `root`.
-pub fn scan(root: &Path) -> Result<Exports, String> {
-    let mut crate_ = Crate::default();
+/// Reads the crate whose root file is `root`, with `features` on.
+pub fn scan(root: &Path, features: HashSet<String>) -> Result<Exports, String> {
+    let mut crate_ = Crate {
+        features,
+        ..Crate::default()
+    };
     let child_dir = root.parent().unwrap_or(Path::new(".")).to_path_buf();
     crate_.load_file(root, None, child_dir)?;
     Ok(crate_.exports())
@@ -60,6 +66,7 @@ fn main_rs(exports: &Exports, krate: &str) -> String {
 struct Crate {
     modules: Vec<Module>,
     types: Vec<Type>,
+    features: HashSet<String>,
 }
 
 struct Module {
@@ -125,23 +132,35 @@ impl Crate {
         file_dir: &Path,
     ) -> Result<(), String> {
         for item in items {
+            let attrs = match item {
+                Item::Struct(item) => &item.attrs,
+                Item::Enum(item) => &item.attrs,
+                Item::Mod(item) => &item.attrs,
+                Item::Use(item) => &item.attrs,
+                _ => continue,
+            };
+            if !self.enabled(attrs) {
+                continue;
+            }
             match item {
-                Item::Struct(item) if !is_test(&item.attrs) => {
+                Item::Struct(item) => {
                     let generic = item.generics.type_params().next().is_some()
                         || item.generics.const_params().next().is_some();
                     self.add_type(module, &item.ident, &item.vis, &item.attrs, generic);
                 }
-                Item::Enum(item) if !is_test(&item.attrs) => {
+                Item::Enum(item) => {
                     let generic = item.generics.type_params().next().is_some()
                         || item.generics.const_params().next().is_some();
                     self.add_type(module, &item.ident, &item.vis, &item.attrs, generic);
                 }
-                Item::Mod(item) if !is_test(&item.attrs) => {
+                Item::Mod(item) => {
                     let name = item.ident.to_string();
                     let id = match &item.content {
+                        // A `#[path]` inside it is relative to its own folder, as rustc reads it.
                         Some((_, items)) => {
                             let id = self.new_module(Some(module));
-                            self.load_items(id, items, &child_dir.join(&name), file_dir)?;
+                            let dir = child_dir.join(&name);
+                            self.load_items(id, items, &dir, &dir)?;
                             id
                         }
                         None => {
@@ -166,7 +185,7 @@ impl Crate {
                         .names
                         .push((name, Name::Module { public, id }));
                 }
-                Item::Use(item) if !is_test(&item.attrs) && item.leading_colon.is_none() => {
+                Item::Use(item) if item.leading_colon.is_none() => {
                     let public = is_public(&item.vis);
                     let mut uses = Vec::new();
                     flatten_use(&item.tree, Vec::new(), &mut uses);
@@ -206,22 +225,86 @@ impl Crate {
             .push((name, Name::Type { public, id }));
     }
 
-    /// What `path`, written in `module`, names.
-    fn resolve(&self, module: usize, path: &[String], depth: usize) -> Option<Target> {
-        if depth > 32 {
-            return None;
+    /// Whether every `#[cfg(...)]` on an item holds in the generated program's build.
+    fn enabled(&self, attrs: &[syn::Attribute]) -> bool {
+        attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident("cfg"))
+            .all(|attr| {
+                attr.parse_args::<syn::Meta>()
+                    .map_or(true, |cfg| self.holds(&cfg))
+            })
+    }
+
+    /// A `cfg` predicate, with the features the crate is built with and the target cargo gives a
+    /// build script (`CARGO_CFG_*`). `test` and `doc` never hold.
+    fn holds(&self, cfg: &syn::Meta) -> bool {
+        match cfg {
+            syn::Meta::Path(path) => {
+                let name = path
+                    .get_ident()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                !matches!(name.as_str(), "test" | "doc")
+                    && std::env::var_os(format!("CARGO_CFG_{}", name.to_uppercase())).is_some()
+            }
+            syn::Meta::NameValue(pair) => {
+                let syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(value),
+                    ..
+                }) = &pair.value
+                else {
+                    return true;
+                };
+                let key = pair
+                    .path
+                    .get_ident()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                if key == "feature" {
+                    return self.features.contains(&value.value());
+                }
+                std::env::var(format!("CARGO_CFG_{}", key.to_uppercase()))
+                    .is_ok_and(|values| values.split(',').any(|item| item == value.value()))
+            }
+            syn::Meta::List(list) => {
+                let Ok(inner) = list.parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                ) else {
+                    return true;
+                };
+                if list.path.is_ident("all") {
+                    inner.iter().all(|cfg| self.holds(cfg))
+                } else if list.path.is_ident("any") {
+                    inner.iter().any(|cfg| self.holds(cfg))
+                } else if list.path.is_ident("not") {
+                    !inner.iter().all(|cfg| self.holds(cfg))
+                } else {
+                    true
+                }
+            }
         }
+    }
+
+    /// What `path`, written in `module`, names. `active` holds the lookups under way, so a cycle
+    /// of glob imports ends instead of searching itself again.
+    fn resolve(
+        &self,
+        module: usize,
+        path: &[String],
+        active: &mut Vec<(usize, String)>,
+    ) -> Option<Target> {
         let (first, rest) = path.split_first()?;
         let mut target = match first.as_str() {
             "crate" => Target::Module(0),
             "self" => Target::Module(module),
             "super" => Target::Module(self.modules[module].parent?),
-            name => self.lookup(module, name, depth + 1)?,
+            name => self.lookup(module, name, active)?,
         };
         for segment in rest {
             target = match (target, segment.as_str()) {
                 (Target::Module(id), "super") => Target::Module(self.modules[id].parent?),
-                (Target::Module(id), name) => self.lookup(id, name, depth + 1)?,
+                (Target::Module(id), name) => self.lookup(id, name, active)?,
                 (Target::Type(_), _) => return None,
             };
         }
@@ -229,29 +312,63 @@ impl Crate {
     }
 
     /// What `name` is inside `module`: an item, a module, or what a `use` there brings in.
-    fn lookup(&self, module: usize, name: &str, depth: usize) -> Option<Target> {
+    fn lookup(
+        &self,
+        module: usize,
+        name: &str,
+        active: &mut Vec<(usize, String)>,
+    ) -> Option<Target> {
+        let key = (module, name.to_string());
+        if active.contains(&key) {
+            return None;
+        }
+        active.push(key);
+        let found = self.lookup_once(module, name, active);
+        active.pop();
+        found
+    }
+
+    fn lookup_once(
+        &self,
+        module: usize,
+        name: &str,
+        active: &mut Vec<(usize, String)>,
+    ) -> Option<Target> {
+        let mut explicit = false;
         for (own, entry) in &self.modules[module].names {
             if own != name {
                 continue;
             }
+            explicit = true;
             let found = match entry {
                 Name::Type { id, .. } => Some(Target::Type(*id)),
                 Name::Module { id, .. } => Some(Target::Module(*id)),
-                Name::Use { path, .. } => self.resolve(module, path, depth + 1),
+                Name::Use { path, .. } => self.resolve(module, path, active),
             };
             if found.is_some() {
                 return found;
             }
         }
-        self.modules[module].globs.iter().find_map(|(_, path)| {
-            match self.resolve(module, path, depth + 1)? {
-                Target::Module(id) if id != module => self.lookup(id, name, depth + 1),
-                _ => None,
+        if explicit {
+            return None;
+        }
+        let mut found = None;
+        for (_, path) in &self.modules[module].globs {
+            let Some(Target::Module(id)) = self.resolve(module, path, active) else {
+                continue;
+            };
+            match (found, self.lookup(id, name, active)) {
+                (_, None) => {}
+                (None, target) => found = target,
+                (Some(one), Some(other)) if one != other => return None,
+                _ => {}
             }
-        })
+        }
+        found
     }
 
-    /// The names `module` exports, with what each one is.
+    /// The names `module` exports, with what each one is. A name the module binds itself, even
+    /// privately, shadows a glob's, and one two globs bring in as different items is ambiguous.
     fn public_names(&self, module: usize, seen: &mut HashSet<usize>) -> Vec<(String, Target)> {
         if !seen.insert(module) {
             return Vec::new();
@@ -261,37 +378,53 @@ impl Crate {
             let target = match entry {
                 Name::Type { public: true, id } => Some(Target::Type(*id)),
                 Name::Module { public: true, id } => Some(Target::Module(*id)),
-                Name::Use { public: true, path } => self.resolve(module, path, 0),
+                Name::Use { public: true, path } => self.resolve(module, path, &mut Vec::new()),
                 _ => None,
             };
             names.extend(target.map(|target| (name.clone(), target)));
         }
+        let mut globbed: BTreeMap<String, Option<Target>> = BTreeMap::new();
         for (public, path) in &self.modules[module].globs {
-            if let (true, Some(Target::Module(id))) = (public, self.resolve(module, path, 0)) {
-                for found in self.public_names(id, seen) {
-                    if !names.iter().any(|(name, _)| *name == found.0) {
-                        names.push(found);
+            let resolved = self.resolve(module, path, &mut Vec::new());
+            if let (true, Some(Target::Module(id))) = (public, resolved) {
+                for (name, target) in self.public_names(id, seen) {
+                    let entry = globbed.entry(name).or_insert(Some(target));
+                    if *entry != Some(target) {
+                        *entry = None;
                     }
                 }
+            }
+        }
+        let bound = |name: &str| {
+            self.modules[module]
+                .names
+                .iter()
+                .any(|(own, _)| own == name)
+        };
+        for (name, target) in globbed {
+            if let (Some(target), false) = (target, bound(&name)) {
+                names.push((name, target));
             }
         }
         names
     }
 
-    /// Walks the public modules from the root, shortest paths first.
+    /// Walks the public modules from the root, shortest paths first. A module reached again
+    /// under another name (`pub use a as b`) is a subpath again, but never inside itself.
     fn exports(&self) -> Exports {
         let mut exports = Exports::default();
         let mut paths: BTreeMap<usize, String> = BTreeMap::new();
-        let mut visited = HashSet::from([0]);
-        let mut queue = VecDeque::from([(0, Vec::<String>::new())]);
+        let mut queue = VecDeque::from([(0, Vec::<String>::new(), vec![0])]);
         let mut found: Vec<(Vec<String>, String, usize)> = Vec::new();
-        while let Some((module, path)) = queue.pop_front() {
+        while let Some((module, path, within)) = queue.pop_front() {
             for (name, target) in self.public_names(module, &mut HashSet::new()) {
                 match target {
-                    Target::Module(id) if visited.insert(id) => {
+                    Target::Module(id) if !within.contains(&id) => {
                         let mut child = path.clone();
                         child.push(name);
-                        queue.push_back((id, child));
+                        let mut inside = within.clone();
+                        inside.push(id);
+                        queue.push_back((id, child, inside));
                     }
                     Target::Type(id) => {
                         let rust_path = path.iter().chain([&name]).cloned().collect::<Vec<_>>();
@@ -302,12 +435,15 @@ impl Crate {
                 }
             }
         }
+        let exported: Vec<(usize, &String)> = paths
+            .iter()
+            .filter(|(id, _)| self.types[**id].schema)
+            .map(|(id, path)| (*id, path))
+            .collect();
         let mut keys = BTreeMap::new();
-        for (&id, path) in &paths {
+        let mut taken = BTreeSet::new();
+        for (id, path) in exported {
             let type_ = &self.types[id];
-            if !type_.schema {
-                continue;
-            }
             if type_.generic {
                 exports.skipped.push(format!(
                     "`{path}` is generic, so TypeScript gets no schema for it. Fix: derive \
@@ -315,17 +451,25 @@ impl Crate {
                 ));
                 continue;
             }
-            let unique = self
+            let shared = self
                 .types
                 .iter()
                 .filter(|other| other.schema && other.name == type_.name)
                 .count()
-                == 1;
-            let key = if unique {
-                type_.name.clone()
-            } else {
-                path.clone()
+                > 1;
+            // Each key is already a TypeScript identifier, so no two can become the same one.
+            let base = match shared {
+                true => path.replace("::", "_"),
+                false => type_.name.clone(),
             };
+            let key = (1..)
+                .map(|n| match n {
+                    1 => base.clone(),
+                    n => format!("{base}_{n}"),
+                })
+                .find(|key| !taken.contains(key))
+                .expect("some suffix is free");
+            taken.insert(key.clone());
             exports.types.insert(key.clone(), path.clone());
             keys.insert(id, key);
         }
@@ -397,16 +541,6 @@ fn derives_schema(attrs: &[syn::Attribute]) -> bool {
                 .last()
                 .is_some_and(|last| last.ident == "Schema")
         })
-}
-
-/// `#[cfg(test)]`, which a normal build leaves out.
-fn is_test(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        attr.path().is_ident("cfg")
-            && attr
-                .parse_args::<syn::Ident>()
-                .is_ok_and(|ident| ident == "test")
-    })
 }
 
 fn path_attribute(attrs: &[syn::Attribute]) -> Option<String> {
