@@ -6,11 +6,64 @@
 //! always decode.
 
 use std::fmt;
+use std::ops::Deref;
+use std::time::SystemTime;
 
-/// `Schema.DateTimeUtc`, read to the millisecond as Effect holds it. Generated types write it as
-/// Effect does; chrono's own serde, which a derived type uses, writes whole seconds without `.000`
-/// and keeps finer digits, which Effect reads to the millisecond.
-pub type DateTimeUtc = chrono::DateTime<chrono::Utc>;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+
+use super::codec::JsonCodec;
+
+/// `Schema.DateTimeUtc`: chrono's UTC instant, read and written to the millisecond as Effect
+/// holds it. It has its own serde because chrono's writes `10:00:00Z` where Effect writes
+/// `10:00:00.000Z`, and a year outside 0 to 9999 in a form `Date` cannot read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DateTimeUtc(pub chrono::DateTime<chrono::Utc>);
+
+impl DateTimeUtc {
+    /// `None` outside the years chrono holds, -262143 to 262142.
+    pub fn from_timestamp_millis(millis: i64) -> Option<Self> {
+        chrono::DateTime::from_timestamp_millis(millis).map(Self)
+    }
+}
+
+impl Deref for DateTimeUtc {
+    type Target = chrono::DateTime<chrono::Utc>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl From<chrono::DateTime<chrono::Utc>> for DateTimeUtc {
+    fn from(date: chrono::DateTime<chrono::Utc>) -> Self {
+        Self(date)
+    }
+}
+
+impl From<DateTimeUtc> for chrono::DateTime<chrono::Utc> {
+    fn from(date: DateTimeUtc) -> Self {
+        date.0
+    }
+}
+
+impl From<SystemTime> for DateTimeUtc {
+    fn from(time: SystemTime) -> Self {
+        Self(time.into())
+    }
+}
+
+impl Serialize for DateTimeUtc {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.to_json().serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for DateTimeUtc {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_json(Value::String(String::deserialize(deserializer)?))
+            .map_err(serde::de::Error::custom)
+    }
+}
 
 /// Milliseconds in JavaScript's `Date` range (±100,000,000 days from the epoch).
 const MAX_MILLIS: i64 = 8_640_000_000_000_000;

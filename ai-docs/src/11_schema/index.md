@@ -8,7 +8,7 @@ types already have it.
 `#[schema(...)]` adds what serde cannot say: `check(...)` with Effect's check
 names in snake case, `safe_int`, `optional_key`, and `as = OtherType` for a
 field serde writes with `with`. An attribute the derive cannot describe, such as
-`deny_unknown_fields`, fails at compile time. chrono's `DateTime<Utc>` and
+`deny_unknown_fields`, fails at compile time. `rsfx::schema::DateTimeUtc` and
 `uuid::Uuid` need no attribute: they are `Schema.DateTimeUtc` and
 `Schema.String.check(Schema.isUUID())`.
 

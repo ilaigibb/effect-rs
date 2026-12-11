@@ -119,23 +119,18 @@ async function samples(schema: Schema.Top): Promise<Array<Json>> {
       (json) =>
         !hasLoneSurrogate(json) &&
         !/"(NaN|-?Infinity)"/.test(JSON.stringify(json)) &&
-        // Known gap: chrono holds years -262143 to 262142 only, and its serde spells a year
-        // outside 0 to 9999 in a form JavaScript's Date cannot read.
-        !/"[+-]\d{6}-/.test(JSON.stringify(json)),
+        // Known gap: chrono holds years -262143 to 262142 only.
+        ![...JSON.stringify(json).matchAll(/"[+-](\d{6})-/g)].some(([, year]) => Number(year) > 262142),
     );
 }
 
-/** JSON as Effect reads it: a date by its instant, and a UUID whatever its case (`uuid` writes
- * lowercase, a known gap). chrono's serde writes whole seconds without `.000`. */
+/** JSON as Effect reads it: a UUID whatever its case (`uuid` writes lowercase, a known gap). */
 function asRead(json: Json): Json {
   return JSON.parse(JSON.stringify(json), (_, value: unknown) =>
-    typeof value !== "string"
-      ? value
-      : /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
-        ? value.toLowerCase()
-        : /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(value)
-          ? new Date(value).toISOString()
-          : value,
+    typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+      ? value.toLowerCase()
+      : value,
   ) as Json;
 }
 

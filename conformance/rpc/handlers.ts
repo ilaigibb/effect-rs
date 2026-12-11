@@ -1,5 +1,5 @@
 // Real Effect handlers for the conformance group.
-import { Deferred, Effect, Layer, Option, Queue, Stream } from "effect";
+import { DateTime, Deferred, Effect, Layer, Option, Queue, Stream } from "effect";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { RpcClient, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
@@ -91,6 +91,7 @@ export const HandlersLive = ConformanceRpcs.toLayer({
       yield* record(key, "completed");
       return "done";
     }).pipe(Effect.uninterruptible),
+  Stamp: () => Effect.succeed({ at: DateTime.makeUnsafe("2026-12-11T10:00:00Z") }),
   Wait: ({ key }) => Effect.as(wait(key), key),
   Release: ({ key }) => release(key),
   Record: ({ key }) => record(key, "recorded"),

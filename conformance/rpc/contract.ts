@@ -78,4 +78,5 @@ export const ConformanceRpcs = RpcGroup.make(
   // Snapshot then live values, cleaned up in the stream's scope.
   Rpc.make("Subscribe", { payload: Key, success: Schema.String, stream: true }),
   Rpc.make("Publish", { payload: { key: Schema.String, value: Schema.String } }),
+  Rpc.make("Stamp", { success: Schema.Struct({ at: Schema.DateTimeUtc }) }),
 );
