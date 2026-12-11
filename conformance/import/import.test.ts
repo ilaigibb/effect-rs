@@ -19,10 +19,12 @@ import { calls, LOCKED, runCalls, runMixedCalls, SEEDED, UNKNOWN, type Line } fr
 
 const workspace = import.meta.dirname;
 const exe = process.platform === "win32" ? ".exe" : "";
-// The assertions read cargo's text, which CI colors with CARGO_TERM_COLOR=always.
+// The assertions read cargo's text, which CI colors with CARGO_TERM_COLOR=always, and run what it
+// builds from `target`.
 const env = {
   ...process.env,
   CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? "2",
+  CARGO_TARGET_DIR: join(workspace, "target"),
   CARGO_TERM_COLOR: "never",
 };
 
@@ -644,9 +646,9 @@ describe("code held by a crate that is not a library", () => {
     return first.status === 0 ? first : cargo(args);
   };
 
-  it("a binary beside a library of its name, and tests of one name in two packages, each use their own", () => {
-    const test = (item: string, type: string, crate: string) =>
-      `rsfx::import!({ ${item} } from "./contract.ts");\n\n#[test]\nfn holds_its_own_code() {\n    let value = ${item} { own: ${crate}::${type}("x".into()) };\n    assert_eq!(rsfx::schema::encode(&value).unwrap().to_string(), r#"{"own":"x"}"#);\n}\n`;
+  it("a binary beside a library of its name, tests of one name in two packages, and a library named apart from its package each use their own", () => {
+    const test = (item: string, type: string) =>
+      `rsfx::import!({ ${item}, ${type} as Own } from "./contract.ts");\n\n#[test]\nfn holds_its_own_code() {\n    let value = ${item} { own: Own("x".into()) };\n    assert_eq!(rsfx::schema::encode(&value).unwrap().to_string(), r#"{"own":"x"}"#);\n}\n`;
     withPackages(
       {
         "held-a/Cargo.toml": manifest("held-a"),
@@ -658,12 +660,13 @@ describe("code held by a crate that is not a library", () => {
         "held-a/src/lib.rs": ownType("Weight"),
         // Tauri's shape: the binary's `::held_a` is the library, not itself.
         "held-a/src/main.rs": `rsfx::import!({ Parcel } from "./contract.ts");\n\nfn main() {\n    let parcel = Parcel { own: held_a::Weight("x".into()) };\n    println!("{}", rsfx::schema::encode(&parcel).unwrap());\n}\n`,
-        "held-a/tests/held.rs": test("Pallet", "Weight", "held_a"),
-        "held-b/Cargo.toml": manifest("held-b"),
+        "held-a/tests/held.rs": test("Pallet", "Weight"),
+        // Its tests depend on it as `held-b`, and it imports its own type.
+        "held-b/Cargo.toml": `${manifest("held-b")}\n[lib]\nname = "held_b_core"\n`,
         "held-b/package.json": packageJson("held-b"),
-        "held-b/contract.ts": contract("held_b", "Volume", { Bin: "own: Volume" }),
-        "held-b/src/lib.rs": ownType("Volume"),
-        "held-b/tests/held.rs": test("Bin", "Volume", "held_b"),
+        "held-b/contract.ts": contract("held_b_core", "Volume", { Bin: "own: Volume" }),
+        "held-b/src/lib.rs": `${ownType("Volume")}\nrsfx::import!({ Volume as Space } from "./contract.ts");\n\npub fn space() -> Space {\n    Volume("x".into())\n}\n`,
+        "held-b/tests/held.rs": test("Bin", "Volume"),
       },
       () => {
         const result = build(["test", "-p", "held-a", "-p", "held-b"]);
@@ -678,27 +681,27 @@ describe("code held by a crate that is not a library", () => {
   it("a library that stops importing gives up the code it held on the next build", () => {
     withPackages(
       {
-        "stale-lib/Cargo.toml": manifest("stale-lib"),
-        "stale-lib/package.json": packageJson("stale-lib"),
-        "stale-lib/contract.ts": contract("stale_lib", "Grade", {
+        "stale/Cargo.toml": manifest("stale"),
+        "stale/package.json": packageJson("stale"),
+        "stale/contract.ts": contract("stale", "Grade", {
           Inner: "own: Grade",
           Outer: "inner: Inner",
         }),
-        "stale-lib/src/lib.rs": `${ownType("Grade")}\nrsfx::import!({ Inner } from "./contract.ts");\n\npub fn inner() -> Inner {\n    Inner { own: Grade("x".into()) }\n}\n`,
-        // `Outer` lives here, and its code names `Inner`, which the library holds.
-        "stale-bin/Cargo.toml": manifest("stale-bin", 'stale-lib = { path = "../stale-lib" }\n'),
-        "stale-bin/src/main.rs": `rsfx::import!({ Outer } from "../stale-lib/contract.ts");\n\nfn main() {\n    let _: Option<Outer> = None;\n}\n`,
+        "stale/src/lib.rs": `${ownType("Grade")}\nrsfx::import!({ Inner } from "./contract.ts");\n\npub fn inner() -> Inner {\n    Inner { own: Grade("x".into()) }\n}\n`,
+        // `Outer` lives in the binary of the library's name, and its code names `Inner`, which the
+        // library holds.
+        "stale/src/main.rs": `rsfx::import!({ Outer } from "./contract.ts");\n\nfn main() {\n    let _: Option<Outer> = None;\n}\n`,
       },
       () => {
-        expect(build(["build", "-p", "stale-bin"]).status).toBe(0);
+        expect(build(["build", "-p", "stale"]).status).toBe(0);
         // The library stops importing, so it holds `Inner` no longer: the binary holds both.
-        writeFileSync(join(workspace, "crates", "stale-lib", "src", "lib.rs"), ownType("Grade"));
-        const first = cargo(["build", "-p", "stale-bin", "--message-format", "short"]);
+        writeFileSync(join(workspace, "crates", "stale", "src", "lib.rs"), ownType("Grade"));
+        const first = cargo(["build", "-p", "stale", "--message-format", "short"]);
         expect(first.status).not.toBe(0);
         expect(first.stderr).toContain(
-          "has no `import!` now to bring the Rust code `stale_lib` holds, which rsfx plans for again on the next build. Fix: build again",
+          "has no `import!` now to bring the Rust code `stale` holds, which rsfx plans for again on the next build. Fix: build again",
         );
-        const second = cargo(["build", "-p", "stale-bin"]);
+        const second = cargo(["build", "-p", "stale"]);
         expect(second.stderr).not.toContain("error");
         expect(second.status).toBe(0);
       },

@@ -69,10 +69,14 @@ pub struct Exported {
 #[derive(Debug)]
 pub struct Home {
     pub krate: String,
+    /// The package `krate` belongs to, which is what a dependency on it is keyed by.
+    pub package: String,
     /// The importers the plan made it for. A Rust type's own crate has none.
     pub planned: Vec<String>,
     /// The root file that brings the generated code it holds. A Rust type's own crate has none.
     pub root: Option<PathBuf>,
+    /// Whether that root file had an `import!` when the plan was made.
+    pub root_import: bool,
 }
 
 /// The generated code a crate holds because it names Rust types that `rsfx` cannot name. The
@@ -664,8 +668,13 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     module: None,
                     host: Some(Home {
                         krate: krate.to_string(),
+                        package: crates
+                            .iter()
+                            .find(|own| own.lib && own.name == krate)
+                            .map_or_else(|| krate.to_string(), |own| own.package.clone()),
                         planned: Vec::new(),
                         root: None,
+                        root_import: true,
                     }),
                     unplanned: false,
                     replan: false,
@@ -707,8 +716,10 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     own.clone(),
                     Some(Home {
                         krate: crates[*krate].name.clone(),
+                        package: crates[*krate].package.clone(),
                         planned: importers(*item),
                         root: Some(crates[*krate].root_file()),
+                        root_import: crates[*krate].root_import,
                     }),
                 ),
             };
@@ -741,6 +752,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                             .iter()
                             .filter(|(other, defined)| {
                                 **other != *item
+                                    && generated(**other)
                                     && defined.is_ok()
                                     && names(at, &location[**other])
                                     && group_rpcs(**other).is_subset(&holds)
@@ -944,6 +956,19 @@ fn lib_source(
             }
             // Code in another crate: only a crate that depends on it, by its own name, can name it.
             match &export.host {
+                // A crate whose root file has no `import!` cannot bring the code it holds: only
+                // an `import!` added there since, which replans, would.
+                Some(Home {
+                    krate,
+                    root: Some(root),
+                    root_import: false,
+                    ..
+                }) => error(&format!(
+                    "`{krate}` holds the Rust code of `{}`, which names Rust types, and its root file {} brings it with its first `import!`. Fix: move one of `{krate}`'s `import!`s to the top of {}",
+                    export.name,
+                    root.display(),
+                    root.display()
+                )),
                 Some(home) => {
                     let renamers: Vec<&str> = crates
                         .iter()
@@ -956,8 +981,9 @@ fn lib_source(
                         .map(|root| root.display().to_string())
                         .unwrap_or_default();
                     format!(
-                        "$crate::__home_dependency!({} $alias [{}] [{}] {root:?} {requests:?} $request {{ {uses} }});",
+                        "$crate::__home_dependency!({} {:?} $alias [{}] [{}] {root:?} {requests:?} $request {{ {uses} }});",
                         home.krate,
+                        home.package,
                         home.planned.join(" "),
                         renamers.join(" ")
                     )
@@ -1082,21 +1108,16 @@ fn lib_source(
         "    ($kind:ident $package:literal $path:literal $name:ident $alias:ident $module:ident $request:literal) => {{ $crate::__import_request!({requests:?} $request $package); }};",
     );
     out.push_str("}\n");
-    host_macro(&mut out, config, files, hosted)?;
+    host_macro(&mut out, config, hosted)?;
     Ok(out)
 }
 
 /// `__host!("package" crate "file")`, which the first `import!` of each file expands: in each
-/// [`Hosted`] crate's root file, the code it holds. Elsewhere in that crate, if its root file has
-/// no `import!` to bring it, an error that says to add one. A package and a root file name one
-/// crate, where two crates of the workspace can share a name. A library and a binary of one
-/// package can share one too, so their other files check both roots.
-fn host_macro(
-    out: &mut String,
-    config: &Config,
-    files: &[RustFile],
-    hosted: &[Hosted],
-) -> Result<(), String> {
+/// [`Hosted`] crate's root file, the code it holds. Elsewhere, a check that the root files that
+/// bring code it may name still have their `import!`. A package and a root file name one crate,
+/// where two crates of the workspace can share a name. A library and a binary of one package can
+/// share one too, so their other files check both roots.
+fn host_macro(out: &mut String, config: &Config, hosted: &[Hosted]) -> Result<(), String> {
     let crates: &[Crate] = config.crates.as_deref().unwrap_or_default();
     let requests = crate::requests_file(&config.cache).display().to_string();
     let request = |krate: &Crate| format!("{}\t#host\t{}", krate.dir.display(), krate.name);
@@ -1117,34 +1138,13 @@ fn host_macro(
         let (name, root, package) = (&krate.name, &krate.root, &krate.package);
         let elsewhere = elsewhere.entry((package, name)).or_default();
         if !krate.root_import {
-            // The root file gained an `import!` since the build script last ran.
+            // The root file gained an `import!` since the build script last ran. Until it runs
+            // again, each import of the code this crate holds fails (see `uses_of`).
             let _ = writeln!(
                 out,
                 "    ({package:?} {name} {root:?}) => {{ $crate::__import_request!({requests:?} {:?} {name:?}); }};",
                 request(krate)
             );
-            let mut held: Vec<&str> = host
-                .files
-                .iter()
-                .flat_map(|hosted| {
-                    files
-                        .iter()
-                        .filter(|file| file.module == hosted.module)
-                        .flat_map(|file| &file.exports)
-                })
-                .filter(|export| export.host.as_ref().is_some_and(|home| home.krate == *name))
-                .map(|export| export.name.as_str())
-                .collect();
-            held.sort_unstable();
-            held.dedup();
-            let message = format!(
-                "`{name}` holds the Rust code of {}, which names Rust types, and its root file {root} brings it with its first `import!`. Fix: move one of `{name}`'s `import!`s to the top of {root}",
-                held.iter()
-                    .map(|name| format!("`{name}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            elsewhere.push(format!("::core::compile_error!({message:?});"));
             continue;
         }
         let mut tree = Tree::default();
@@ -1162,21 +1162,40 @@ fn host_macro(
         // The libraries it depends on whose code its own may name must still bring theirs.
         let held_below: String = hosted
             .iter()
+            .filter(|other| other.krate != host.krate)
             .map(|other| &crates[other.krate])
-            .filter(|other| {
-                other.lib
-                    && other.root_import
-                    && other.name != *name
-                    && krate.names.contains(&other.name)
-            })
+            .filter(|other| other.lib && other.root_import && krate.names.contains(&other.name))
             .map(|other| format!("        {}\n", root_import(other)))
+            .collect();
+        // A crate its code names that it depends on only under a target or a feature.
+        let conditional: String = krate
+            .conditional
+            .iter()
+            .filter(|(dependency, _)| {
+                let path = format!("::{dependency}::");
+                host.files.iter().any(|file| file.content.contains(&path))
+            })
+            .map(|(dependency, condition)| {
+                let message = format!(
+                    "`{name}` holds Rust code that names `{dependency}`, which {} has only under `cfg({condition})`. Fix: depend on `{dependency}` on every target and feature, or import from a crate that does",
+                    krate.dir.join("Cargo.toml").display()
+                );
+                format!("        #[cfg(not({condition}))]\n        ::core::compile_error!({message:?});\n")
+            })
             .collect();
         let message = format!(
             "the first `import!` in {root} brings the Rust code `{name}` holds for its imports, so it must be outside any `mod`. Fix: move it to the top of {root}"
         );
+        let gated = format!(
+            "the first `import!` in {root} brings the Rust code `{name}` holds for its imports, so it cannot be under a `#[cfg]`. Fix: put an `import!` without one above it"
+        );
         let _ = writeln!(
             out,
-            "    ({package:?} {name} {root:?}) => {{\n{alias}{held_below}        #[doc(hidden)]\n        #[allow(missing_docs, unreachable_pub, unused, clippy::all)]\n        pub mod __rsfx {{\n{body}        }}\n        const _: () = ::core::assert!(::rsfx::__is_root(::core::module_path!()), {message:?});\n    }};"
+            "    ({package:?} {name} {root:?} gated) => {{ ::core::compile_error!({gated:?}); }};"
+        );
+        let _ = writeln!(
+            out,
+            "    ({package:?} {name} {root:?}) => {{\n{alias}{held_below}{conditional}        #[doc(hidden)]\n        #[allow(missing_docs, unreachable_pub, unused, clippy::all)]\n        pub mod __rsfx {{\n{body}        }}\n        const _: () = ::core::assert!(::rsfx::__is_root(::core::module_path!()), {message:?});\n    }};"
         );
         // The root file may have lost its `import!` since the build script last ran.
         elsewhere.push(root_import(krate));
@@ -1184,7 +1203,7 @@ fn host_macro(
     for ((package, name), checks) in elsewhere {
         let _ = writeln!(
             out,
-            "    ({package:?} {name} $file:literal) => {{ {} }};",
+            "    ({package:?} {name} $file:literal $($gated:ident)?) => {{ {} }};",
             checks.join(" ")
         );
     }
@@ -1963,7 +1982,6 @@ fn plan(
         crates,
         below: &below,
         placed: HashMap::new(),
-        visiting: HashSet::new(),
     };
     let items = (0..world.items.len())
         .map(|index| match candidates[index] {
@@ -2000,7 +2018,6 @@ struct Planner<'a> {
     crates: Result<&'a [Crate], &'a str>,
     below: &'a [HashSet<usize>],
     placed: HashMap<Node, Placed>,
-    visiting: HashSet<Node>,
 }
 
 impl Planner<'_> {
@@ -2008,42 +2025,73 @@ impl Planner<'_> {
         if let Some(placed) = self.placed.get(node) {
             return placed.clone();
         }
-        // In a cycle the first node met decides for the rest.
-        if !self.visiting.insert(node.clone()) {
-            return Placed::At(None);
-        }
-        let (crates, used) = &self.uses[node];
-        let mut needs = crates.clone();
+        // Nodes in a cycle name each other, so they live in one place that names what each needs.
+        let uses = self.uses;
+        let cycle = self.cycle(node);
+        let mut needs = BTreeSet::new();
         let mut placed = None;
-        for dependency in used {
-            match self.place(dependency) {
-                Placed::At(None) => {}
-                Placed::At(Some(host)) => {
-                    if let Ok(crates) = self.crates {
-                        needs.insert(crates[host].name.clone());
+        'cycle: for member in &cycle {
+            let (crates, used) = &uses[member];
+            needs.extend(crates.iter().cloned());
+            for dependency in used
+                .iter()
+                .filter(|dependency| !cycle.contains(*dependency))
+            {
+                match self.place(dependency) {
+                    Placed::At(None) => {}
+                    Placed::At(Some(host)) => {
+                        if let Ok(crates) = self.crates {
+                            needs.insert(crates[host].name.clone());
+                        }
                     }
-                }
-                Placed::Unplanned => placed = Some(Placed::Unplanned),
-                Placed::Failed { reason, inherited } => {
-                    let reason = match inherited {
-                        true => reason,
-                        false => format!(
-                            "it uses `{}`, which cannot be used in Rust: {reason}",
-                            self.name(dependency)
-                        ),
-                    };
-                    placed = Some(Placed::Failed {
-                        reason,
-                        inherited: true,
-                    });
-                    break;
+                    Placed::Unplanned => placed = Some(Placed::Unplanned),
+                    Placed::Failed { reason, inherited } => {
+                        let reason = match inherited {
+                            true => reason,
+                            false => format!(
+                                "it uses `{}`, which cannot be used in Rust: {reason}",
+                                self.name(dependency)
+                            ),
+                        };
+                        placed = Some(Placed::Failed {
+                            reason,
+                            inherited: true,
+                        });
+                        break 'cycle;
+                    }
                 }
             }
         }
         let placed = placed.unwrap_or_else(|| self.choose(&needs, self.importers.get(node)));
-        self.visiting.remove(node);
-        self.placed.insert(node.clone(), placed.clone());
+        for member in cycle {
+            self.placed.insert(member, placed.clone());
+        }
         placed
+    }
+
+    /// `node` and every node that both uses it and is used by it, directly or not.
+    fn cycle(&self, node: &Node) -> BTreeSet<Node> {
+        let mut reached = BTreeSet::new();
+        let mut stack = vec![node];
+        while let Some(at) = stack.pop() {
+            for next in &self.uses[at].1 {
+                if reached.insert(next.clone()) {
+                    stack.push(next);
+                }
+            }
+        }
+        let mut cycle = BTreeSet::from([node.clone()]);
+        loop {
+            let before = cycle.len();
+            for at in &reached {
+                if self.uses[at].1.iter().any(|next| cycle.contains(next)) {
+                    cycle.insert(at.clone());
+                }
+            }
+            if cycle.len() == before {
+                return cycle;
+            }
+        }
     }
 
     fn name(&self, node: &Node) -> String {
@@ -2414,6 +2462,7 @@ mod tests {
             lib,
             names: names.iter().map(|name| name.to_string()).collect(),
             renamed: Default::default(),
+            conditional: Default::default(),
             root_import: true,
         };
         let crates = [
@@ -2442,7 +2491,6 @@ mod tests {
             crates: Ok(&crates),
             below: &below,
             placed: HashMap::new(),
-            visiting: HashSet::new(),
         };
         let needs: BTreeSet<String> = ["presence".into(), "catalog".into()].into();
         let choose = |importers: &[usize]| {
@@ -2471,6 +2519,46 @@ mod tests {
             planner.choose(&BTreeSet::new(), None),
             Placed::At(None)
         ));
+    }
+
+    #[test]
+    fn schemas_in_a_cycle_live_together() {
+        let crates = [Crate {
+            name: "engine".into(),
+            package: "engine".into(),
+            dir: PathBuf::from("engine"),
+            root: "src/lib.rs".into(),
+            lib: true,
+            names: ["owner".to_string()].into(),
+            renamed: Default::default(),
+            conditional: Default::default(),
+            root_import: true,
+        }];
+        let node = |name: &str| Node::Reference(name.into());
+        let uses = HashMap::from([
+            (
+                node("A"),
+                (["owner".to_string()].into(), [node("B")].into()),
+            ),
+            (node("B"), (BTreeSet::new(), [node("A")].into())),
+        ]);
+        let importers = HashMap::from([(node("A"), [0].into()), (node("B"), [0].into())]);
+        let world = World::default();
+        let below = [HashSet::new()];
+        for first in ["A", "B"] {
+            let mut planner = Planner {
+                world: &world,
+                uses: &uses,
+                importers: &importers,
+                crates: Ok(&crates),
+                below: &below,
+                placed: HashMap::new(),
+            };
+            planner.place(&node(first));
+            for name in ["A", "B"] {
+                assert!(matches!(planner.place(&node(name)), Placed::At(Some(0))));
+            }
+        }
     }
 
     #[test]

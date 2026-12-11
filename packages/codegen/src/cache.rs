@@ -41,6 +41,8 @@ pub struct Crate {
     pub names: BTreeSet<String>,
     /// Dependencies it renames, by their own crate name: generated code names neither.
     pub renamed: BTreeMap<String, String>,
+    /// Dependencies it has only under a target or a feature, with the `cfg` predicate they need.
+    pub conditional: BTreeMap<String, String>,
     /// Whether its root file holds an `import!`.
     pub root_import: bool,
 }

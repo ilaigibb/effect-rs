@@ -33,7 +33,9 @@ The code generated for such a contract lives, hidden, in the lowest crate that
 imports it and depends on the crates of the types it holds. Other crates that
 import it must depend on that crate; `import!` says so when they do not. That
 crate's root file (`src/lib.rs` or `src/main.rs`) needs an `import!` at the top
-level, outside any `mod`, which brings the hidden code. When two crates that
+level, outside any `mod` and without `#[cfg]`, which brings the hidden code,
+and that crate must depend on the types' crates on every target and feature.
+When two crates that
 import a contract do not depend on each other, import it in a crate both depend
 on. The type needs `Clone`, `Debug` and `PartialEq`, which generated types
 derive, and a public module path.

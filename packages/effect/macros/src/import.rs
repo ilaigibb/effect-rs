@@ -10,7 +10,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::{Ident, LitStr, Token, braced};
 
 use crate::module_name::module_name;
-use crate::scan::find_imports;
+use crate::scan::{FoundImport, find_imports};
 
 syn::custom_keyword!(from);
 
@@ -111,7 +111,8 @@ pub fn expand(input: TokenStream) -> TokenStream {
 }
 
 /// `::rsfx::__host!("package" crate "src/lib.rs")` from the first `import!` of each file: the
-/// `rsfx` crate answers the one in the crate's root file with the code this crate holds.
+/// `rsfx` crate answers the one in the crate's root file with the code this crate holds. A first
+/// call under `#[cfg]` may not expand, so the next one calls `__host!(... gated)`, an error there.
 fn host_call(crate_dir: &Path) -> TokenStream {
     if !proc_macro::is_available() {
         return TokenStream::new();
@@ -121,19 +122,25 @@ fn host_call(crate_dir: &Path) -> TokenStream {
         return TokenStream::new();
     };
     let file = std::fs::canonicalize(&file).unwrap_or(file);
-    let first = std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|text| Some(find_imports(&text).first()?.line));
+    let found: Vec<FoundImport> = std::fs::read_to_string(&file)
+        .map(|text| find_imports(&text).take(2).collect())
+        .unwrap_or_default();
     let crate_dir = std::fs::canonicalize(crate_dir).unwrap_or_else(|_| crate_dir.to_path_buf());
-    let (Some(first), Ok(relative), Ok(package), Ok(krate)) = (
-        first,
+    let (Ok(relative), Ok(package), Ok(krate)) = (
         file.strip_prefix(&crate_dir),
         std::env::var("CARGO_PKG_NAME"),
         std::env::var("CARGO_CRATE_NAME"),
     ) else {
         return TokenStream::new();
     };
-    if first != call.line() {
+    // The call's column is where its path starts, at or before its `import`, and well before the
+    // next call's on the line.
+    let (registers, gated) = match &found[..] {
+        [first, ..] if !first.gated => (first, None),
+        [_, next] => (next, Some(quote!(gated))),
+        _ => return TokenStream::new(),
+    };
+    if registers.line != call.line() || call.column() > registers.column {
         return TokenStream::new();
     }
     let relative: Vec<String> = relative
@@ -143,12 +150,12 @@ fn host_call(crate_dir: &Path) -> TokenStream {
     let relative = LitStr::new(&relative.join("/"), proc_macro2::Span::call_site());
     let package = LitStr::new(&package, proc_macro2::Span::call_site());
     let krate = Ident::new(&krate, proc_macro2::Span::call_site());
-    quote!(::rsfx::__host!(#package #krate #relative);)
+    quote!(::rsfx::__host!(#package #krate #relative #gated);)
 }
 
 /// Whether the file at `path` has an `import!`, as the build script finds them.
 fn has_import(path: &Path) -> bool {
-    std::fs::read_to_string(path).is_ok_and(|text| !find_imports(&text).is_empty())
+    std::fs::read_to_string(path).is_ok_and(|text| find_imports(&text).next().is_some())
 }
 
 /// The module an imported RPC group brings its RPCs in (see [`module_name`]).
@@ -322,10 +329,16 @@ pub fn replan(input: TokenStream) -> TokenStream {
     let parser =
         |input: ParseStream| -> syn::Result<[LitStr; 2]> { Ok([input.parse()?, input.parse()?]) };
     match syn::parse::Parser::parse2(parser, input) {
-        Ok([file, request]) => {
-            let _ = record(Path::new(&file.value()), &request.value());
-            TokenStream::new()
-        }
+        Ok([file, request]) => match record(Path::new(&file.value()), &request.value()) {
+            Ok(()) => TokenStream::new(),
+            Err(error) => {
+                let message = format!(
+                    "rsfx cannot record that its plan is stale in {}: {error}",
+                    file.value()
+                );
+                syn::Error::new(request.span(), message).to_compile_error()
+            }
+        },
         Err(error) => error.to_compile_error(),
     }
 }
@@ -364,16 +377,17 @@ pub fn root_import(input: TokenStream) -> TokenStream {
     syn::Error::new(proc_macro2::Span::call_site(), message).to_compile_error()
 }
 
-/// `__home_dependency!(krate name [planned importers] [renaming crates] "<root file>"
+/// `__home_dependency!(krate "package" name [planned importers] [renaming crates] "<root file>"
 /// "<requests file>" "<request>" { uses })`: `uses` when the importing crate can name `krate`, the
-/// crate that defines `name`'s Rust item, and `krate`'s root file (if it holds generated code)
-/// still brings it. A crate that renames `krate` gets an error that says not to, since generated
-/// code names it by its own name. Else a crate the build script did not plan for, or one whose
-/// `krate` no longer brings its code, records a request, since the plan is stale, and any other
-/// gets an error at `name` that says to depend on `krate`.
+/// crate of `package` that defines `name`'s Rust item, and `krate`'s root file (if it holds
+/// generated code) still brings it. A crate that renames `krate` gets an error that says not to,
+/// since generated code names it by its own name. Else a crate the build script did not plan for,
+/// or one whose `krate` no longer brings its code, records a request, since the plan is stale, and
+/// any other gets an error at `name` that says to depend on `package`.
 pub fn home_dependency(input: TokenStream) -> TokenStream {
     type Parsed = (
         Ident,
+        LitStr,
         Ident,
         Vec<Ident>,
         Vec<Ident>,
@@ -381,7 +395,7 @@ pub fn home_dependency(input: TokenStream) -> TokenStream {
         TokenStream,
     );
     let parser = |input: ParseStream| -> syn::Result<Parsed> {
-        let (krate, name) = (input.parse()?, input.parse()?);
+        let (krate, package, name) = (input.parse()?, input.parse()?, input.parse()?);
         let idents = |input: ParseStream| -> syn::Result<Vec<Ident>> {
             let list;
             syn::bracketed!(list in input);
@@ -395,31 +409,47 @@ pub fn home_dependency(input: TokenStream) -> TokenStream {
         let strings = [input.parse()?, input.parse()?, input.parse()?];
         let uses;
         braced!(uses in input);
-        Ok((krate, name, planned, renaming, strings, uses.parse()?))
+        Ok((
+            krate,
+            package,
+            name,
+            planned,
+            renaming,
+            strings,
+            uses.parse()?,
+        ))
     };
-    let (krate, name, planned, renaming, [root, file, request], uses) =
+    let (krate, package, name, planned, renaming, [root, file, request], uses) =
         match syn::parse::Parser::parse2(parser, input) {
             Ok(parsed) => parsed,
             Err(error) => return error.to_compile_error(),
         };
-    let krate = krate.to_string();
+    let (krate, package) = (krate.to_string(), package.value());
     let here = std::env::var("CARGO_CRATE_NAME").unwrap_or_default();
     let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
         .map(|dir| PathBuf::from(dir).join("Cargo.toml"))
         .unwrap_or_default();
     if here == krate {
-        return uses;
+        // Cargo sets neither for a library, whose own name needs an `extern crate self`.
+        let library = std::env::var("CARGO_PKG_NAME").is_ok_and(|here| here == package)
+            && std::env::var_os("CARGO_BIN_NAME").is_none()
+            && std::env::var_os("CARGO_TARGET_TMPDIR").is_none();
+        return match library {
+            true => within_crate(uses, &krate),
+            false => uses,
+        };
     }
     if renaming.iter().any(|renamer| *renamer == here) {
         let message = format!(
-            "`{name}` lives in the Rust crate `{krate}`, which {} renames, and rsfx names a crate by its own name. Fix: depend on `{krate}` without renaming it",
+            "`{name}` lives in the Rust crate `{krate}`, which {} renames, and rsfx names a crate by its own name. Fix: depend on `{package}` without renaming it",
             manifest.display()
         );
         return syn::Error::new(name.span(), message).to_compile_error();
     }
     let root = root.value();
     let manifest_text = std::fs::read_to_string(&manifest).unwrap_or_default();
-    if depends_on(&manifest_text, &krate) {
+    if depends_on(&manifest_text, &krate) || depends_on(&manifest_text, &package.replace('-', "_"))
+    {
         if root.is_empty() || has_import(Path::new(&root)) {
             return uses;
         }
@@ -434,7 +464,7 @@ pub fn home_dependency(input: TokenStream) -> TokenStream {
     // A Rust type's own crate plans nothing: its importers must depend on it.
     let message = if planned.is_empty() || planned.iter().any(|importer| *importer == here) {
         format!(
-            "`{name}` lives in the Rust crate `{krate}`. Fix: add `{krate}` to [dependencies] in {}",
+            "`{name}` lives in the Rust crate `{krate}`. Fix: add `{package}` to [dependencies] in {}",
             manifest.display()
         )
     } else {
@@ -447,6 +477,36 @@ pub fn home_dependency(input: TokenStream) -> TokenStream {
         }
     };
     syn::Error::new(name.span(), message).to_compile_error()
+}
+
+/// `uses` with each `use ::krate` as `use crate`.
+fn within_crate(uses: TokenStream, krate: &str) -> TokenStream {
+    use proc_macro2::TokenTree;
+    let tokens: Vec<TokenTree> = uses.into_iter().collect();
+    let mut out = Vec::with_capacity(tokens.len());
+    let mut at = 0;
+    while at < tokens.len() {
+        if let [
+            TokenTree::Ident(keyword),
+            TokenTree::Punct(first),
+            TokenTree::Punct(second),
+            TokenTree::Ident(name),
+            ..,
+        ] = &tokens[at..]
+            && keyword == "use"
+            && first.as_char() == ':'
+            && second.as_char() == ':'
+            && name == krate
+        {
+            out.push(tokens[at].clone());
+            out.push(TokenTree::Ident(Ident::new("crate", name.span())));
+            at += 4;
+            continue;
+        }
+        out.push(tokens[at].clone());
+        at += 1;
+    }
+    out.into_iter().collect()
 }
 
 /// Whether a crate of this Cargo.toml can name `krate`: the package's own tests and binaries can,
@@ -478,6 +538,22 @@ mod tests {
             assert!(depends_on(manifest, krate), "{krate}");
         }
         assert!(!depends_on(manifest, "tokio"));
+    }
+
+    #[test]
+    fn a_library_names_its_own_items_from_crate() {
+        let uses = quote!(
+            use ::owner::Id as OwnId;
+            use ::other::owner::Id as Other;
+        );
+        assert_eq!(
+            within_crate(uses, "owner").to_string(),
+            quote!(
+                use crate::Id as OwnId;
+                use ::other::owner::Id as Other;
+            )
+            .to_string()
+        );
     }
 
     #[test]

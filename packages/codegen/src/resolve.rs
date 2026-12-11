@@ -2,7 +2,7 @@
 //! sources, plus each one `import!` asked for since (`target/rsfx/requests`), resolved from the
 //! importing crate the way Node resolves a package: `node_modules` links, then workspace packages.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::{Config, Crate, Import, find_imports};
@@ -28,7 +28,7 @@ impl Config {
                 else {
                     continue;
                 };
-                let found = find_imports(&text);
+                let found: Vec<_> = find_imports(&text).collect();
                 for import in &found {
                     wanted.insert((dir.to_path_buf(), import.specifier.clone()));
                 }
@@ -137,8 +137,37 @@ fn crates_of(metadata: &serde_json::Value) -> Vec<Crate> {
             continue;
         };
         let dir = real(dir).unwrap_or_else(|| dir.to_path_buf());
-        // Each dependency as its code names it, and its own crate name.
-        let dependencies = |dev: bool| -> Vec<(String, String)> {
+        // The features that turn each optional dependency on, directly or through another one.
+        let features = package["features"].as_object().cloned().unwrap_or_default();
+        let enabling = |key: &str| -> Vec<String> {
+            let turns_on = |value: &str| {
+                value == key
+                    || value.strip_prefix("dep:") == Some(key)
+                    || value
+                        .strip_prefix(key)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            };
+            let mut found = BTreeSet::new();
+            loop {
+                let before = found.len();
+                for (feature, values) in &features {
+                    let mut values = values
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(serde_json::Value::as_str);
+                    if values.any(|value| turns_on(value) || found.contains(value)) {
+                        found.insert(feature.clone());
+                    }
+                }
+                if found.len() == before {
+                    return found.into_iter().collect();
+                }
+            }
+        };
+        // Each dependency as its code names it, its own crate name, and the `cfg` it is under. A
+        // target given as a triple counts as always on.
+        let dependencies = |dev: bool| -> Vec<(String, String, Option<String>)> {
             let list = package["dependencies"]
                 .as_array()
                 .cloned()
@@ -158,7 +187,23 @@ fn crates_of(metadata: &serde_json::Value) -> Vec<Crate> {
                     let named = dependency["rename"]
                         .as_str()
                         .map_or_else(|| own.clone(), crate_name);
-                    Some((named, own))
+                    let target = dependency["target"]
+                        .as_str()
+                        .and_then(|target| target.strip_prefix("cfg(")?.strip_suffix(')'));
+                    let feature = dependency["optional"].as_bool().unwrap_or(false).then(|| {
+                        let key = dependency["rename"].as_str().unwrap_or(name);
+                        let features: Vec<String> = enabling(key)
+                            .iter()
+                            .map(|feature| format!("feature = {feature:?}"))
+                            .collect();
+                        any_of(&features)
+                    });
+                    let condition = match (target, feature) {
+                        (None, feature) => feature,
+                        (Some(target), None) => Some(target.to_string()),
+                        (Some(target), Some(feature)) => Some(format!("all({target}, {feature})")),
+                    };
+                    Some((named, own, condition))
                 })
                 .collect()
         };
@@ -202,8 +247,18 @@ fn crates_of(metadata: &serde_json::Value) -> Vec<Crate> {
             let dependencies = dependencies(dev);
             let mut names: BTreeSet<String> = dependencies
                 .iter()
-                .map(|(named, _)| named.clone())
+                .map(|(named, ..)| named.clone())
                 .collect();
+            let mut conditions: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
+            for (named, _, condition) in &dependencies {
+                let entry = conditions
+                    .entry(named.clone())
+                    .or_insert_with(|| Some(Vec::new()));
+                match (entry.as_mut(), condition) {
+                    (Some(list), Some(condition)) => list.push(condition.clone()),
+                    _ => *entry = None,
+                }
+            }
             if let (false, Some(library)) = (lib, library) {
                 names.insert(library.clone());
             }
@@ -216,14 +271,26 @@ fn crates_of(metadata: &serde_json::Value) -> Vec<Crate> {
                 names,
                 renamed: dependencies
                     .into_iter()
-                    .filter(|(named, own)| named != own)
-                    .map(|(named, own)| (own, named))
+                    .filter(|(named, own, _)| named != own)
+                    .map(|(named, own, _)| (own, named))
+                    .collect(),
+                conditional: conditions
+                    .into_iter()
+                    .filter_map(|(named, list)| Some((named, any_of(&list?))))
                     .collect(),
                 root_import: false,
             });
         }
     }
     crates
+}
+
+/// A `cfg` predicate that holds when any of `predicates` does.
+fn any_of(predicates: &[String]) -> String {
+    match predicates {
+        [one] => one.clone(),
+        _ => format!("any({})", predicates.join(", ")),
+    }
 }
 
 /// The crate a source file of the package at `dir` belongs to, and whether it is that crate's root:
@@ -501,6 +568,39 @@ fn workspace_rust_files(root: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dependency_under_a_target_or_a_feature_keeps_its_cfg() {
+        let metadata = serde_json::json!({ "packages": [
+            { "name": "app", "manifest_path": "/w/app/Cargo.toml",
+              "targets": [{ "name": "app", "kind": ["lib"], "src_path": "/w/app/src/lib.rs" }],
+              "features": {
+                "full": ["extra"], "extra": ["dep:store"], "weak": ["store?/sync"], "gpu": ["dep:gpu"],
+              },
+              "dependencies": [
+                { "name": "store", "optional": true, "target": null },
+                { "name": "presence", "target": "cfg(unix)" },
+                { "name": "presence", "target": "cfg(windows)" },
+                { "name": "catalog", "target": "cfg(unix)" },
+                { "name": "catalog", "target": null },
+                { "name": "gpu", "optional": true, "target": "cfg(unix)" },
+              ] },
+        ] });
+        let crates = crates_of(&metadata);
+        let conditional: Vec<(&str, &str)> = crates[0]
+            .conditional
+            .iter()
+            .map(|(name, condition)| (name.as_str(), condition.as_str()))
+            .collect();
+        assert_eq!(
+            conditional,
+            [
+                ("gpu", "all(unix, feature = \"gpu\")"),
+                ("presence", "any(unix, windows)"),
+                ("store", "any(feature = \"extra\", feature = \"full\")"),
+            ]
+        );
+    }
 
     #[test]
     fn each_target_names_its_dependencies_and_its_library() {
