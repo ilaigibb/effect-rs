@@ -246,7 +246,7 @@ and that crate must depend on the types' crates on every target and feature.
 When two crates that
 import a contract do not depend on each other, import it in a crate both depend
 on. The type needs `Clone`, `Debug` and `PartialEq`, which generated types
-derive, and a public module path.
+derive, `Ord` too as a record's key, and a public module path.
 
 A group used only between Rust programs can be written in Rust with
 `#[rpc(...)]` on each payload type and `rpc_group!`; see the
