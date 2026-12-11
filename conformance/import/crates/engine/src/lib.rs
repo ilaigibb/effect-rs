@@ -17,7 +17,7 @@ pub const LOCKED: &str = "11111111-1111-4111-8111-111111111111";
 pub fn serve(builder: RpcServerBuilder<EngineRpcs>) -> RpcServerBuilder<EngineRpcs> {
     builder
         .handle(|EngineInstall { id }, _| async move {
-            match id.0.as_str() {
+            match id.0.to_string().as_str() {
                 SEEDED => Ok(format!("installed {}", id.0)),
                 LOCKED => Err(TodoLocked {
                     id,
@@ -28,7 +28,7 @@ pub fn serve(builder: RpcServerBuilder<EngineRpcs>) -> RpcServerBuilder<EngineRp
             }
         })
         .handle_stream(|EngineProgress { id }, _| {
-            let steps = match id.0.as_str() {
+            let steps = match id.0.to_string().as_str() {
                 SEEDED => vec![Ok("downloading".to_string()), Ok("done".to_string())],
                 _ => vec![Ok("looking".to_string()), Err(TodoNotFound { id })],
             };
@@ -51,6 +51,8 @@ fn status(user_id: presence::UserId) -> presence::UserStatus {
     presence::UserStatus {
         user_id,
         profile_name: Some("Ann".into()),
-        last_update: DateTimeUtc::from_epoch_millis(1_796_983_200_000).expect("a valid instant"),
+        // Millisecond precision, where chrono's spelling and Effect's agree.
+        last_update: DateTimeUtc::from_timestamp_millis(1_796_983_200_250)
+            .expect("a valid instant"),
     }
 }

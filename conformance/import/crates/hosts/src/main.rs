@@ -123,7 +123,7 @@ async fn call(port: u16) {
             .header("x-user", "ann")
             .header("x-session", "s1")
     };
-    let id = |value: &str| TodoId(value.into());
+    let id = |value: &str| TodoId(value.parse().expect("a UUID"));
     let url = |path: &str| format!("ws://127.0.0.1:{port}/{path}");
     let json = RpcSerialization::Json;
     // The engine's RPCs are the same types in both groups; only each call's failure differs.
