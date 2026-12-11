@@ -156,12 +156,14 @@ pub fn generate_types(
 }
 
 /// The path of the Rust type a node is ([`RUST_TYPE`]), marked on it or on the reference it names.
+/// A mark that is no crate's path (`bool`) is ignored.
 pub fn rust_type<'a>(node: &'a Representation, references: &'a References) -> Option<&'a str> {
     let node = match node {
         Representation::Reference { reference } => references.get(reference)?,
         node => node,
     };
-    node.annotations()?.get(RUST_TYPE)?.as_str()
+    let path = node.annotations()?.get(RUST_TYPE)?.as_str()?;
+    path.contains("::").then_some(path)
 }
 
 /// Whether a node, not counting the named types it references, holds a check or a number, or is a

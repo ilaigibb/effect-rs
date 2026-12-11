@@ -141,17 +141,17 @@ impl DocumentBuilder {
         Representation::reference(key)
     }
 
-    /// Marks `representation`, which describes `T`, with [`representation::RUST_TYPE`]. A generic type stays
-    /// unmarked: no one path names it.
+    /// Marks `representation`, which describes `T`, with [`representation::RUST_TYPE`]. Only a
+    /// named type is marked: a built-in such as `bool` or a generic type has no crate's path.
     pub fn mark_rust_type<T: ?Sized>(&mut self, representation: &mut Representation) {
         let path = std::any::type_name::<T>();
         if path.contains('<') {
             return;
         }
-        let node = match representation {
-            Representation::Reference { reference } => self.references.get_mut(reference.as_str()),
-            node => Some(node),
+        let Representation::Reference { reference } = representation else {
+            return;
         };
+        let node = self.references.get_mut(reference.as_str());
         if let Some(annotations) = node.and_then(Representation::annotations_mut) {
             annotations
                 .get_or_insert_with(Default::default)

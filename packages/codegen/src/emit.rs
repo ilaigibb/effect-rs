@@ -1784,6 +1784,7 @@ fn rust_type_of<'a>(
     node.get("annotations")
         .and_then(|annotations| annotations.get(RUST_TYPE)?.as_str())
         .or_else(|| own(references.get(node.get("$ref")?.as_str()?)?))
+        .filter(|path| path.contains("::"))
 }
 
 /// Whether a representation names a Rust type, following references.
