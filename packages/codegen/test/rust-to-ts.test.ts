@@ -148,6 +148,16 @@ describe("Rust schemas in Effect", () => {
     writeFileSync(file, toTypeScript(rustExport));
     const generated = (await import(pathToFileURL(file).href)) as Record<string, Schema.Top>;
     for (const name of Object.keys(expected)) {
+      // The source Codegen printed builds the very schema a TypeScript user would write.
+      const written = toExport([{ name, schema: expected[name]! }]);
+      const printed = toExport([{ name, schema: generated[name]! }]);
+      expect(
+        firstDifference(
+          canonical(written.representations[0], written.references),
+          canonical(printed.representations[0], printed.references),
+        ),
+        name,
+      ).toBeUndefined();
       const values = await samples(expected[name]!);
       const decode = Schema.decodeUnknownExit(Schema.toCodecJson(generated[name]!));
       for (const json of values)

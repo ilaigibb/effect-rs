@@ -37,6 +37,9 @@ testing = ["rsfx-core/testing"]
 # `rsfx::testing::roundtrip`, which proves every imported type survives Effect to Rust and back.
 # For tests: turn it on in `[dev-dependencies]`.
 roundtrip = ["import", "dep:serde_json"]
+# `rsfx::testing::typescript`, which writes the TypeScript copy of Rust types with
+# `#[derive(Schema)]`. For tests: turn it on in `[dev-dependencies]`.
+typescript = ["derive", "dep:serde_json"]
 # `https://` clients with `http`, and `wss://` ones with `websocket`. It turns neither on.
 tls = ["rsfx-core/tls"]
 
@@ -51,3 +54,10 @@ serde_json = { workspace = true, optional = true }
 # Generates the Rust copy of the TypeScript contracts the workspace imports.
 [build-dependencies]
 rsfx-build = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde.workspace = true
+
+[[test]]
+name = "typescript"
+required-features = ["typescript"]

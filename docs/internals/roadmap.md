@@ -30,7 +30,6 @@ Roughly in this order.
 - **One trace and DevTools that see Rust.** Rust's spans join the TypeScript trace across every call, and Rust speaks Effect's DevTools protocol (`effect/devtools`), so Effect DevTools shows a Rust program next to the TypeScript one as if they were one app. Export through OpenTelemetry the way `effect/observability` does.
 - **Tests across both languages, one setup.** Grow `@rsfx/vitest` until one config and one `@effect/vitest` run drive every program in an app, whatever its language, with one result.
 - **Reactivity across the bridge.** When Rust changes data, the TypeScript reads that depend on it rerun, the way `effect/reactivity`'s `Reactivity` works inside TypeScript. An Effect UI `Query` then refreshes on a Rust write with no extra code.
-- **Rust-home contracts.** Write a regular Rust type with `#[derive(Schema)]` and TypeScript imports it through `@rsfx/codegen`, so the bridge works both ways.
 - **More of Effect's schema in Rust.** `Date`, `ReadonlySet`, `ReadonlyMap`, `URL` and `Duration`, and the 11 checks that fail in the generator today.
 - **Porting logic, one rung at a time.** What cannot cross fails where it is used, so each rung makes more contracts cross:
   1. Effect's built-in transformations (`NumberFromString`, `Trim`, `DateTimeFromString` and the rest), ported by hand once.

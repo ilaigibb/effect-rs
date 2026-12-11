@@ -32,6 +32,7 @@ or a transport:
 | `sql-sqlite` | `rsfx::sql_sqlite`, as `@effect/sql-sqlite-node`.               |
 | `testing`    | A TypeScript test drives the program, through `@rsfx/vitest`.   |
 | `roundtrip`  | `rsfx::testing::roundtrip`, for a test. Turn it on in dev-deps. |
+| `typescript` | `rsfx::testing::typescript`, for a test. Turn it on in dev-deps. |
 
 The first build runs Node to load the contracts. Later builds run it only when a
 TypeScript file it read changes. When the build stops, it says why:

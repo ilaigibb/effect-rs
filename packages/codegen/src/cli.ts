@@ -3,8 +3,10 @@
 //
 //   rsfx-codegen import <package dir ...>       describe contract packages for `rsfx::import!`
 //   rsfx-codegen roundtrip                      Effect's half of `rsfx::testing::roundtrip`, stdin to stdout
+//   rsfx-codegen typescript [crate]             TypeScript for a Rust schema export, stdin to stdout
 
 import { readFileSync } from "node:fs";
+import { toTypeScript, type ExportJson } from "./document.ts";
 import { importPackages } from "./import.ts";
 import { roundtrip, type Request } from "./roundtrip.ts";
 
@@ -23,8 +25,13 @@ async function main(): Promise<void> {
       process.stdout.write(JSON.stringify(await roundtrip(request)));
       return;
     }
+    case "typescript": {
+      const json = JSON.parse(readFileSync(0, "utf8")) as ExportJson;
+      process.stdout.write(toTypeScript(json, args[0]));
+      return;
+    }
     default:
-      throw new Error("usage: rsfx-codegen <import|roundtrip> ...");
+      throw new Error("usage: rsfx-codegen <import|roundtrip|typescript> ...");
   }
 }
 

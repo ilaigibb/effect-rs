@@ -13,6 +13,14 @@ export default defineConfig({
   },
   test: { exclude: IGNORED.map((pattern) => `**/${pattern}`) },
   // `node scripts/ai-docgen.ts` writes every `LLMS.md`, and `--check` holds them to its output.
-  fmt: { ignorePatterns: [...IGNORED, "**/LLMS.md"] },
+  // `rsfx::testing::typescript` writes these, and its test compares them byte for byte.
+  fmt: {
+    ignorePatterns: [
+      ...IGNORED,
+      "**/LLMS.md",
+      "ai-docs/src/11_schema/fixtures/presence.ts",
+      "conformance/import/contracts/src/presence.ts",
+    ],
+  },
   lint: { ignorePatterns: IGNORED },
 });
