@@ -55,6 +55,9 @@ fn main() {
         .net(["example.com:443"])
         .build();
     tauri::Builder::default()
+        // `Dialog` and `Opener` use the app's own dialog and opener plugins.
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(rsfx)
         .run(tauri::generate_context!())
         .expect("the app runs");

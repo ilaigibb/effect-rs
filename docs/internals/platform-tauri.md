@@ -30,4 +30,4 @@ Files, through the `rsfx` scheme or the dev route, are served with a sandboxing 
 
 ## Tauri's plugins
 
-The services use the official dialog, opener, deep-link and single-instance plugins through their Rust APIs only; no capability grants their commands. Tauri holds its plugin store while a plugin sets up, so the `rsfx` plugin can't register others then without deadlocking. It wraps them instead and runs their setup and events itself, so the app still adds one plugin.
+The services use the official dialog, opener, deep-link and single-instance plugins through their Rust APIs only; no capability grants their commands. Tauri holds its plugin store while a plugin sets up, so the `rsfx` plugin can't register others then without deadlocking. It wraps deep-link and single-instance instead and runs their setup and events itself. Dialog and opener are the app's to add: apps often use them directly too, and a second copy set up inside `rsfx` would run twice. The plugin checks for them once the app is ready, so a missing one fails at startup.

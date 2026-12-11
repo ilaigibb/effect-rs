@@ -11,6 +11,8 @@ futures-util = "0.3"
 rsfx = { path = "../../../../effect" }
 rsfx-platform-tauri = { path = "../.." }
 tauri = "2.11"
+tauri-plugin-dialog = "2.4"
+tauri-plugin-opener = "2.5"
 tokio = { version = "1", features = ["net", "time"] }
 
 [build-dependencies]
