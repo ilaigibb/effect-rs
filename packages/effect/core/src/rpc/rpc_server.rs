@@ -257,32 +257,26 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
     /// Registers the handlers of a group `G` holds, written once for `H`:
     /// `builder.include(engine::serve)` with `fn serve(RpcServerBuilder<H>) -> RpcServerBuilder<H>`.
     /// Middleware `serve` adds runs for `H`'s RPCs only, as `H.middleware(...)` does in Effect.
+    /// Its handlers replace any registered for the same RPCs; options stay this builder's.
     pub fn include<H: RpcGroup>(
-        self,
+        mut self,
         serve: impl FnOnce(RpcServerBuilder<H>) -> RpcServerBuilder<H>,
     ) -> Self
     where
         G: Includes<H>,
     {
-        let before = self.middlewares.len();
-        let mut included = serve(self.regroup());
-        for (only, _) in &mut included.middlewares[before..] {
-            if let Only::Every = only {
-                *only = Only::Group(H::RPCS);
-            }
-        }
-        included.regroup()
-    }
-
-    /// The same handlers under another group's type. Sound only between groups whose shared RPCs
-    /// are the same Rust types, which [`Includes`] promises.
-    fn regroup<H: RpcGroup>(self) -> RpcServerBuilder<H> {
-        RpcServerBuilder {
-            handlers: self.handlers,
-            middlewares: self.middlewares,
-            options: self.options,
-            group: PhantomData,
-        }
+        // Sound because `Includes` promises the shared RPCs are the same Rust types.
+        let included = serve(RpcServerBuilder::new());
+        self.handlers.extend(included.handlers);
+        self.middlewares
+            .extend(included.middlewares.into_iter().map(|(only, middleware)| {
+                let only = match only {
+                    Only::Every => Only::Group(H::RPCS),
+                    only => only,
+                };
+                (only, middleware)
+            }));
+        self
     }
 
     pub fn options(mut self, options: RpcServerOptions) -> Self {
