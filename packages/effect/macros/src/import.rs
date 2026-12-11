@@ -516,7 +516,8 @@ fn within_crate(uses: TokenStream, krate: &str) -> TokenStream {
 fn depends_on(manifest: &str, krate: &str) -> bool {
     let named = |text: &str| text.trim().trim_matches(['"', '\'']).replace('-', "_") == krate;
     manifest.lines().any(|line| {
-        let line = line.trim();
+        // No crate name or key holds a `#`, so one starts a comment.
+        let line = line.split('#').next().unwrap_or_default().trim();
         match line.strip_prefix('[') {
             Some(table) => named(table.trim_end_matches(']').rsplit('.').next().unwrap_or("")),
             None => match line.split_once('=') {
@@ -533,8 +534,14 @@ mod tests {
 
     #[test]
     fn a_dependency_is_any_key_that_names_the_crate() {
-        let manifest = "[package]\nname = \"engine\"\n\n[dependencies]\nmodrinth-content-management.workspace = true\n\"serde\" = \"1\"\n\n[target.'cfg(unix)'.dependencies.presence]\npath = \"../presence\"\n";
-        for krate in ["engine", "modrinth_content_management", "serde", "presence"] {
+        let manifest = "[package]\nname = \"engine\" # the App's\n\n[dependencies]\nmodrinth-content-management.workspace = true\n\"serde\" = \"1\"\n\n[target.'cfg(unix)'.dependencies.presence]\npath = \"../presence\"\n\n[dependencies.catalog] # contract owner\npath = \"../catalog\"\n";
+        for krate in [
+            "engine",
+            "modrinth_content_management",
+            "serde",
+            "presence",
+            "catalog",
+        ] {
             assert!(depends_on(manifest, krate), "{krate}");
         }
         assert!(!depends_on(manifest, "tokio"));
