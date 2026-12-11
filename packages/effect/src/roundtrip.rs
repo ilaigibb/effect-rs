@@ -1,8 +1,6 @@
 //! `rsfx::testing::roundtrip`: proves every imported type survives Effect to Rust and back.
 
 use std::collections::HashSet;
-use std::io::Write;
-use std::process::{Command, Stdio};
 
 use rsfx::schema::{self, Document, Representation, Schema};
 use serde::Serialize;
@@ -117,28 +115,12 @@ pub fn roundtrip() {
 }
 
 fn run_effect(codegen: &str, request: &Value) -> Value {
-    let mut child = Command::new("node")
-        .arg(codegen)
-        .arg("roundtrip")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|error| panic!("cannot run node: {error}. Install Node 22.18 or newer"));
-    let mut stdin = child.stdin.take().expect("piped");
-    // Node reads all of it before it answers, so writing first cannot block on a full stdout.
-    stdin
-        .write_all(request.to_string().as_bytes())
-        .expect("node takes the request");
-    drop(stdin);
-    let output = child.wait_with_output().expect("node runs");
-    if !output.status.success() {
-        panic!(
-            "rsfx-codegen roundtrip failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+    let output = crate::node::run(
+        std::path::Path::new(codegen),
+        &["roundtrip"],
+        &request.to_string(),
+    );
+    serde_json::from_slice(&output).unwrap_or_else(|error| {
         panic!("rsfx-codegen roundtrip printed something unreadable: {error}")
     })
 }

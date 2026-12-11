@@ -2,7 +2,7 @@
 
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vite-plus/test";
-import { toExport } from "../src/document.ts";
+import { toExport, toTypeScript } from "../src/document.ts";
 
 const exportOf = (schema: Schema.Top) => () => toExport([{ name: "Root", schema }]);
 
@@ -51,5 +51,15 @@ describe("toExport", () => {
     ]) {
       expect(exportOf(Schema.Struct({ a: schema }))).toThrow("fails the schema's checks");
     }
+  });
+});
+
+describe("toTypeScript", () => {
+  it("refuses two names that would be one TypeScript identifier", () => {
+    const json = toExport([
+      { name: "User-Id", schema: Schema.String },
+      { name: "UserId", schema: Schema.Boolean },
+    ]);
+    expect(() => toTypeScript(json)).toThrow("Two schemas would both be `UserId` in TypeScript");
   });
 });

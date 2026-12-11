@@ -4,6 +4,12 @@
 
 A type crosses as Effect's own `SchemaRepresentation` document (the persistent JSON of `toJsonMultiDocument`), never as a format of ours. TypeScript produces it with `SchemaRepresentation.toRepresentations`, Rust produces it from `#[derive(Schema)]`, and each side generates its code from the other's document: Rust through [`rsfx::codegen`](../../packages/effect/core/src/codegen.rs), TypeScript through Effect's own `Codegen`. A document describes the encoded side, which is exactly what crosses the wire, so a `Schema.Class` arrives in Rust as a plain struct of its JSON form.
 
+## Rust-home types reach TypeScript through a test
+
+A Rust type's document comes from running its `Schema` impl, and Rust cannot list a crate's types, so some Rust code must name each one. A test in the crate that owns them does ([`rsfx::testing::typescript`](../../packages/effect/src/typescript.rs)): it is already built with the workspace's features, costs a normal build nothing, and runs where CI runs. The TypeScript is a committed file rather than one under `target/`, because tsc, Vite, Node and `import!`'s own contract loader all need it on disk before any cargo build, and a fresh checkout must typecheck. A stale file fails the test after it is rewritten, which keeps CI loud and the local fix one rerun away.
+
+A TypeScript contract holding a Rust-home type, imported back into Rust, becomes a generated copy in the `rsfx` crate, not the home crate's type: the home crate depends on `rsfx`, so `rsfx` cannot name it.
+
 ## Rust holds values to Effect's rules, not serde's
 
 serde alone cannot say what Effect says: excess keys are ignored and dropped, `null` is a valid value for an optional key, and checks (`isMinLength`, `isPattern`, ...) reject values that type fine. So [`schema::decode`](../../packages/effect/core/src/schema.rs) first runs the type's document over the JSON ([`parser.rs`](../../packages/effect/core/src/schema/parser.rs)) and hands serde what Effect decodes: excess keys dropped, decoding defaults and `catchDecoding` fallbacks in, bigints and dates in their canonical spelling. `schema::encode` runs the same check on what serde wrote, so Rust never sends a value Effect would reject. The derive reads serde's attributes so the document always describes what serde actually writes, and fails at compile time on attributes it cannot describe (`deny_unknown_fields`, `with` without `#[schema(as = ...)]`).

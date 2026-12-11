@@ -24,7 +24,7 @@ tokio = { workspace = true, features = ["full"] }
 tracing.workspace = true
 
 [dev-dependencies]
-rsfx = { path = "../packages/effect", features = ["roundtrip"] }
+rsfx = { path = "../packages/effect", features = ["roundtrip", "typescript"] }
 
 [[example]]
 name = "contracts-import"
@@ -65,6 +65,10 @@ path = "src/50_http/01_transports.rs"
 [[example]]
 name = "schema-derive"
 path = "src/11_schema/01_derive.rs"
+
+[[test]]
+name = "schema-typescript"
+path = "src/11_schema/02_typescript.rs"
 
 [[example]]
 name = "sql-repository"

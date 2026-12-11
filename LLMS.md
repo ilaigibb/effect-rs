@@ -52,6 +52,7 @@ or a transport:
 | `sql-sqlite` | `rsfx::sql_sqlite`, as `@effect/sql-sqlite-node`.               |
 | `testing`    | A TypeScript test drives the program, through `@rsfx/vitest`.   |
 | `roundtrip`  | `rsfx::testing::roundtrip`, for a test. Turn it on in dev-deps. |
+| `typescript` | `rsfx::testing::typescript`, for a test. Turn it on in dev-deps. |
 
 The first build runs Node to load the contracts. Later builds run it only when a
 TypeScript file it read changes. When the build stops, it says why:
@@ -212,9 +213,26 @@ names in snake case, `safe_int`, `optional_key`, and `as = OtherType` for a
 field serde writes with `with`. An attribute the derive cannot describe, such as
 `deny_unknown_fields`, fails at compile time.
 
-TypeScript cannot import a Rust type yet, so a contract that crosses the bridge
-is written in TypeScript. A group used only between Rust programs can be written
-in Rust with `#[rpc(...)]` on each payload type and `rpc_group!`; see the
+A contract's home is TypeScript unless a Rust crate must own the type, such as
+a crate kept close to an upstream that changes it. TypeScript then imports the
+Rust type. One test in that crate lists the types, and
+`rsfx::testing::typescript` writes their schemas to a TypeScript file through
+Effect's own `Codegen`: checks, optional keys and the rest of what the derive
+reads. A contract imports and re-exports that file like any other module. Turn
+on rsfx's `typescript` feature in `[dev-dependencies]`.
+
+Commit the file. When it is missing or no longer matches the Rust types, the
+test writes the new one and fails, so CI fails on a stale copy and the next
+local run passes. Run `cargo test --no-fail-fast` to update it: another test
+that reads the stale copy may fail first. Keep the file out of your formatter: the test compares it
+byte for byte.
+
+Rust that imports a contract holding such a type gets the generated copy, a
+type of its own with the same JSON and rules. Move a value between the two
+with `schema::decode(schema::encode(&value)?)`.
+
+A group used only between Rust programs can be written in Rust with
+`#[rpc(...)]` on each payload type and `rpc_group!`; see the
 [conformance contract](./packages/effect/core/examples/rpc_conformance/contract.rs).
 
 ### Decoding a settings file through a derived schema
@@ -282,6 +300,59 @@ fn main() {
             .to_json()
     );
 }
+```
+
+### Letting TypeScript import a Rust type
+
+The crate that owns the types lists the ones TypeScript imports, in one test. It writes their
+Effect schemas to a TypeScript file the contracts package imports. Commit the file; the test
+fails while it is stale.
+
+```rust
+use rsfx::schema::{DateTimeUtc, Export, Schema};
+use serde::{Deserialize, Serialize};
+
+// In a real crate these live in `src/`, and the test imports them.
+#[derive(Schema, Serialize, Deserialize)]
+#[serde(transparent)]
+#[schema(check(is_pattern("^[0-9A-Za-z]{8}$")))]
+pub struct UserId(pub String);
+
+#[derive(Schema, Serialize, Deserialize)]
+pub struct UserStatus {
+    pub user_id: UserId,
+    // `Schema.NullOr(Schema.String)`, as serde writes `None`.
+    pub profile_name: Option<String>,
+    pub last_update: DateTimeUtc,
+}
+
+#[test]
+fn typescript() {
+    rsfx::testing::typescript(
+        // Relative to the crate: here, a folder of the contracts package beside it.
+        "src/11_schema/fixtures/presence.ts",
+        Export::new()
+            .schema::<UserId>("UserId")
+            .schema::<UserStatus>("UserStatus"),
+    );
+}
+```
+
+### Importing the Rust type into a contract
+
+The file the test wrote holds plain Effect schemas, so a contract imports and re-exports them
+like any other module. Everything on the wire then lives in the contracts package.
+
+```ts
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+import { UserStatus } from "./fixtures/presence.ts";
+
+export { UserId, UserStatus } from "./fixtures/presence.ts";
+
+export const FriendRpcs = RpcGroup.make(
+  Rpc.make("ListFriends", { success: Schema.Array(UserStatus) }),
+);
 ```
 
 ## Serving an RPC group from Rust

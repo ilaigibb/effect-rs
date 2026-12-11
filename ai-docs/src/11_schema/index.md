@@ -10,7 +10,24 @@ names in snake case, `safe_int`, `optional_key`, and `as = OtherType` for a
 field serde writes with `with`. An attribute the derive cannot describe, such as
 `deny_unknown_fields`, fails at compile time.
 
-TypeScript cannot import a Rust type yet, so a contract that crosses the bridge
-is written in TypeScript. A group used only between Rust programs can be written
-in Rust with `#[rpc(...)]` on each payload type and `rpc_group!`; see the
+A contract's home is TypeScript unless a Rust crate must own the type, such as
+a crate kept close to an upstream that changes it. TypeScript then imports the
+Rust type. One test in that crate lists the types, and
+`rsfx::testing::typescript` writes their schemas to a TypeScript file through
+Effect's own `Codegen`: checks, optional keys and the rest of what the derive
+reads. A contract imports and re-exports that file like any other module. Turn
+on rsfx's `typescript` feature in `[dev-dependencies]`.
+
+Commit the file. When it is missing or no longer matches the Rust types, the
+test writes the new one and fails, so CI fails on a stale copy and the next
+local run passes. Run `cargo test --no-fail-fast` to update it: another test
+that reads the stale copy may fail first. Keep the file out of your formatter: the test compares it
+byte for byte.
+
+Rust that imports a contract holding such a type gets the generated copy, a
+type of its own with the same JSON and rules. Move a value between the two
+with `schema::decode(schema::encode(&value)?)`.
+
+A group used only between Rust programs can be written in Rust with
+`#[rpc(...)]` on each payload type and `rpc_group!`; see the
 [conformance contract](./packages/effect/core/examples/rpc_conformance/contract.rs).
