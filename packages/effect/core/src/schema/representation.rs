@@ -21,6 +21,10 @@ pub const CATCH_DECODING: &str = "rsfx/catchDecoding";
 /// `withDecodingDefaultKey` whose default is fixed: the encoded default.
 pub const DECODING_DEFAULT: &str = "rsfx/decodingDefault";
 
+/// The annotation that marks a node as a Rust type, by its path (`presence::UserStatus`): a
+/// contract that holds it imports back into Rust as that type, not a copy.
+pub const RUST_TYPE: &str = "rsfx/rust";
+
 /// A decoding step Effect runs in JavaScript, as rsfx recorded it on a node.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Decoding<'a> {

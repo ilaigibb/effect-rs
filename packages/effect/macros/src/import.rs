@@ -250,9 +250,72 @@ fn record(file: &Path, line: &str) -> std::io::Result<()> {
         .write_all(format!("{line}\n").as_bytes())
 }
 
+/// `__home_dependency!(krate name { uses })`: `uses` when the importing crate can name `krate`,
+/// the crate that holds `name`'s Rust code, else an error at `name` that says to depend on it.
+pub fn home_dependency(input: TokenStream) -> TokenStream {
+    let parser = |input: ParseStream| -> syn::Result<(Ident, Ident, TokenStream)> {
+        let (krate, name) = (input.parse()?, input.parse()?);
+        let uses;
+        braced!(uses in input);
+        Ok((krate, name, uses.parse()?))
+    };
+    let (krate, name, uses) = match syn::parse::Parser::parse2(parser, input) {
+        Ok(parsed) => parsed,
+        Err(error) => return error.to_compile_error(),
+    };
+    let krate = krate.to_string();
+    let here = std::env::var("CARGO_CRATE_NAME").unwrap_or_default();
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(|dir| PathBuf::from(dir).join("Cargo.toml"))
+        .unwrap_or_default();
+    let message = if here == krate {
+        format!(
+            "`{name}` holds Rust types of this crate, `{krate}`, so its Rust code lives here and only other crates can import it. Fix: import it from a crate that depends on `{krate}`"
+        )
+    } else if depends_on(
+        &std::fs::read_to_string(&manifest).unwrap_or_default(),
+        &krate,
+    ) {
+        return uses;
+    } else {
+        format!(
+            "`{name}` holds Rust types of the crate `{krate}`, so its Rust code lives there. Fix: add `{krate}` to [dependencies] in {}",
+            manifest.display()
+        )
+    };
+    syn::Error::new(name.span(), message).to_compile_error()
+}
+
+/// Whether a crate of this Cargo.toml can name `krate`: the package's own tests and binaries can,
+/// and so can any crate with a key of that name, as a dependency has (`krate = ...`,
+/// `krate.workspace = true`, `[dependencies.krate]`). A scan keeps a TOML parser out of this
+/// crate; a feature of that name counts too, and then rustc reports the missing crate itself.
+fn depends_on(manifest: &str, krate: &str) -> bool {
+    let named = |text: &str| text.trim().trim_matches(['"', '\'']).replace('-', "_") == krate;
+    manifest.lines().any(|line| {
+        let line = line.trim();
+        match line.strip_prefix('[') {
+            Some(table) => named(table.trim_end_matches(']').rsplit('.').next().unwrap_or("")),
+            None => match line.split_once('=') {
+                Some((key, value)) if key.trim() == "name" => named(value),
+                _ => named(line.split(['=', '.']).next().unwrap_or("")),
+            },
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dependency_is_any_key_that_names_the_crate() {
+        let manifest = "[package]\nname = \"engine\"\n\n[dependencies]\nmodrinth-content-management.workspace = true\n\"serde\" = \"1\"\n\n[target.'cfg(unix)'.dependencies.presence]\npath = \"../presence\"\n";
+        for krate in ["engine", "modrinth_content_management", "serde", "presence"] {
+            assert!(depends_on(manifest, krate), "{krate}");
+        }
+        assert!(!depends_on(manifest, "tokio"));
+    }
 
     #[test]
     fn reads_the_top_level_package_name() {

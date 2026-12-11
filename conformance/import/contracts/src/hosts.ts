@@ -1,17 +1,22 @@
 // One engine served by two hosts, as Amberite's App and Core serve one engine. Each host's group
 // merges the engine's RPCs with its own and adds middleware of its own, so the engine's RPCs are
-// shared and only their middleware errors differ.
+// shared and only their middleware errors differ. The engine also answers with types whose home
+// is Rust (`./presence.ts`), as Amberite's engine answers with Modrinth's.
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
 import { TodoId } from "./ids.ts";
+import { UserId, UserStatus } from "./presence.ts";
 import { TodoLocked, Unauthorized } from "./rpc.ts";
 import { TodoNotFound } from "./todos.ts";
 
 export class SessionExpired extends Schema.TaggedError<SessionExpired>()("SessionExpired", {
   since: Schema.String,
 }) {}
+
+/** A contract that holds a Rust type: Rust uses `presence::UserStatus` in it, not a copy. */
+export const PresenceCard = Schema.Struct({ status: UserStatus, note: Schema.String });
 
 export class CoreAuth extends RpcMiddleware.Service<CoreAuth>()("acme/CoreAuth", {
   error: Unauthorized,
@@ -33,6 +38,10 @@ export const EngineRpcs = RpcGroup.make(
     success: Schema.String,
     error: TodoNotFound,
     stream: true,
+  }),
+  Rpc.make("engine.presence", {
+    payload: { user: UserId },
+    success: PresenceCard,
   }),
 );
 

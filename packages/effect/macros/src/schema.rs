@@ -347,12 +347,23 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
         (None, true) => quote!(builder.named::<Self>(#wire_name, |builder| #body)),
         (None, false) => body,
     };
+    // Where a contract holding this type imports back into Rust, the code naming it lands here.
+    let home = match std::env::var("CARGO_CRATE_NAME") {
+        Ok(krate)
+            if generics.params.is_empty() && !matches!(krate.as_str(), "rsfx" | "rsfx_core") =>
+        {
+            let krate = syn::Ident::new(&krate, Span::call_site());
+            quote!(::rsfx::__home!(#krate #name);)
+        }
+        _ => TokenStream::new(),
+    };
     Ok(quote! {
         impl #impl_generics ::rsfx::schema::Schema for #name #ty_generics #where_clause {
             fn representation(builder: &mut ::rsfx::schema::DocumentBuilder) -> ::rsfx::schema::Representation {
                 #representation
             }
         }
+        #home
     })
 }
 

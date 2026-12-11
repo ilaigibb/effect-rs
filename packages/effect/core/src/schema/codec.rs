@@ -30,6 +30,17 @@ pub trait JsonCodec: Sized {
     fn to_json(&self) -> Value;
 }
 
+/// [`JsonCodec::from_json`] for a type whose home is Rust: its serde impls, which its `Schema`
+/// describes. Generated code implements `JsonCodec` with these in the type's own crate.
+pub fn from_serde<T: serde::de::DeserializeOwned>(json: Value) -> Result<T, SchemaError> {
+    serde_json::from_value(json).map_err(|error| SchemaError::Serde(error.to_string()))
+}
+
+/// [`JsonCodec::to_json`] for a type whose home is Rust, as [`from_serde`].
+pub fn to_serde<T: Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
 fn invalid(message: impl Into<String>) -> SchemaError {
     SchemaError::Invalid(vec![SchemaIssue {
         path: String::new(),

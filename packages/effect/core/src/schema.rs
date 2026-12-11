@@ -141,6 +141,24 @@ impl DocumentBuilder {
         Representation::reference(key)
     }
 
+    /// Marks `representation`, which describes `T`, with [`representation::RUST_TYPE`]. A generic type stays
+    /// unmarked: no one path names it.
+    pub fn mark_rust_type<T: ?Sized>(&mut self, representation: &mut Representation) {
+        let path = std::any::type_name::<T>();
+        if path.contains('<') {
+            return;
+        }
+        let node = match representation {
+            Representation::Reference { reference } => self.references.get_mut(reference.as_str()),
+            node => Some(node),
+        };
+        if let Some(annotations) = node.and_then(Representation::annotations_mut) {
+            annotations
+                .get_or_insert_with(Default::default)
+                .insert(representation::RUST_TYPE.into(), path.into());
+        }
+    }
+
     fn allocate(&mut self, name: &str) -> String {
         let mut key = name.to_string();
         let mut suffix = 0;
@@ -258,12 +276,9 @@ impl Export {
     }
 
     /// Adds `T` under the name the other language should use for it.
-    pub fn schema<T: Schema + ?Sized>(self, name: &str) -> Self {
-        self.push(name, T::representation)
-    }
-
-    fn push(mut self, name: &str, describe: fn(&mut DocumentBuilder) -> Representation) -> Self {
-        let representation = describe(&mut self.builder);
+    pub fn schema<T: Schema + ?Sized>(mut self, name: &str) -> Self {
+        let mut representation = T::representation(&mut self.builder);
+        self.builder.mark_rust_type::<T>(&mut representation);
         self.names.push(name.to_string());
         self.representations.push(representation);
         self

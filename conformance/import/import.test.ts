@@ -467,7 +467,7 @@ describe("a name Rust cannot make imports, and fails where it is used", () => {
   );
 });
 
-describe("a typo fails at the import line", () => {
+describe("a typo or a missing dependency fails at the import line", () => {
   const source = readFileSync(join(workspace, "crates/import-errors/src/lib.rs"), "utf8");
   const lineOf = (feature: string) =>
     source.split("\n").findIndex((line) => line.includes(`feature = "${feature}"`)) + 2;
@@ -475,7 +475,7 @@ describe("a typo fails at the import line", () => {
     ["unknown_name", "`Todos` is not exported by `@acme/contracts/todos`; its exports are"],
     [
       "unknown_subpath",
-      "`@acme/contracts` has no export `./users`; its exports are ., ./ids, ./presence, ./todos. Fix:",
+      "`@acme/contracts` has no export `./users`; its exports are ., ./hosts, ./ids, ./presence, ./todos. Fix:",
     ],
     [
       "no_typescript",
@@ -487,6 +487,10 @@ describe("a typo fails at the import line", () => {
     ],
     ["missing_file", "cannot find `../../contracts/src/nope.ts` from"],
     ["not_reached", "`scratch.ts` is not reached by any export of `@acme/contracts`"],
+    [
+      "missing_home",
+      "`PresenceCard` holds Rust types of the crate `presence`, so its Rust code lives there. Fix: add `presence` to [dependencies] in",
+    ],
   ];
   it.each(cases)(
     "%s",

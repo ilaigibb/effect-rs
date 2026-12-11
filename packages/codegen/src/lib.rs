@@ -46,15 +46,18 @@ pub fn build(config: &Config) -> Result<Build, String> {
 /// produces any more.
 pub fn write(config: &Config, world: &World) -> Result<Generated, String> {
     let generated = emit::generate(world, config)?;
-    for file in &generated.files {
-        write_if_changed(&file.path, &file.content)
-            .map_err(|error| format!("cannot write {}: {error}", file.path.display()))?;
-    }
-    let keep: Vec<&Path> = generated
+    let home_files = generated.homes.iter().flat_map(|home| &home.files);
+    let written = generated
         .files
         .iter()
-        .map(|file| file.path.as_path())
-        .collect();
+        .map(|file| (&file.path, &file.content))
+        .chain(home_files.map(|file| (&file.path, &file.content)));
+    let mut keep: Vec<&Path> = Vec::new();
+    for (path, content) in written {
+        write_if_changed(path, content)
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+        keep.push(path);
+    }
     remove_stale(&config.cache, &keep);
     Ok(generated)
 }

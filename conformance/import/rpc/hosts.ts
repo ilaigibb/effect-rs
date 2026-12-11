@@ -5,7 +5,7 @@
 //
 // `runHostCalls` makes, with Effect's client, the calls crates/hosts makes with the Rust one.
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node";
-import { Cause, Effect, Exit, Layer, Schema, Stream } from "effect";
+import { Cause, DateTime, Effect, Exit, Layer, Schema, Stream } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { RpcClient, RpcSerialization, RpcServer } from "effect/rpc";
 import { Socket } from "effect/socket";
@@ -16,9 +16,11 @@ import {
   DesktopRpcs,
   DesktopSession,
   EngineRpcs,
+  PresenceCard,
   SessionExpired,
 } from "../contracts/src/hosts.ts";
 import { TodoId } from "../contracts/src/ids.ts";
+import type { UserId } from "../contracts/src/presence.ts";
 import { TodoLocked, Unauthorized } from "../contracts/src/rpc.ts";
 import { TodoNotFound } from "../contracts/src/todos.ts";
 import { LOCKED, SEEDED, UNKNOWN, type Line } from "./calls.ts";
@@ -34,6 +36,15 @@ const engine = {
     id === SEEDED
       ? Stream.make("downloading", "done")
       : Stream.make("looking").pipe(Stream.concat(Stream.fail(new TodoNotFound({ id })))),
+  "engine.presence": ({ user }: { readonly user: UserId }) =>
+    Effect.succeed({
+      status: {
+        user_id: user,
+        profile_name: "Ann",
+        last_update: DateTime.makeUnsafe("2026-12-11T10:00:00.000Z"),
+      },
+      note: "online",
+    }),
 } satisfies Parameters<typeof EngineRpcs.toLayer>[0];
 
 const Handlers = Layer.mergeAll(
@@ -69,14 +80,17 @@ const failureOf = (cause: Cause.Cause<unknown>) => {
 const signedIn = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   RpcClient.withHeaders(effect, { "x-user": "ann", "x-session": "s1" });
 
+/** A call's line. `encode` gives a success's JSON where Effect decodes it to more than JSON. */
 const unary =
-  <A, E, R>(call: string, effect: Effect.Effect<A, E, R>) =>
+  <A, E, R>(call: string, effect: Effect.Effect<A, E, R>, encode = (value: A): unknown => value) =>
   (): Effect.Effect<Line, never, R> =>
     Effect.map(Effect.exit(effect), (exit) =>
       Exit.isSuccess(exit)
-        ? { call, ok: exit.value ?? null }
+        ? { call, ok: encode(exit.value) ?? null }
         : { call, ...failureOf(exit.cause) },
     );
+
+const encodeCard = Schema.encodeSync(Schema.toCodecJson(PresenceCard));
 
 const streamed =
   <A, E, R>(call: string, values: Stream.Stream<A, E, R>, user: boolean) =>
@@ -114,6 +128,12 @@ export const runHostCalls = (port: number): Promise<Array<Line>> =>
         unary("desktop-install", signedIn(desktop["engine.install"]({ id: id(SEEDED) }))),
         unary("desktop-install-locked", signedIn(desktop["engine.install"]({ id: id(LOCKED) }))),
         unary("desktop-install-anonymous", desktop["engine.install"]({ id: id(SEEDED) })),
+        unary(
+          "core-presence",
+          signedIn(core["engine.presence"]({ user: "a1B2c3D4" })),
+          encodeCard,
+        ),
+        unary("desktop-presence-anonymous", desktop["engine.presence"]({ user: "a1B2c3D4" })),
         unary("desktop-focus", signedIn(desktop["desktop.focus"]())),
         streamed("core-progress", core["engine.progress"]({ id: id(SEEDED) }), true),
         streamed("core-progress-anonymous", core["engine.progress"]({ id: id(SEEDED) }), false),

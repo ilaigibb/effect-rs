@@ -2,6 +2,8 @@
 // their own and add their own middleware. crates/engine registers each shared handler once, and
 // crates/hosts includes them in both hosts' servers. Real Effect must not tell either host from
 // its Effect twin, rpc/hosts.ts, and a Rust client must get each group's own middleware errors.
+// `engine.presence` answers with a type whose home is Rust (crates/presence), which the generated
+// Rust uses as itself.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
@@ -58,6 +60,9 @@ describe("an engine's handlers, served once for two merged groups", () => {
     expect(failure("core-install-anonymous")).toMatchObject({ _tag: "Unauthorized" });
     expect(failure("desktop-install-anonymous")).toMatchObject({ _tag: "SessionExpired" });
     expect(failure("core-install-locked")).toMatchObject({ _tag: "TodoLocked" });
+    expect(expected.find((line) => line.call === "core-presence")?.ok).toMatchObject({
+      status: { user_id: "a1B2c3D4", last_update: "2026-12-11T10:00:00.000Z" },
+    });
     expect(await runHostCalls(rust.port)).toEqual(expected);
   });
 
@@ -80,7 +85,10 @@ describe("an engine's handlers, served once for two merged groups", () => {
     request(3, "engine.install", { id: UNKNOWN }, []),
     request(4, "engine.progress", { id: UNKNOWN }, user),
     request(5, "engine.progress", { id: SEEDED }, []),
-    { await: { exits: [1, 2, 3, 4, 5] } },
+    request(6, "engine.presence", { user: "a1B2c3D4" }, user),
+    // The Rust type's own check, which the generated payload keeps.
+    request(7, "engine.presence", { user: "short" }, user),
+    { await: { exits: [1, 2, 3, 4, 5, 6, 7] } },
   ];
   for (const path of ["core", "desktop"] as const) {
     it(`both servers send the same messages for ${path}`, async () => {

@@ -3,11 +3,12 @@
 
 use futures_util::stream;
 use rsfx::rpc::RpcServerBuilder;
+use rsfx::schema::DateTimeUtc;
 
-rsfx::import!({ EngineRpcs } from "@acme/contracts/hosts");
+rsfx::import!({ EngineRpcs, PresenceCard } from "@acme/contracts/hosts");
 rsfx::import!({ TodoLocked, TodoNotFound } from "@acme/contracts");
 
-use engine_rpcs::{EngineInstall, EngineProgress};
+use engine_rpcs::{EngineInstall, EnginePresence, EngineProgress};
 
 pub const SEEDED: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 pub const LOCKED: &str = "11111111-1111-4111-8111-111111111111";
@@ -33,4 +34,19 @@ pub fn serve(builder: RpcServerBuilder<EngineRpcs>) -> RpcServerBuilder<EngineRp
             };
             stream::iter(steps)
         })
+        .handle(|EnginePresence { user }, _| async move {
+            Ok(PresenceCard {
+                status: status(user),
+                note: "online".into(),
+            })
+        })
+}
+
+/// The contract's `UserStatus` is this crate's own Rust type: no conversion, no copy.
+fn status(user_id: presence::UserId) -> presence::UserStatus {
+    presence::UserStatus {
+        user_id,
+        profile_name: Some("Ann".into()),
+        last_update: DateTimeUtc::from_epoch_millis(1_796_983_200_000).expect("a valid instant"),
+    }
 }

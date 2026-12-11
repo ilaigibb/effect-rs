@@ -48,3 +48,9 @@ pub fn import(input: TokenStream) -> TokenStream {
 pub fn __import_request(input: TokenStream) -> TokenStream {
     import::request(input.into()).into()
 }
+
+#[doc(hidden)]
+#[proc_macro]
+pub fn __home_dependency(input: TokenStream) -> TokenStream {
+    import::home_dependency(input.into()).into()
+}

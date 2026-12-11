@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 engine = { path = "../engine" }
 futures-util = "0.3"
+presence = { path = "../presence" }
 rsfx = { workspace = true, features = ["websocket"] }
 serde.workspace = true
 serde_json.workspace = true

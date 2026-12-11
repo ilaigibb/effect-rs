@@ -13,7 +13,8 @@ use serde_json::Value;
 
 use crate::schema::parser::{Parser, SUPPORTED_CHECKS};
 use crate::schema::representation::{
-    Check, Decoding, LiteralValue, MultiDocument, PropertySignature, References, Representation,
+    Check, Decoding, LiteralValue, MultiDocument, PropertySignature, RUST_TYPE, References,
+    Representation,
 };
 
 /// A schema the generator could not translate, with where it was found.
@@ -123,7 +124,7 @@ pub fn generate_types(
                 ..
             } => true,
             other => needs_own_schema(other, &document.references),
-        };
+        } && rust_type(representation, &document.references).is_none();
         let start = generator.allocated.len();
         let result = match named {
             true => generator.root(&item, name, representation).map(|()| item),
@@ -149,6 +150,15 @@ pub fn generate_types(
         }),
         false => Err(errors),
     }
+}
+
+/// The path of the Rust type a node is ([`RUST_TYPE`]), marked on it or on the reference it names.
+pub fn rust_type<'a>(node: &'a Representation, references: &'a References) -> Option<&'a str> {
+    let node = match node {
+        Representation::Reference { reference } => references.get(reference)?,
+        node => node,
+    };
+    node.annotations()?.get(RUST_TYPE)?.as_str()
 }
 
 /// Whether a node, not counting the named types it references, holds a check or a number, or is a
@@ -928,6 +938,11 @@ impl<'a> Generator<'a> {
         boxed: bool,
         path: &str,
     ) -> Result<String> {
+        // Only the type's own crate holds code that names it, so the path starts at `crate`.
+        if let Some(rust) = rust_type(representation, self.references) {
+            let (_, within) = rust.split_once("::").unwrap_or(("", rust));
+            return Ok(format!("crate::{within}"));
+        }
         match representation.decoding() {
             None => {}
             Some(Decoding::Default(_)) => return fail(path, NO_DEFAULT),
@@ -1650,6 +1665,33 @@ mod tests {
         assert!(module.contains("pub struct CountSuccess(pub f64);"));
         assert!(module.contains("impl ::rsfx::schema::JsonCodec for CountSuccess"));
         assert!(!module.contains("ListSuccess"));
+    }
+
+    /// Code that names a Rust type lives in that type's crate, so its path starts at `crate`. A
+    /// checked string is its own Rust type too, not a newtype around it.
+    #[test]
+    fn a_node_marked_with_a_rust_type_is_that_type() {
+        let document = document(serde_json::json!({
+            "representations": [
+                { "_tag": "Reference", "$ref": "UserStatus" },
+                { "_tag": "Objects", "checks": [], "indexSignatures": [], "propertySignatures": [
+                    { "name": { "type": "string", "value": "user" }, "isOptional": false, "isMutable": false,
+                      "type": { "_tag": "String", "annotations": { "rsfx/rust": "presence::ids::UserId" },
+                                "checks": [{ "_tag": "Filter", "aborted": false,
+                                             "representation": { "id": "effect/schema/isMinLength", "payload": { "minLength": 8 } } }] } }
+                ] }
+            ],
+            "references": {
+                "UserStatus": { "_tag": "Objects", "checks": [], "indexSignatures": [], "propertySignatures": [],
+                                "annotations": { "rsfx/rust": "presence::UserStatus" } }
+            }
+        }));
+        let names = ["StatusSuccess".into(), "Lookup".into()];
+        let Types { module, types, .. } =
+            generate_types(&document, &names, &HashMap::new()).unwrap();
+        assert_eq!(types, ["crate::UserStatus", "Lookup"]);
+        assert!(module.contains("pub user: crate::ids::UserId,"));
+        assert!(!module.contains("struct UserStatus"));
     }
 
     /// Effect drops a record's keys that its key schema rejects. Only a generated type's parser

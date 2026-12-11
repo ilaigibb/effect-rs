@@ -3,12 +3,16 @@
 //!
 //! Every schema, constant and RPC group has one home file, so it is one Rust item: other files
 //! re-export it, and a schema used inside another one names the home's type instead of copying it.
+//!
+//! A schema whose home is Rust ([`RUST_TYPE`]) is that Rust type. Code that names one cannot live
+//! in `rsfx`, which that type's crate depends on, so it lives in that crate: see [`Home`].
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rsfx::codegen::{self, capitalize, words};
+use rsfx::schema::representation::RUST_TYPE;
 use rsfx::schema::{MultiDocument, Representation};
 use serde_json::Value;
 
@@ -46,6 +50,33 @@ pub struct Exported {
     pub unusable: Option<String>,
     /// For an RPC group that crosses: each RPC Rust cannot make, with why.
     pub unusable_rpcs: Vec<(String, String)>,
+    /// The module that defines `item`, as an importing crate names it, when that is not this
+    /// file's module in `rsfx`: a Rust type's own, or the generated code in its crate.
+    pub at: Option<String>,
+    /// For an RPC group at `at`: the module of its RPCs there.
+    pub module: Option<String>,
+}
+
+/// The generated code that names the Rust types of one crate, held by that crate.
+/// `#[derive(Schema)]` on `anchor` expands it, through `rsfx::__home!`, as a module `__rsfx` next
+/// to it.
+#[derive(Debug)]
+pub struct Home {
+    pub krate: String,
+    /// The path of one of the crate's types.
+    pub anchor: String,
+    /// The crate's types the code names, by path: each gets its `JsonCodec` there.
+    pub types: BTreeSet<String>,
+    pub files: Vec<HomeFile>,
+}
+
+/// One TypeScript file's code in a [`Home`].
+#[derive(Debug)]
+pub struct HomeFile {
+    /// Module path under `__rsfx`, as under `__files` in `rsfx`.
+    pub module: Vec<String>,
+    pub path: PathBuf,
+    pub content: String,
 }
 
 /// A package export (`@acme/contracts/todos`) and the file it resolves to.
@@ -66,6 +97,7 @@ impl Specifier {
 pub struct Generated {
     pub files: Vec<RustFile>,
     pub specifiers: Vec<Specifier>,
+    pub homes: Vec<Home>,
     /// What the `rsfx` crate includes from `OUT_DIR`.
     pub lib: String,
 }
@@ -89,7 +121,6 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         .iter()
         .map(|file| file_module(&world.packages[file.package].name, &file.file))
         .collect();
-    let module_path = |file: usize| format!("crate::__files::{}", modules[file].join("::"));
     let file_key = |file: usize| {
         let file = &world.files[file];
         format!("{}/{}", world.packages[file.package].name, file.file)
@@ -101,12 +132,56 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         ItemKind::Constant { .. } | ItemKind::RpcGroup { .. } => None,
     };
 
+    // A schema whose home is Rust is that type. Anything else lives where the Rust types it names
+    // do: `None` is `rsfx`, `Some(crate)` that crate.
+    let rust_home: Vec<Option<String>> = world
+        .items
+        .iter()
+        .map(|item| match &item.kind {
+            ItemKind::Schema { representation } => {
+                codegen::rust_type(&representations[*representation], &document.references)
+                    .map(str::to_string)
+            }
+            _ => None,
+        })
+        .collect();
+    let item_types: Vec<BTreeSet<String>> = world
+        .items
+        .iter()
+        .zip(&rust_home)
+        .map(|(item, rust)| match rust {
+            Some(_) => BTreeSet::new(),
+            None => item_representations(world, &item.kind)
+                .flat_map(|representation| {
+                    rust_types(&world.representations[representation], &world.references)
+                })
+                .collect(),
+        })
+        .collect();
+    let location: Vec<Option<String>> = item_types
+        .iter()
+        .map(|types| types.first().map(|path| crate_of(path).to_string()))
+        .collect();
+
     // Which items cross: each one generated alone, with everything it reaches. A group always
     // crosses, and each of its RPCs crosses or not on its own: the RPC's parts, then the failures
     // this group's middleware adds.
     let mut failed: HashMap<usize, String> = HashMap::new();
     for (index, item) in world.items.iter().enumerate() {
+        let crates: BTreeSet<&str> = item_types[index]
+            .iter()
+            .map(|path| crate_of(path))
+            .collect();
+        if crates.len() > 1 {
+            let crates: Vec<String> = crates.iter().map(|name| format!("`{name}`")).collect();
+            failed.insert(index, format!(
+                "it uses Rust types from the crates {}, and its Rust code lives in the one crate whose types it uses. Fix: split it so each part uses one crate's types",
+                crates.join(" and ")
+            ));
+            continue;
+        }
         let result = match &item.kind {
+            ItemKind::Schema { .. } if rust_home[index].is_some() => Ok(()),
             ItemKind::Schema { representation } => {
                 document.representations = vec![representations[*representation].clone()];
                 codegen::generate(&document, std::slice::from_ref(&item.name))
@@ -251,7 +326,12 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
     }
     let failed = caused;
     // Each RPC is defined once, in the module of a group that can use it: the smallest, which is
-    // the one the others merge. The other groups re-export it.
+    // the one the others merge. The other groups re-export it. A group in `rsfx` comes first,
+    // since a group in a Rust type's crate can name `rsfx` but not the other way round.
+    let rank = |group: usize| match &world.items[group].kind {
+        ItemKind::RpcGroup { members } => (location[group].is_some(), members.len()),
+        _ => (true, usize::MAX),
+    };
     let mut rpc_homes: Vec<Option<usize>> = vec![None; world.rpcs.len()];
     for (index, item) in world.items.iter().enumerate() {
         let ItemKind::RpcGroup { members } = &item.kind else {
@@ -262,12 +342,26 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         }
         for (member, problem) in members.iter().zip(&rpc_problems[&index]) {
             let home = &mut rpc_homes[member.rpc];
-            let smaller = |home: usize| match &world.items[home].kind {
-                ItemKind::RpcGroup { members: theirs } => members.len() < theirs.len(),
-                _ => false,
-            };
-            if problem.is_none() && home.is_none_or(smaller) {
+            if problem.is_none() && home.is_none_or(|home| rank(index) < rank(home)) {
                 *home = Some(index);
+            }
+        }
+    }
+    for (index, item) in world.items.iter().enumerate() {
+        let (ItemKind::RpcGroup { members }, Some(problems)) =
+            (&item.kind, rpc_problems.get_mut(&index))
+        else {
+            continue;
+        };
+        for (member, problem) in members.iter().zip(problems) {
+            if let (None, Some(home)) = (&problem, rpc_homes[member.rpc])
+                && let Some(krate) = &location[home]
+                && location[index].as_ref() != Some(krate)
+            {
+                *problem = Some(format!(
+                    "the RPC `{}` lives in the Rust crate `{krate}` with `{}`, and this group does not. Fix: give the RPC a group of its own that both groups merge",
+                    world.rpcs[member.rpc].tag, world.items[home].name
+                ));
             }
         }
     }
@@ -295,19 +389,25 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             used[index].insert(unusable_name(export));
         }
     }
+    // Where each reference's type lives, as `location` for items.
+    let mut reference_location: HashMap<String, Option<String>> = HashMap::new();
+    let generated = |index: usize| !failed.contains_key(&index) && rust_home[index].is_none();
     for (index, item) in world.items.iter().enumerate() {
-        if failed.contains_key(&index) {
+        if !generated(index) {
             continue;
         }
         let name = rust_item_name(&item.name, &item.kind);
         used[item.home].insert(name.clone());
-        if let Some(reference) = reference_of(index) {
-            homes.entry(reference).or_insert((item.home, name));
+        if let Some(reference) = reference_of(index)
+            && !homes.contains_key(&reference)
+        {
+            homes.insert(reference.clone(), (item.home, name));
+            reference_location.insert(reference, location[index].clone());
         }
     }
     let mut extra: Vec<Vec<String>> = vec![Vec::new(); world.files.len()];
     for (index, item) in world.items.iter().enumerate() {
-        if failed.contains_key(&index) {
+        if !generated(index) {
             continue;
         }
         let reached = item_representations(world, &item.kind).flat_map(|representation| {
@@ -325,16 +425,72 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             }
             used[item.home].insert(codegen::pascal_case(&name));
             extra[item.home].push(reference.clone());
+            let json = serde_json::json!({ "_tag": "Reference", "$ref": reference });
+            let types = rust_types(&json, &world.references);
+            let at = types.first().map(|path| crate_of(path).to_string());
+            reference_location.insert(reference.clone(), at);
             homes.insert(reference, (item.home, codegen::pascal_case(&name)));
         }
     }
-    // Every reference's Rust type, by its full path: an RPC group's module names them all.
-    let paths: HashMap<String, String> = homes
+
+    // Each crate's Rust types the code it holds names. The first one's derive brings the code.
+    let mut home_types: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (index, types) in item_types.iter().enumerate() {
+        if let (true, Some(krate)) = (generated(index), &location[index]) {
+            home_types
+                .entry(krate.clone())
+                .or_default()
+                .extend(types.iter().cloned());
+        }
+    }
+    // The anchor's module in its crate, as a path prefix: `""` or `"icons::"`.
+    let anchor_module: HashMap<&str, String> = home_types
         .iter()
-        .map(|(reference, (home, name))| {
-            (reference.clone(), format!("{}::{name}", module_path(*home)))
+        .filter_map(|(krate, types)| {
+            let path = types.first()?;
+            let segments: Vec<&str> = path.split("::").collect();
+            let module = segments[1..segments.len() - 1]
+                .iter()
+                .map(|segment| format!("{segment}::"))
+                .collect();
+            Some((krate.as_str(), module))
         })
         .collect();
+    // A file's module for the code that lives `at`, as code that lives `from` names it. Code in a
+    // crate names `rsfx` and its own crate, never another crate.
+    let module_in = |file: usize, at: &Option<String>, from: &Option<String>| match at {
+        None if from.is_none() => format!("crate::__files::{}", modules[file].join("::")),
+        None => format!("::rsfx::__files::{}", modules[file].join("::")),
+        Some(krate) => {
+            let anchor = anchor_module
+                .get(krate.as_str())
+                .cloned()
+                .unwrap_or_default();
+            let root = match from == at {
+                true => "crate".to_string(),
+                false => format!("::{krate}"),
+            };
+            format!("{root}::{anchor}__rsfx::{}", modules[file].join("::"))
+        }
+    };
+    // Every reference's Rust type that code living `from` can name, by its full path: an RPC
+    // group's module names them all.
+    let paths_from = |from: &Option<String>| -> HashMap<String, String> {
+        homes
+            .iter()
+            .filter(|(reference, _)| {
+                let at = &reference_location[reference.as_str()];
+                at.is_none() || at == from
+            })
+            .map(|(reference, (home, name))| {
+                let at = &reference_location[reference.as_str()];
+                (
+                    reference.clone(),
+                    format!("{}::{name}", module_in(*home, at, from)),
+                )
+            })
+            .collect()
+    };
     let tags_of = |members: &[MemberItem]| -> Vec<String> {
         members
             .iter()
@@ -360,16 +516,16 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                 &rpc_homes,
                 &representations,
                 &mut document,
-                &paths,
+                &paths_from(&location[index]),
             );
             definitions.insert(index, defined);
         }
     }
-    let group_path = |index: usize| {
+    let group_path = |index: usize, from: &Option<String>| {
         let item = &world.items[index];
         format!(
             "{}::{}",
-            module_path(item.home),
+            module_in(item.home, &location[index], from),
             rust_item_name(&item.name, &item.kind)
         )
     };
@@ -381,6 +537,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
     };
 
     let mut files = Vec::new();
+    let mut home_files: BTreeMap<String, Vec<HomeFile>> = BTreeMap::new();
     for (index, file) in world.files.iter().enumerate() {
         let package = &world.packages[file.package];
         let key = format!("{}/{}", package.name, file.file);
@@ -388,60 +545,82 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             .file
             .split('/')
             .fold(package.dir.clone(), |path, segment| path.join(segment));
-        // (Rust name, representation as JSON, representation) of each type this file defines.
-        let mut entries: Vec<(String, Value, Representation)> = Vec::new();
+        // The file's code in each place it lives: `rsfx`, and each crate whose types some names.
+        let mut sections: BTreeMap<Option<String>, String> =
+            BTreeMap::from([(None, String::new())]);
         for (item_index, item) in world.items.iter().enumerate() {
-            if item.home != index || failed.contains_key(&item_index) {
-                continue;
-            }
-            if let ItemKind::Schema { representation } = &item.kind {
-                entries.push((
-                    item.name.clone(),
-                    world.representations[*representation].clone(),
-                    representations[*representation].clone(),
-                ));
+            if item.home == index && generated(item_index) {
+                sections.entry(location[item_index].clone()).or_default();
             }
         }
         for reference in &extra[index] {
-            let json = serde_json::json!({ "_tag": "Reference", "$ref": reference });
-            entries.push((
-                homes[reference].1.clone(),
-                json,
-                Representation::reference(reference.clone()),
-            ));
+            sections
+                .entry(reference_location[reference].clone())
+                .or_default();
         }
-        // A type the generator meets first inside another one gets a name of the generator's
-        // choosing, so each type comes before the types that use it.
-        let order = dependency_order(&entries, &world.references);
-        let names: Vec<String> = order
-            .iter()
-            .map(|&entry| entries[entry].0.clone())
-            .collect();
-        let roots: Vec<Representation> = order
-            .iter()
-            .map(|&entry| entries[entry].2.clone())
-            .collect();
-        let external: HashMap<String, String> = homes
-            .iter()
-            .filter(|(_, (home, _))| *home != index)
-            .map(|(reference, (home, name))| {
-                (reference.clone(), format!("{}::{name}", module_path(*home)))
-            })
-            .collect();
-        document.representations = roots;
-        let schemas = codegen::generate_module(&document, &names, &external).map_err(|errors| {
-            let reasons: Vec<String> = errors.iter().map(ToString::to_string).collect();
-            format!("cannot generate Rust for {key}: {}", reasons.join("; "))
-        })?;
-
-        let mut content = format!(
-            "// Generated by rsfx from {} ({key}). Edits are overwritten.\n",
-            source.display()
-        );
-        // Our header replaces the generator's own.
-        content.push_str(schemas.strip_prefix("//").map_or(schemas.as_str(), |rest| {
-            rest.split_once('\n').map_or("", |(_, rest)| rest)
-        }));
+        for (at, content) in &mut sections {
+            // (Rust name, representation as JSON, representation) of each type defined here.
+            let mut entries: Vec<(String, Value, Representation)> = Vec::new();
+            for (item_index, item) in world.items.iter().enumerate() {
+                if item.home != index || !generated(item_index) || location[item_index] != *at {
+                    continue;
+                }
+                if let ItemKind::Schema { representation } = &item.kind {
+                    entries.push((
+                        item.name.clone(),
+                        world.representations[*representation].clone(),
+                        representations[*representation].clone(),
+                    ));
+                }
+            }
+            for reference in &extra[index] {
+                if reference_location[reference] != *at {
+                    continue;
+                }
+                let json = serde_json::json!({ "_tag": "Reference", "$ref": reference });
+                entries.push((
+                    homes[reference].1.clone(),
+                    json,
+                    Representation::reference(reference.clone()),
+                ));
+            }
+            // A type the generator meets first inside another one gets a name of the generator's
+            // choosing, so each type comes before the types that use it.
+            let order = dependency_order(&entries, &world.references);
+            let names: Vec<String> = order
+                .iter()
+                .map(|&entry| entries[entry].0.clone())
+                .collect();
+            let roots: Vec<Representation> = order
+                .iter()
+                .map(|&entry| entries[entry].2.clone())
+                .collect();
+            let external: HashMap<String, String> = paths_from(at)
+                .into_iter()
+                .filter(|(reference, _)| {
+                    homes[reference].0 != index || reference_location[reference] != *at
+                })
+                .collect();
+            document.representations = roots;
+            let schemas =
+                codegen::generate_module(&document, &names, &external).map_err(|errors| {
+                    let reasons: Vec<String> = errors.iter().map(ToString::to_string).collect();
+                    format!("cannot generate Rust for {key}: {}", reasons.join("; "))
+                })?;
+            let source = source.display();
+            *content = match at {
+                None => {
+                    format!("// Generated by rsfx from {source} ({key}). Edits are overwritten.\n")
+                }
+                Some(krate) => format!(
+                    "// Generated by rsfx from {source} ({key}) for the Rust crate `{krate}`, whose types it names. Edits are overwritten.\n"
+                ),
+            };
+            // Our header replaces the generator's own.
+            content.push_str(schemas.strip_prefix("//").map_or(schemas.as_str(), |rest| {
+                rest.split_once('\n').map_or("", |(_, rest)| rest)
+            }));
+        }
         let mut exports = Vec::new();
         let mut defines = Vec::new();
         let mut groups = Vec::new();
@@ -460,6 +639,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     .map(|reason| (reason.clone(), file_key(world.items[*item].home))),
             };
             if let Some((reason, from)) = reason {
+                let content = sections.entry(None).or_default();
                 let item = Some(unusable_name(export)).filter(|item| is_ident(item));
                 if let Some(item) = &item {
                     content.push_str(&format!("\n{}", placeholder(item, &from, &reason)));
@@ -478,6 +658,8 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     item,
                     unusable: Some(reason),
                     unusable_rpcs: Vec::new(),
+                    at: None,
+                    module: None,
                 });
                 continue;
             }
@@ -485,6 +667,19 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                 unreachable!("an unsupported export has a reason");
             };
             let entry = &world.items[*item];
+            if let Some(path) = &rust_home[*item] {
+                let (module, ty) = path.rsplit_once("::").unwrap_or(("", path));
+                exports.push(Exported {
+                    name: name.clone(),
+                    item: Some(ty.to_string()),
+                    unusable: None,
+                    unusable_rpcs: Vec::new(),
+                    at: Some(format!("::{module}")),
+                    module: None,
+                });
+                continue;
+            }
+            let at = &location[*item];
             let own = rust_item_name(&entry.name, &entry.kind);
             let local = rust_item_name(name, &entry.kind);
             let mut unusable_rpcs = Vec::new();
@@ -496,6 +691,16 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     }
                 }
             }
+            // An importing crate names code in a Rust type's crate where it is defined.
+            let (at_path, at_module, named) = match at {
+                None => (None, None, local.clone()),
+                Some(_) => (
+                    Some(module_in(entry.home, at, &None)),
+                    Some(module_name(&entry.name)),
+                    own.clone(),
+                ),
+            };
+            let content = sections.entry(at.clone()).or_default();
             if entry.home == index && entry.name == *name {
                 defines.push(name.clone());
                 let code = match &entry.kind {
@@ -514,21 +719,21 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                                 Err(_) => return None,
                             };
                             let module = module_name(&world.items[home].name);
-                            Some((
-                                format!("{}::{module}", module_path(world.items[home].home)),
-                                names,
-                            ))
+                            let file = module_in(world.items[home].home, &location[home], at);
+                            Some((format!("{file}::{module}"), names))
                         };
-                        // `Includes` for every other group whose RPCs this one holds.
+                        // `Includes` for every other group whose RPCs this one holds and whose
+                        // code it can name.
                         let holds = group_rpcs(*item);
                         let mut includes: Vec<String> = definitions
                             .iter()
                             .filter(|(other, defined)| {
                                 **other != *item
                                     && defined.is_ok()
+                                    && (location[**other].is_none() || location[**other] == *at)
                                     && group_rpcs(**other).is_subset(&holds)
                             })
-                            .map(|(other, _)| group_path(*other))
+                            .map(|(other, _)| group_path(*other, at))
                             .collect();
                         includes.sort();
                         definitions[item].clone().map(|defined| {
@@ -545,7 +750,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     }
                     ItemKind::Schema { .. } => Ok(String::new()),
                 };
-                if let (Ok(_), ItemKind::Schema { .. }) = (&code, &entry.kind) {
+                if let (Ok(_), ItemKind::Schema { .. }, None) = (&code, &entry.kind, at) {
                     schemas.push((name.clone(), local.clone()));
                 }
                 match code {
@@ -563,12 +768,14 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                             item: Some(local),
                             unusable: Some(reason),
                             unusable_rpcs: Vec::new(),
+                            at: at_path,
+                            module: at_module,
                         });
                         continue;
                     }
                 }
-            } else {
-                let home = module_path(entry.home);
+            } else if at.is_none() {
+                let home = module_in(entry.home, at, at);
                 let alias = |own: &str, local: &str| match own == local {
                     true => String::new(),
                     false => format!(" as {local}"),
@@ -581,18 +788,32 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             }
             exports.push(Exported {
                 name: name.clone(),
-                item: Some(local),
+                item: Some(named),
                 unusable: None,
                 unusable_rpcs,
+                at: at_path,
+                module: at_module,
             });
         }
-        let path = format!("{}/{}", package.name, rust_file_name(&file.file))
-            .split('/')
-            .fold(cache.to_path_buf(), |path, segment| path.join(segment));
+        let content = sections.remove(&None).unwrap_or_default();
+        let cached = |root: &Path| {
+            format!("{}/{}", package.name, rust_file_name(&file.file))
+                .split('/')
+                .fold(root.to_path_buf(), |path, segment| path.join(segment))
+        };
+        for (at, content) in sections {
+            let Some(krate) = at else { continue };
+            // `_` starts no npm package name, so no package folder takes this one.
+            home_files.entry(krate.clone()).or_default().push(HomeFile {
+                module: modules[index].clone(),
+                path: cached(&cache.join("_crates").join(&krate)),
+                content,
+            });
+        }
         files.push(RustFile {
             key,
             source,
-            path,
+            path: cached(cache),
             module: modules[index].clone(),
             content,
             exports,
@@ -618,10 +839,23 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             }
         }
     }
-    let lib = lib_source(world, config, &files, &specifiers)?;
+    let homes: Vec<Home> = home_files
+        .into_iter()
+        .map(|(krate, files)| {
+            let types = home_types.remove(&krate).unwrap_or_default();
+            Home {
+                anchor: types.first().cloned().unwrap_or_default(),
+                krate,
+                types,
+                files,
+            }
+        })
+        .collect();
+    let lib = lib_source(world, config, &files, &specifiers, &homes)?;
     Ok(Generated {
         files,
         specifiers,
+        homes,
         lib,
     })
 }
@@ -638,6 +872,7 @@ fn lib_source(
     config: &Config,
     files: &[RustFile],
     specifiers: &[Specifier],
+    homes: &[Home],
 ) -> Result<String, String> {
     let mut hidden = Tree::default();
     for file in files {
@@ -675,15 +910,23 @@ fn lib_source(
     // name that cannot be used in Rust imports its placeholder, which fails where it is used.
     let uses = |file: &RustFile, path: &str, export: &Exported| match &export.item {
         Some(item) => {
+            let path = export.at.as_deref().unwrap_or(path);
             let mut uses = format!("use {path}::{item} as $alias;");
             if file.groups.contains(&export.name) {
-                let _ = write!(
-                    uses,
-                    " use {path}::{} as $module;",
-                    module_name(&export.name)
-                );
+                let module = export
+                    .module
+                    .clone()
+                    .unwrap_or_else(|| module_name(&export.name));
+                let _ = write!(uses, " use {path}::{module} as $module;");
             }
-            uses
+            // Code in a Rust type's crate: only a crate that depends on it can name it.
+            match &export.at {
+                Some(at) => {
+                    let krate = crate_of(at.trim_start_matches("::"));
+                    format!("$crate::__home_dependency!({krate} $alias {{ {uses} }});")
+                }
+                None => uses,
+            }
         }
         None => {
             let reason = export.unusable.as_deref().unwrap_or_default();
@@ -796,7 +1039,37 @@ fn lib_source(
         crate::requests_file(&config.cache).display().to_string()
     );
     out.push_str("}\n");
+    home_macro(&mut out, homes)?;
     Ok(out)
+}
+
+/// `__home!`, which `#[derive(Schema)]` expands next to each type: next to each [`Home`]'s
+/// anchor, the code that names its crate's types, and their `JsonCodec`, which serde gives.
+fn home_macro(out: &mut String, homes: &[Home]) -> Result<(), String> {
+    out.push_str("\n#[doc(hidden)]\n#[macro_export]\nmacro_rules! __home {\n");
+    for home in homes {
+        let mut tree = Tree::default();
+        for file in &home.files {
+            tree.insert(&file.module, Leaf::File(file.path.clone()))?;
+        }
+        let mut body = String::new();
+        tree.print(&mut body, 3);
+        for path in &home.types {
+            let (_, within) = path.split_once("::").unwrap_or(("", path));
+            let _ = writeln!(
+                body,
+                "            impl ::rsfx::schema::JsonCodec for crate::{within} {{ fn from_json(json: ::rsfx::schema::codec::Value) -> ::std::result::Result<Self, ::rsfx::schema::SchemaError> {{ ::rsfx::schema::codec::from_serde(json) }} fn to_json(&self) -> ::rsfx::schema::codec::Value {{ ::rsfx::schema::codec::to_serde(self) }} }}"
+            );
+        }
+        let anchor = home.anchor.rsplit("::").next().unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "    ({} {anchor}) => {{\n        #[doc(hidden)]\n        #[allow(missing_docs, unreachable_pub, unused, clippy::all)]\n        pub mod __rsfx {{\n{body}        }}\n    }};",
+            home.krate
+        );
+    }
+    out.push_str("    ($($input:tt)*) => {};\n}\n");
+    Ok(())
 }
 
 /// What `rsfx::testing::roundtrip` sends through Effect: every schema Rust can use, and the
@@ -870,8 +1143,12 @@ impl Tree {
 
     fn print(&self, out: &mut String, depth: usize) {
         let indent = "    ".repeat(depth);
+        // A file whose types all have a Rust home generates nothing to glob.
         if let Some(Leaf::Glob(path)) = &self.leaf {
-            let _ = writeln!(out, "{indent}pub use {path}::*;");
+            let _ = writeln!(
+                out,
+                "{indent}#[allow(unused_imports)]\n{indent}pub use {path}::*;"
+            );
         }
         for (name, child) in &self.children {
             match &child.leaf {
@@ -1334,12 +1611,58 @@ fn dependency_order(
     order
 }
 
-/// The names of every reference a representation reaches, following references.
+/// The Rust type a JSON node is: [`RUST_TYPE`] on it, or on the reference it names.
+fn rust_type_of<'a>(
+    node: &'a serde_json::Map<String, Value>,
+    references: &'a serde_json::Map<String, Value>,
+) -> Option<&'a str> {
+    let own = |node: &'a Value| node.get("annotations")?.get(RUST_TYPE)?.as_str();
+    node.get("annotations")
+        .and_then(|annotations| annotations.get(RUST_TYPE)?.as_str())
+        .or_else(|| own(references.get(node.get("$ref")?.as_str()?)?))
+}
+
+/// The paths of the Rust types a representation names, following references. A Rust type's
+/// insides are its own.
+fn rust_types(root: &Value, references: &serde_json::Map<String, Value>) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut seen = HashSet::new();
+    let mut stack = vec![root];
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::Object(map) => {
+                if let Some(path) = rust_type_of(map, references) {
+                    found.insert(path.to_string());
+                } else if let Some(reference) = map.get("$ref").and_then(Value::as_str) {
+                    if seen.insert(reference)
+                        && let Some(target) = references.get(reference)
+                    {
+                        stack.push(target);
+                    }
+                } else {
+                    stack.extend(map.values());
+                }
+            }
+            Value::Array(values) => stack.extend(values),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The crate of a Rust type's path.
+fn crate_of(path: &str) -> &str {
+    path.split("::").next().unwrap_or(path)
+}
+
+/// The names of every reference a representation reaches, following references. A Rust type and
+/// its insides are its own, so they are not among them.
 fn reachable(root: &Value, references: &serde_json::Map<String, Value>) -> Vec<String> {
     let mut seen = Vec::new();
     let mut stack = vec![root];
     while let Some(value) = stack.pop() {
         match value {
+            Value::Object(map) if rust_type_of(map, references).is_some() => {}
             Value::Object(map) => {
                 if let (Some(Value::String(tag)), Some(Value::String(reference))) =
                     (map.get("_tag"), map.get("$ref"))

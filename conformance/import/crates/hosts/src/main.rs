@@ -134,6 +134,9 @@ async fn call(port: u16) {
         .await
         .expect("connects");
     let install = |value: &str| core_rpcs::EngineInstall { id: id(value) };
+    let presence = || desktop_rpcs::EnginePresence {
+        user: presence::UserId("a1B2c3D4".into()),
+    };
     let progress = |value: &str| desktop_rpcs::EngineProgress { id: id(value) };
     let lines = [
         line(
@@ -171,6 +174,14 @@ async fn call(port: u16) {
         line(
             "desktop-install-anonymous",
             desktop.call(install(engine::SEEDED)).await,
+        ),
+        line(
+            "core-presence",
+            core.call_with(presence(), signed_in()).await,
+        ),
+        line(
+            "desktop-presence-anonymous",
+            desktop.call(presence()).await,
         ),
         line(
             "desktop-focus",

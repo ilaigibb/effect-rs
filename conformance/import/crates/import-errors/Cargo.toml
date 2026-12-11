@@ -12,6 +12,7 @@ no_typescript = []
 unresolvable = []
 missing_file = []
 not_reached = []
+missing_home = []
 
 [dependencies]
 rsfx.workspace = true

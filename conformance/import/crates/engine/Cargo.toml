@@ -6,4 +6,5 @@ publish.workspace = true
 
 [dependencies]
 futures-util = "0.3"
+presence = { path = "../presence" }
 rsfx.workspace = true

@@ -9,6 +9,14 @@
 // Macros name `::rsfx`, including inside this crate.
 extern crate self as rsfx;
 
+// What `#[derive(Schema)]` expands next to each type. The `rsfx` crate's imports replace it with
+// the generated code that names the type's crate's Rust types, which only that crate can hold.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __home {
+    ($($input:tt)*) => {};
+}
+
 mod cause;
 pub mod clock;
 #[cfg(feature = "codegen")]
