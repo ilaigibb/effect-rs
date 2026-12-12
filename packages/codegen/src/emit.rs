@@ -792,7 +792,15 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                                     && names(at, &location[**other])
                                     && group_rpcs(**other).is_subset(&holds)
                             })
-                            .map(|(other, _)| group_path(*other, at))
+                            .map(|(other, _)| {
+                                let other_item = &world.items[*other];
+                                // A group of the same file is in scope; a path to it trips
+                                // `unused_qualifications` in a crate that holds this code.
+                                match other_item.home == index && location[*other] == *at {
+                                    true => rust_item_name(&other_item.name, &other_item.kind),
+                                    false => group_path(*other, at),
+                                }
+                            })
                             .collect();
                         includes.sort();
                         definitions[item].clone().map(|defined| {
@@ -1777,7 +1785,16 @@ fn group_source(
                     .into_iter()
                     .filter(|name| taken.insert(name.clone()))
                     .collect();
-                let _ = writeln!(body, "\npub use {module}::{{{}}};", fresh.join(", "));
+                // Braces around one name trip `unused_import_braces` in a crate that holds this.
+                match &fresh[..] {
+                    [] => {}
+                    [one] => {
+                        let _ = writeln!(body, "\npub use {module}::{one};");
+                    }
+                    _ => {
+                        let _ = writeln!(body, "\npub use {module}::{{{}}};", fresh.join(", "));
+                    }
+                }
             }
             Ok(None) => {}
         }
