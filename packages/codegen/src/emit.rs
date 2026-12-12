@@ -488,7 +488,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
     // Every reference's Rust type as code that lives `from` names it: an RPC group's module names
     // them all.
     let paths_from = |from: &Option<usize>| -> HashMap<String, String> {
-        homes
+        let mut paths: HashMap<String, String> = homes
             .iter()
             .map(|(reference, (home, name))| {
                 let at = &reference_location[reference.as_str()];
@@ -497,7 +497,22 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     format!("{}::{name}", module_in(*home, at, from)),
                 )
             })
-            .collect()
+            .collect();
+        // A library names its own Rust types from `crate`: in its unit tests `::{name}` is
+        // another crate, when it lists itself as a dev-dependency.
+        if let Some(krate) = from.filter(|krate| crates[*krate].lib) {
+            let prefix = format!("{}::", crates[krate].name);
+            for (reference, node) in &world.references {
+                let rest = node
+                    .as_object()
+                    .and_then(|node| rust_type_of(node, &world.references))
+                    .and_then(|path| path.strip_prefix(&prefix));
+                if let Some(rest) = rest {
+                    paths.insert(reference.clone(), format!("crate::{rest}"));
+                }
+            }
+        }
+        paths
     };
     // Whether code that lives `from` can name code that lives `at`.
     let names = |from: &Option<usize>, at: &Option<usize>| match (from, at) {
@@ -609,7 +624,9 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             let external: HashMap<String, String> = paths_from(at)
                 .into_iter()
                 .filter(|(reference, _)| {
-                    homes[reference].0 != index || reference_location[reference] != *at
+                    homes.get(reference).is_none_or(|(home, _)| {
+                        *home != index || reference_location[reference.as_str()] != *at
+                    })
                 })
                 .collect();
             document.representations = roots;
@@ -1196,12 +1213,6 @@ fn host_macro(out: &mut String, config: &Config, hosted: &[Hosted]) -> Result<()
         }
         let mut body = String::new();
         tree.print(&mut body, 3);
-        // `::{name}` names a library's own code from any of its files, as its dependents do. A
-        // binary or a test names its own as `crate::__rsfx`.
-        let alias = match krate.lib {
-            true => format!("        extern crate self as {name};\n"),
-            false => String::new(),
-        };
         // The libraries it depends on whose code its own may name must still bring theirs.
         let held_below: String = hosted
             .iter()
@@ -1238,7 +1249,7 @@ fn host_macro(out: &mut String, config: &Config, hosted: &[Hosted]) -> Result<()
         );
         let _ = writeln!(
             out,
-            "    ({package:?} {name} {root:?}) => {{\n{alias}{held_below}{conditional}        #[doc(hidden)]\n        #[allow(missing_docs, unreachable_pub, unused, clippy::all)]\n        pub mod __rsfx {{\n{body}        }}\n        const _: () = ::core::assert!(::rsfx::__is_root(::core::module_path!()), {message:?});\n    }};"
+            "    ({package:?} {name} {root:?}) => {{\n{held_below}{conditional}        #[doc(hidden)]\n        #[allow(missing_docs, unreachable_pub, unused, clippy::all)]\n        pub mod __rsfx {{\n{body}        }}\n        const _: () = ::core::assert!(::rsfx::__is_root(::core::module_path!()), {message:?});\n    }};"
         );
         // The root file may have lost its `import!` since the build script last ran.
         elsewhere.push(root_import(krate));

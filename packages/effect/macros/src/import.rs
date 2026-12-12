@@ -430,7 +430,7 @@ pub fn home_dependency(input: TokenStream) -> TokenStream {
         .map(|dir| PathBuf::from(dir).join("Cargo.toml"))
         .unwrap_or_default();
     if here == krate {
-        // Cargo sets neither for a library, whose own name needs an `extern crate self`.
+        // Cargo sets neither for a library, which names itself `crate`: `::name` is not itself.
         let library = std::env::var("CARGO_PKG_NAME").is_ok_and(|here| here == package)
             && std::env::var_os("CARGO_BIN_NAME").is_none()
             && std::env::var_os("CARGO_TARGET_TMPDIR").is_none();
