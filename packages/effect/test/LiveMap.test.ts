@@ -50,6 +50,13 @@ describe("applyChange", () => {
     const removed = apply(upserted, { _tag: "Remove", id: "b" });
     expect([...removed.values()]).toEqual([a]);
   });
+
+  it("answers the same map for a change that rewrites a row that is `undefined`", () => {
+    const rows = new Map([["a", undefined]]);
+    const idOf = () => "a";
+    expect(LiveMap.applyChange(rows, { _tag: "Upsert", row: undefined }, idOf)).toBe(rows);
+    expect(LiveMap.applyChange(rows, { _tag: "Snapshot", rows: [undefined] }, idOf)).toBe(rows);
+  });
 });
 
 describe("Change", () => {

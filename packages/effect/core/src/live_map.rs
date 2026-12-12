@@ -186,16 +186,15 @@ impl<Id: Ord + Clone, Row: Clone> LiveMap<Id, Row> {
         Some(removed)
     }
 
-    /// Changes the row with `id` in place and publishes it, answering what `f` returns, or `None`
-    /// when there is no such row. `f` must keep the row's id and must not use this map, whose lock
-    /// it runs under.
+    /// Changes the row with `id` and publishes it, answering what `f` returns, or `None` when
+    /// there is no such row. `f` must keep the row's id and must not use this map, whose lock it
+    /// runs under. If `f` panics, the row stays as it was.
     pub fn update<B>(&self, id: &Id, f: impl FnOnce(&mut Row) -> B) -> Option<B> {
         let mut shared = self.lock();
-        let id_of = shared.id_of;
-        let row = shared.rows.get_mut(id)?;
-        let answer = f(row);
-        debug_assert!(id_of(row) == *id, "`update` changed the row's id");
-        let row = row.clone();
+        let mut row = shared.rows.get(id)?.clone();
+        let answer = f(&mut row);
+        debug_assert!((shared.id_of)(&row) == *id, "`update` changed the row's id");
+        shared.rows.insert(id.clone(), row.clone());
         shared.publish(MapChange::Upsert { row });
         Some(answer)
     }
@@ -410,6 +409,28 @@ mod tests {
         );
         assert_eq!(next(&mut changes).await, MapChange::Remove { id: 2 });
         assert!(pending(&mut changes));
+    }
+
+    #[tokio::test]
+    async fn an_update_that_panics_changes_nothing() {
+        let map = todos();
+        map.upsert(todo(1, "a"));
+        let mut changes = map.changes();
+        next(&mut changes).await;
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            map.update(&1, |row| {
+                row.title = "half done";
+                panic!("the closure fails");
+            })
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(map.get(&1), Some(todo(1, "a")));
+        assert!(pending(&mut changes));
+        map.update(&1, |row| row.title = "a!");
+        assert_eq!(
+            next(&mut changes).await,
+            MapChange::Upsert { row: todo(1, "a!") }
+        );
     }
 
     #[tokio::test]

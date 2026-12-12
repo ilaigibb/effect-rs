@@ -20,6 +20,7 @@ const FILES = [
   { path: "packages/platform/tauri/Cargo.toml", pattern: CARGO },
   { path: "packages/codegen/package.json", pattern: NPM },
   { path: "packages/vitest/package.json", pattern: NPM },
+  { path: "packages/effect/package.json", pattern: NPM },
   { path: "packages/platform/tauri/package.json", pattern: NPM },
 ].map(({ path, pattern }) => ({ path, pattern, text: readFileSync(join(root, path), "utf8") }));
 

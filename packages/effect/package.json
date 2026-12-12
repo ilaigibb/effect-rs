@@ -8,18 +8,33 @@
     "url": "git+https://github.com/ilaigibb/effect-rs.git",
     "directory": "packages/effect"
   },
+  "files": [
+    "dist",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./*": "./src/*.ts"
+    ".": {
+      "rsfx-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
   },
   "scripts": {
+    "build": "node build.ts",
+    "prepack": "node build.ts",
     "test": "vp test run"
   },
   "devDependencies": {
-    "effect": "4.2.0"
+    "effect": "4.2.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
   },
   "peerDependencies": {
     "effect": "~4.2.0"
+  },
+  "engines": {
+    "node": ">=22.18"
   }
 }

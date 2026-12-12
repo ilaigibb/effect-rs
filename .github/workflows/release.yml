@@ -30,6 +30,6 @@ jobs:
       - run: cargo publish --workspace
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-      - run: pnpm publish --filter @rsfx/codegen --filter @rsfx/vitest --access public --no-git-checks
+      - run: pnpm publish --filter @rsfx/codegen --filter @rsfx/vitest --filter @rsfx/effect --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

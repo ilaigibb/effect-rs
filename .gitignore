@@ -10,3 +10,4 @@ Thumbs.db
 /packages/codegen/test/.generated
 /packages/codegen/dist
 /packages/vitest/dist
+/packages/effect/dist

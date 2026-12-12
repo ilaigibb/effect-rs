@@ -1,6 +1,6 @@
 # Release
 
-Every crate and the npm packages `@rsfx/codegen` and `@rsfx/vitest` share one version and ship together from one tag. The build refuses an `@rsfx/codegen` whose version differs from the crate's, so they must never drift.
+Every crate and the npm packages `@rsfx/codegen`, `@rsfx/vitest` and `@rsfx/effect` share one version and ship together from one tag. The build refuses an `@rsfx/codegen` whose version differs from the crate's, so they must never drift.
 
 ## Cut a release
 
@@ -16,7 +16,7 @@ Every crate and the npm packages `@rsfx/codegen` and `@rsfx/vitest` share one ve
 
    ```sh
    cargo publish --dry-run --workspace
-   pnpm --filter @rsfx/codegen --filter @rsfx/vitest pack
+   pnpm --filter @rsfx/codegen --filter @rsfx/vitest --filter @rsfx/effect pack
    ```
 
 3. Tag the commit on `main` and push the tag:
@@ -44,4 +44,4 @@ The repository needs two secrets:
   cargo clean -p rsfx -p rsfx-core -p rsfx-macros -p rsfx-build -p rsfx-sql-sqlite
   ```
 
-- A crate version on crates.io can be yanked but never replaced. If the crates publish and npm fails, fix npm and publish only the npm packages: `pnpm publish --filter @rsfx/codegen --filter @rsfx/vitest`.
+- A crate version on crates.io can be yanked but never replaced. If the crates publish and npm fails, fix npm and publish only the npm packages: `pnpm publish --filter @rsfx/codegen --filter @rsfx/vitest --filter @rsfx/effect`.

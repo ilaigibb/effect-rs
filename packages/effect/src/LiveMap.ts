@@ -61,16 +61,16 @@ export const applyChange = <Row, Id>(
       for (const row of change.rows) {
         const id = idOf(row);
         const old = rows.get(id);
-        const keep = old !== undefined && Equal.equals(old, row);
-        next.set(id, keep ? old : row);
+        const keep = rows.has(id) && Equal.equals(old, row);
+        // `has` makes `old` a `Row`, even when `Row` admits `undefined`.
+        next.set(id, keep ? (old as Row) : row);
         same = same && keep && kept.next().value === id;
       }
       return same ? rows : next;
     }
     case "Upsert": {
       const id = idOf(change.row);
-      const old = rows.get(id);
-      if (old !== undefined && Equal.equals(old, change.row)) return rows;
+      if (rows.has(id) && Equal.equals(rows.get(id), change.row)) return rows;
       return new Map(rows).set(id, change.row);
     }
     case "Remove": {
