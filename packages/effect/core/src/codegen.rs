@@ -119,6 +119,10 @@ pub fn generate_types(
                 index_signatures,
                 ..
             } if !property_signatures.is_empty() || index_signatures.is_empty() => true,
+            // `T | null` is `Option<T>`, as a field's is.
+            Representation::Union { .. } if split_null(representation, &document.references).0 => {
+                needs_own_schema(representation, &document.references)
+            }
             Representation::Union { .. }
             | Representation::Enum { .. }
             | Representation::TemplateLiteral { .. }

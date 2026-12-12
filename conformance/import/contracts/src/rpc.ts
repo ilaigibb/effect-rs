@@ -11,6 +11,7 @@ import { NonBlank, Todo, TodoEvent, TodoNotFound } from "./todos.ts";
 
 export const TODO_METHODS = {
   get: "todos.get",
+  find: "todos.find",
   create: "todos.create",
   complete: "todos.complete",
   list: "todos.list",
@@ -131,6 +132,8 @@ export class TodoAuth extends RpcMiddleware.Service<TodoAuth>()("acme/TodoAuth",
 
 export const TodoRpcGroup = RpcGroup.make(
   Rpc.make(TODO_METHODS.get, { payload: TodoRef, success: Todo, error: TodoNotFound }),
+  // Rust's handler returns `Option<Todo>`, as for a `NullOr` field.
+  Rpc.make(TODO_METHODS.find, { payload: TodoRef, success: Schema.NullOr(Todo) }),
   Rpc.make(TODO_METHODS.create, {
     payload: {
       title: Schema.String,

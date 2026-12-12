@@ -37,6 +37,7 @@ const notFound = (id: string) => new TodoNotFound({ id: TodoId.make(id) });
 
 const Handlers = TodoRpcGroup.toLayer({
   "todos.get": ({ id }) => (id === SEEDED ? Effect.succeed(seeded) : Effect.fail(notFound(id))),
+  "todos.find": ({ id }) => Effect.succeed(id === SEEDED ? seeded : null),
   "todos.create": ({ title, tags, notes }) =>
     Effect.succeed(
       new Todo({
