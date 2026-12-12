@@ -29,6 +29,8 @@ http-api = ["rsfx-core/http-api"]
 sql = ["rsfx-core/sql"]
 # `rsfx::sql_sqlite`, as `@effect/sql-sqlite-node`.
 sql-sqlite = ["sql", "dep:rsfx-sql-sqlite"]
+# `rsfx::workflow`, as `effect/workflow`: durable workflows, stored in SQLite.
+workflow = ["sql-sqlite", "rsfx-core/workflow"]
 # Websockets, and RPC over them.
 websocket = ["rsfx-core/websocket"]
 # Test mode for `@rsfx/vitest`: `rsfx::clock` follows the test's clock, and the test can wait

@@ -114,6 +114,16 @@ pub fn fiber_id() -> Option<FiberId> {
     CURRENT.try_with(|control| control.id).ok()
 }
 
+/// Interrupts the fiber running the caller, as `Effect.interrupt`: it stops here, runs its
+/// cleanup and ends with an interrupt. Outside a fiber, nothing can stop the caller, so it waits
+/// forever.
+pub async fn interrupt() -> crate::Never {
+    if let Some(control) = current() {
+        control.request_interrupt(Some(control.id));
+    }
+    std::future::pending().await
+}
+
 /// A running fiber. Dropping it detaches the fiber; it keeps running.
 pub struct Fiber<A, E> {
     control: Arc<Control>,

@@ -16,6 +16,7 @@ Internal docs keep architectural decisions, constraints that span components, an
 - [Schema](./internals/schema.md)
 - [Importing TypeScript contracts](./internals/import.md)
 - [`rsfx::sql`](./internals/sql.md)
+- [`rsfx::workflow`](./internals/workflow.md)
 - [Tauri](./internals/platform-tauri.md)
 
 ### Operations

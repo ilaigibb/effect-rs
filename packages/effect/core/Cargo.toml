@@ -54,6 +54,8 @@ tls = [
 sql = ["dep:futures-util", "dep:sqlx", "dep:sqlx-core", "dep:thiserror", "sqlx/chrono"]
 # SQLite's dialect: its errors, rows and migrations table. rsfx-sql-sqlite turns it on.
 sql-sqlite = ["sql", "sqlx/sqlite", "dep:sqlx-sqlite"]
+# `workflow`, as `effect/workflow`: durable workflows, stored in SQLite.
+workflow = ["sql-sqlite", "dep:sha2"]
 # Runs the tests of RPC over real QUIC streams, as Amberite's `connect` carries it, and over TLS.
 transport-tests = ["rpc", "tls", "websocket", "dep:quinn", "dep:rcgen"]
 
@@ -89,6 +91,7 @@ hyper = { workspace = true, optional = true }
 hyper-rustls = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
+sha2 = { version = "0.11", default-features = false, optional = true }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio"], optional = true }
 # `offline` is what sqlx's `query!` turns on, and it adds a required method to `Executor`. Always
 # on, so the client implements `Executor` whether or not the app uses the macros.
@@ -134,6 +137,10 @@ required-features = ["rpc", "websocket"]
 name = "http_api_conformance"
 path = "examples/http_api_conformance/main.rs"
 required-features = ["http-api"]
+
+[[test]]
+name = "workflow"
+required-features = ["workflow"]
 
 [[test]]
 name = "rpc_quic"
