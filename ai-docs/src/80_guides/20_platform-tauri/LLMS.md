@@ -95,7 +95,9 @@ fn remember_title(cache: &BackingPersistence, id: &str, title: &str) {
     let found = rsfx::Exit::<String, String>::succeed(title.to_owned());
     let projects = cache.make("projects");
     let ttl = Some(Duration::from_secs(300));
-    projects.set_exit(format!("GetProject:{id}"), &found, ttl).expect("a String encodes");
+    projects
+        .set_exit(format!("GetProject:{id}"), &found, ttl)
+        .expect("a String encodes");
 }
 
 fn main() {
