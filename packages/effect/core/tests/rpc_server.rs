@@ -3,7 +3,8 @@
 extern crate rsfx_core as rsfx;
 
 use rsfx::rpc::{
-    RpcClient, RpcContext, RpcError, RpcMiddleware, RpcServer, RpcServerOptions, rpc, rpc_group,
+    Defect, Failure, RpcClient, RpcContext, RpcError, RpcMiddleware, RpcServer, RpcServerOptions,
+    rpc, rpc_group,
 };
 use serde::{Deserialize, Serialize};
 
@@ -408,7 +409,8 @@ async fn a_client_reads_an_error_through_its_schema() {
         .handle(|LooseReject, _| async move {
             Err(Rejected::Rejected {
                 reason: "no".into(),
-            })
+            }
+            .into())
         })
         .build()
         .unwrap();
@@ -460,4 +462,73 @@ async fn a_provided_middleware_runs_only_where_its_key_is_listed() {
         id: "secret".into(),
     };
     assert_eq!(client.call(secret).await, Err(RpcError::Failure(denied)));
+}
+
+#[rpc(tag = "notes.lines", stream, success = String, error = Denied)]
+#[derive(Debug, Serialize, Deserialize)]
+struct Lines {
+    id: String,
+}
+
+rpc_group!(struct Failing { GetNote, Lines });
+
+/// A note's text, or `Denied` for a secret one: the typed error a handler's `?` passes on.
+fn read(id: &str) -> Result<String, Denied> {
+    match id.starts_with("secret") {
+        true => Err(Denied { id: id.to_owned() }),
+        false => Ok(format!("note {id}")),
+    }
+}
+
+/// Fails with a defect for `broken`, without a panic, and passes `read`'s error on with `?`.
+fn failing() -> RpcServer {
+    RpcServer::builder::<Failing>()
+        .handle(|GetNote { id }, _| async move {
+            if id == "broken" {
+                return Err(Failure::die("the note is corrupt"));
+            }
+            Ok(read(&id)?)
+        })
+        .handle_stream(|Lines { id }, _| {
+            futures_util::stream::iter([Ok("first".to_owned()), Err(Failure::die(id))])
+        })
+        .options(RpcServerOptions {
+            disable_fatal_defects: true,
+            ..Default::default()
+        })
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_handler_fails_with_its_error_or_a_defect_without_panicking() {
+    let client = RpcClient::<Failing>::memory(&failing());
+    let secret = GetNote {
+        id: "secret".into(),
+    };
+    let denied = Denied {
+        id: "secret".into(),
+    };
+    assert_eq!(client.call(secret).await, Err(RpcError::Failure(denied)));
+    let broken = GetNote {
+        id: "broken".into(),
+    };
+    assert_eq!(
+        client.call(broken).await,
+        Err(RpcError::Defect(Defect::message("the note is corrupt")))
+    );
+    // The defect ended only that request.
+    let fine = GetNote { id: "a".into() };
+    assert_eq!(client.call(fine).await, Ok("note a".to_owned()));
+}
+
+#[tokio::test]
+async fn a_stream_ends_with_a_defect() {
+    use futures_util::StreamExt;
+
+    let client = RpcClient::<Failing>::memory(&failing());
+    let items: Vec<_> = client.stream(Lines { id: "gone".into() }).collect().await;
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert_eq!(items[0], Ok("first".to_owned()));
+    assert_eq!(items[1], Err(RpcError::Defect(Defect::message("gone"))));
 }

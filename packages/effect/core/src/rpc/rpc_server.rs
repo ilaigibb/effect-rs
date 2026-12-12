@@ -18,7 +18,7 @@ use std::task::Poll;
 use crate::http::http::Extensions;
 use futures_util::{Stream, StreamExt};
 use rsfx::tracer::Span;
-use rsfx::{Cause, Exit, Fiber, FiberId, InterruptHandle, Reason, Scope};
+use rsfx::{Cause, Defect, Exit, Fiber, FiberId, InterruptHandle, Reason, Scope};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio_util::task::TaskTracker;
@@ -26,6 +26,7 @@ use tracing::Instrument;
 
 use crate::rpc::Headers;
 use crate::rpc::json::js_display;
+use crate::rpc::rpc_failure::Failure;
 use crate::rpc::rpc_message::{RequestId, headers_from_value};
 use crate::rpc::rpc_middleware::{BoxFuture, ErasedMiddleware};
 use crate::rpc::{
@@ -38,18 +39,20 @@ use crate::schema;
 /// a Rust stream yields one value at a time, so we gather what is ready, up to this many.
 const MAX_CHUNK: usize = 4096;
 
-type BoxStream = Pin<Box<dyn Stream<Item = Result<Value, Failure>> + Send>>;
+type BoxStream = Pin<Box<dyn Stream<Item = Result<Value, Failed>> + Send>>;
 
 /// Why a handler did not succeed, before it becomes a `Cause`.
-enum Failure {
+enum Failed {
     /// A typed failure, already encoded.
     Fail(Value),
+    /// The handler's [`Failure::Die`]: it crosses as a `Die`, as from `Effect.die`.
+    Die(Defect),
     /// The success could not be encoded. Effect answers this request with a defect `Exit`.
     Encode(String),
 }
 
 enum Run {
-    Unary(BoxFuture<'static, Result<Value, Failure>>),
+    Unary(BoxFuture<'static, Result<Value, Failed>>),
     Stream(BoxStream),
 }
 
@@ -172,23 +175,27 @@ fn info_of<G: RpcGroup>(tag: &str) -> &'static RpcInfo {
         .expect("a member of a group is among its RPCS")
 }
 
-fn encode_success<R: Rpc>(value: &R::Success) -> Result<Value, Failure> {
+fn encode_success<R: Rpc>(value: &R::Success) -> Result<Value, Failed> {
     R::encode_success(value).map_err(|error| {
         let error = match R::Kind::STREAM {
             true => error,
             false => schema::codec::at(error, &"\"value\""),
         };
-        Failure::Encode(format!(
+        Failed::Encode(format!(
             "Failed to encode response for RPC \"{}\": {error}",
             R::TAG
         ))
     })
 }
 
-fn encode_error<R: Rpc>(error: &R::Error) -> Failure {
-    match R::encode_error(error) {
-        Ok(error) => Failure::Fail(error),
-        Err(error) => Failure::Encode(format!(
+fn encode_error<R: Rpc>(failure: Failure<R::Error>) -> Failed {
+    let error = match failure {
+        Failure::Fail(error) => error,
+        Failure::Die(defect) => return Failed::Die(defect),
+    };
+    match R::encode_error(&error) {
+        Ok(error) => Failed::Fail(error),
+        Err(error) => Failed::Encode(format!(
             "Failed to encode response for RPC \"{}\": {error}",
             R::TAG
         )),
@@ -206,12 +213,13 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
         }
     }
 
-    /// Handles a unary RPC: `|payload, context| async move { ... }`.
+    /// Handles a unary RPC: `|payload, context| async move { ... }`. It fails with a
+    /// [`Failure`]: the RPC's error, which `?` converts, or a defect.
     pub fn handle<R, F, Fut>(mut self, handler: F) -> Self
     where
         R: Rpc<Kind = Unary> + Member<G>,
         F: Fn(R, RpcContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<R::Success, R::Error>> + Send + 'static,
+        Fut: Future<Output = Result<R::Success, Failure<R::Error>>> + Send + 'static,
     {
         let handler = Arc::new(handler);
         let decode = move |payload: Value| -> Result<Prepared, String> {
@@ -222,7 +230,7 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
                 Run::Unary(Box::pin(async move {
                     match future.await {
                         Ok(value) => encode_success::<R>(&value),
-                        Err(error) => Err(encode_error::<R>(&error)),
+                        Err(failure) => Err(encode_error::<R>(failure)),
                     }
                 }))
             }))
@@ -239,12 +247,12 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
     }
 
     /// Handles a streaming RPC: `|payload, context| stream`. Each item is a value or the
-    /// failure that ends the stream.
+    /// [`Failure`] that ends the stream.
     pub fn handle_stream<R, F, S>(mut self, handler: F) -> Self
     where
         R: Rpc<Kind = Streaming> + Member<G>,
         F: Fn(R, RpcContext) -> S + Send + Sync + 'static,
-        S: Stream<Item = Result<R::Success, R::Error>> + Send + 'static,
+        S: Stream<Item = Result<R::Success, Failure<R::Error>>> + Send + 'static,
     {
         let handler = Arc::new(handler);
         let decode = move |payload: Value| -> Result<Prepared, String> {
@@ -253,7 +261,7 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
             Ok(Box::new(move |context| {
                 let stream = handler(payload, context).map(|item| match item {
                     Ok(value) => encode_success::<R>(&value),
-                    Err(error) => Err(encode_error::<R>(&error)),
+                    Err(failure) => Err(encode_error::<R>(failure)),
                 });
                 Run::Stream(Box::pin(stream))
             }))
@@ -562,8 +570,26 @@ impl Conn {
     }
 }
 
+/// `exit` with each [`Failed::Die`] a handler returned as the `Die` it is, as Effect would hold it.
+fn lift(exit: Exit<Value, Failed>) -> Exit<Value, Failed> {
+    let Exit::Failure { cause } = exit else {
+        return exit;
+    };
+    let reasons = cause.reasons.into_iter().map(|reason| match reason {
+        Reason::Fail {
+            error: Failed::Die(defect),
+        } => Reason::Die { defect },
+        other => other,
+    });
+    Exit::Failure {
+        cause: Cause {
+            reasons: reasons.collect(),
+        },
+    }
+}
+
 /// `success`, `failure`, `interrupt` or `defect`, for the `rpc.outcome` span field.
-fn outcome(exit: &Exit<Value, Failure>) -> &'static str {
+fn outcome(exit: &Exit<Value, Failed>) -> &'static str {
     match exit {
         Exit::Success { .. } => "success",
         Exit::Failure { cause } if cause.has_interrupts() => "interrupt",
@@ -842,7 +868,7 @@ impl Connection {
                     None => None,
                 };
                 for middleware in middlewares {
-                    middleware.call(&mut context).await.map_err(Failure::Fail)?;
+                    middleware.call(&mut context).await.map_err(Failed::Fail)?;
                 }
                 if request.is_discard {
                     conn.respond(&request, json!({ "_tag": "Success", "value": null }));
@@ -882,7 +908,7 @@ impl Connection {
         let respond = async move {
             #[cfg(feature = "testing")]
             let _hold = hold;
-            let exit = fiber.join().await;
+            let exit = lift(fiber.join().await);
             outcome_span.record("rpc.outcome", outcome(&exit));
             conn.finish(&request, exit, fatal_defects);
             // Effect closes the request's scope inside the handler's span.
@@ -935,7 +961,7 @@ impl Conn {
         }
     }
 
-    fn finish(&self, request: &Request, exit: Exit<Value, Failure>, fatal_defects: bool) {
+    fn finish(&self, request: &Request, exit: Exit<Value, Failed>, fatal_defects: bool) {
         let cause = match exit {
             Exit::Success { value } => {
                 return self.respond(request, json!({ "_tag": "Success", "value": value }));
@@ -944,7 +970,7 @@ impl Conn {
         };
         let encode_failure = cause.reasons.iter().find_map(|reason| match reason {
             Reason::Fail {
-                error: Failure::Encode(message),
+                error: Failed::Encode(message),
             } => Some(message.clone()),
             _ => None,
         });
@@ -953,8 +979,10 @@ impl Conn {
             return self.respond(request, die_exit(message));
         }
         let cause: Cause<Value> = cause.map_error(|failure| match failure {
-            Failure::Fail(error) => error,
-            Failure::Encode(message) => Value::String(message),
+            Failed::Fail(error) => error,
+            Failed::Encode(message) => Value::String(message),
+            // `lift` made each a `Die` when the fiber ended.
+            Failed::Die(defect) => defect.0,
         });
         if cause.has_dies() || cause.has_fails() {
             tracing::error!(?cause, "RPC handler failed");
@@ -986,7 +1014,7 @@ async fn run_stream(
     silent: bool,
     latch: Option<Arc<Latch>>,
     mut stream: BoxStream,
-) -> Result<Value, Failure> {
+) -> Result<Value, Failed> {
     loop {
         let mut values = match stream.next().await {
             None => return Ok(Value::Null),

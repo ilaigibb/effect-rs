@@ -409,7 +409,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use futures_util::{Stream, StreamExt};
 use rsfx::http::http::Method;
 use rsfx::http::{HttpRouter, HttpServer};
-use rsfx::rpc::{RpcSerialization, RpcServer};
+use rsfx::rpc::{Failure, RpcSerialization, RpcServer};
 use rsfx::{SubscriptionRef, import};
 
 import!({ Todo, TodoNotFound, TodoRpcs } from "@acme/contracts/todos");
@@ -464,12 +464,13 @@ impl Todos {
 }
 
 /// One handler per RPC. A handler takes the payload and an `RpcContext`, and returns a future of
-/// the success or the RPC's typed error. A typed error reaches the Effect caller as its own class.
+/// the success or a `Failure`: the RPC's typed error, which `?` converts, or a defect
+/// (`Failure::die`). A typed error reaches the Effect caller as its own class.
 fn server(todos: Todos) -> RpcServer {
     RpcServer::builder::<TodoRpcs>()
         .handle({
             let todos = todos.clone();
-            move |GetTodo { id }, _| ready(todos.get(id))
+            move |GetTodo { id }, _| ready(todos.get(id).map_err(Failure::Fail))
         })
         .handle({
             let todos = todos.clone();
@@ -477,7 +478,7 @@ fn server(todos: Todos) -> RpcServer {
         })
         .handle({
             let todos = todos.clone();
-            move |CompleteTodo { id }, _| ready(todos.complete(id))
+            move |CompleteTodo { id }, _| ready(todos.complete(id).map_err(Failure::Fail))
         })
         .handle_stream(move |_: WatchTodos, _| todos.watch().map(Ok))
         .build()
@@ -612,7 +613,7 @@ mod engine {
                 Some(list.remove(at))
             });
             // The handler fails with the RPC's own error, whichever host serves it.
-            ready(archived.ok_or(TodoNotFound { id }))
+            ready(archived.ok_or(TodoNotFound { id }.into()))
         })
     }
 }
@@ -762,7 +763,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 An RPC's errors are Rust types: the imported error itself when there is one, or
 an enum named after the RPC (`CompleteTodoError`) when its error is a union. The
 enum has a `From` for each member, so `?` and `.into()` work on the shared error
-types. A handler fails with that error.
+types. A handler fails with a `Failure`: `Fail` with that error, or `Die` with a defect.
+`?` on the RPC's own error gives `Fail`. A member of a union converts in two steps,
+so write `.map_err(CompleteTodoError::from)?`.
 
 A caller also gets the errors of the group's middleware, as Effect's
 `Rpc.exitSchema` adds them. When middleware adds errors, the group's module has
@@ -770,9 +773,10 @@ A caller also gets the errors of the group's middleware, as Effect's
 together, and `RpcClient` returns it. In generic code it is
 `<R as Member<G>>::Failure`.
 
-Return a typed error with `Err`. A broken invariant is a defect: call
-`rsfx::die`, as `Effect.die`. A panic is a defect too, and crosses as Effect's
-default handler sends a thrown error. Handle the TypeScript side as in
+A failure the RPC has no typed error for is a defect: return
+`Err(Failure::die(...))`, as `Effect.die`. Prefer it to `rsfx::die`, which panics,
+and so ends the whole process under `panic = "abort"`. A panic is a defect too, and
+crosses as Effect's default handler sends a thrown error. Handle the TypeScript side as in
 [Error handling](https://github.com/Effect-TS/effect/blob/effect%404.2.0/LLMS.md#error-handling).
 
 ### A contract with middleware
@@ -868,7 +872,7 @@ fn server(token: String, todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
                 // A handler fails with the RPC's own error. The middleware's errors are its own.
                 ready(match removed {
                     true => Ok(()),
-                    false => Err(TodoNotFound { id }),
+                    false => Err(TodoNotFound { id }.into()),
                 })
             }
         })
@@ -1006,12 +1010,12 @@ fn server(todos: SubscriptionRef<Vec<Todo>>, watchers: Watchers) -> RpcServer {
             let todos = todos.clone();
             move |GetTodo { id }, _| {
                 let found = todos.get().into_iter().find(|todo| todo.id == id);
-                ready(found.ok_or(TodoNotFound { id }))
+                ready(found.ok_or(TodoNotFound { id }.into()))
             }
         })
         .handle(move |CompleteTodo { id }, _| {
             let found = todos.get().into_iter().find(|todo| todo.id == id);
-            ready(found.ok_or(TodoNotFound { id }.into()))
+            ready(found.ok_or(CompleteTodoError::from(TodoNotFound { id }).into()))
         })
         .build()
         .expect("every RPC has a handler")
@@ -1056,7 +1060,9 @@ the Rust handler and on into the TypeScript server, with no code to carry it.
 ```rust
 use futures_util::StreamExt;
 use rsfx::import;
-use rsfx::rpc::{Member, Rpc, RpcClient, RpcContext, RpcError, RpcSerialization, RpcServer, Unary};
+use rsfx::rpc::{
+    Failure, Member, Rpc, RpcClient, RpcContext, RpcError, RpcSerialization, RpcServer, Unary,
+};
 use tracing::Instrument;
 
 import!({ TodoRpcs } from "@acme/contracts/todos");
@@ -1065,7 +1071,10 @@ use todo_rpcs::*;
 
 /// Forwards one call upstream. An upstream failure that is not the RPC's typed error is a
 /// defect, as it would be in an Effect handler that let it through.
-async fn forward<R>(upstream: &RpcClient<TodoRpcs>, payload: R) -> Result<R::Success, R::Error>
+async fn forward<R>(
+    upstream: &RpcClient<TodoRpcs>,
+    payload: R,
+) -> Result<R::Success, Failure<R::Error>>
 where
     // A call fails with the group's `Failure`. `TodoRpcs` has no middleware, so that is the
     // RPC's own `Error`, which the handler returns.
@@ -1074,8 +1083,10 @@ where
 {
     match upstream.call(payload).await {
         Ok(success) => Ok(success),
-        Err(RpcError::Failure(error)) => Err(error),
-        Err(other) => rsfx::die(other.to_string()),
+        Err(RpcError::Failure(error)) => Err(error.into()),
+        // The upstream's defect stays one; a call that never got an answer becomes one.
+        Err(RpcError::Defect(defect)) => Err(Failure::Die(defect)),
+        Err(other) => Err(Failure::die(other.to_string())),
     }
 }
 
@@ -1116,7 +1127,7 @@ fn gateway(upstream: RpcClient<TodoRpcs>) -> RpcServer {
         .handle_stream(move |payload: WatchTodos, _| {
             upstream
                 .stream(payload)
-                .map(|list| list.map_err(|error| rsfx::die(error.to_string())))
+                .map(|list| list.map_err(|error| Failure::die(error.to_string())))
         })
         .build()
         .expect("every RPC has a handler")
@@ -1317,7 +1328,7 @@ use std::future::ready;
 use futures_util::StreamExt;
 use rsfx::http::http::{Method, Request, Response};
 use rsfx::http::{Body, HttpRouter, HttpServer};
-use rsfx::rpc::{RpcClient, RpcSerialization, RpcServer, serve_socket};
+use rsfx::rpc::{Failure, RpcClient, RpcSerialization, RpcServer, serve_socket};
 use rsfx::socket::Socket;
 use rsfx::{SubscriptionRef, import};
 use tokio::net::{TcpListener, TcpStream};
@@ -1334,7 +1345,7 @@ fn server(todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
     RpcServer::builder::<TodoRpcs>()
         .handle({
             let todos = todos.clone();
-            move |GetTodo { id }, _| ready(find(&todos, id))
+            move |GetTodo { id }, _| ready(find(&todos, id).map_err(Failure::Fail))
         })
         .handle({
             let todos = todos.clone();
@@ -1350,7 +1361,9 @@ fn server(todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
         })
         .handle({
             let todos = todos.clone();
-            move |CompleteTodo { id }, _| ready(find(&todos, id).map_err(Into::into))
+            move |CompleteTodo { id }, _| {
+                ready(find(&todos, id).map_err(|error| Failure::Fail(error.into())))
+            }
         })
         .handle_stream(move |_: WatchTodos, _| todos.changes().map(Ok))
         .build()
