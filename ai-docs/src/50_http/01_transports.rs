@@ -7,7 +7,7 @@ use std::future::ready;
 use futures_util::StreamExt;
 use rsfx::http::http::{Method, Request, Response};
 use rsfx::http::{Body, HttpRouter, HttpServer};
-use rsfx::rpc::{RpcClient, RpcSerialization, RpcServer, serve_socket};
+use rsfx::rpc::{Failure, RpcClient, RpcSerialization, RpcServer, serve_socket};
 use rsfx::socket::Socket;
 use rsfx::{SubscriptionRef, import};
 use tokio::net::{TcpListener, TcpStream};
@@ -24,7 +24,7 @@ fn server(todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
     RpcServer::builder::<TodoRpcs>()
         .handle({
             let todos = todos.clone();
-            move |GetTodo { id }, _| ready(find(&todos, id))
+            move |GetTodo { id }, _| ready(find(&todos, id).map_err(Failure::Fail))
         })
         .handle({
             let todos = todos.clone();
@@ -40,7 +40,9 @@ fn server(todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
         })
         .handle({
             let todos = todos.clone();
-            move |CompleteTodo { id }, _| ready(find(&todos, id).map_err(Into::into))
+            move |CompleteTodo { id }, _| {
+                ready(find(&todos, id).map_err(|error| Failure::Fail(error.into())))
+            }
         })
         .handle_stream(move |_: WatchTodos, _| todos.changes().map(Ok))
         .build()

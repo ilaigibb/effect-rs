@@ -34,7 +34,7 @@ mod engine {
                 Some(list.remove(at))
             });
             // The handler fails with the RPC's own error, whichever host serves it.
-            ready(archived.ok_or(TodoNotFound { id }))
+            ready(archived.ok_or(TodoNotFound { id }.into()))
         })
     }
 }

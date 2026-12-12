@@ -4,7 +4,9 @@
 //! the Rust handler and on into the TypeScript server, with no code to carry it.
 use futures_util::StreamExt;
 use rsfx::import;
-use rsfx::rpc::{Member, Rpc, RpcClient, RpcContext, RpcError, RpcSerialization, RpcServer, Unary};
+use rsfx::rpc::{
+    Failure, Member, Rpc, RpcClient, RpcContext, RpcError, RpcSerialization, RpcServer, Unary,
+};
 use tracing::Instrument;
 
 import!({ TodoRpcs } from "@acme/contracts/todos");
@@ -13,7 +15,10 @@ use todo_rpcs::*;
 
 /// Forwards one call upstream. An upstream failure that is not the RPC's typed error is a
 /// defect, as it would be in an Effect handler that let it through.
-async fn forward<R>(upstream: &RpcClient<TodoRpcs>, payload: R) -> Result<R::Success, R::Error>
+async fn forward<R>(
+    upstream: &RpcClient<TodoRpcs>,
+    payload: R,
+) -> Result<R::Success, Failure<R::Error>>
 where
     // A call fails with the group's `Failure`. `TodoRpcs` has no middleware, so that is the
     // RPC's own `Error`, which the handler returns.
@@ -22,8 +27,10 @@ where
 {
     match upstream.call(payload).await {
         Ok(success) => Ok(success),
-        Err(RpcError::Failure(error)) => Err(error),
-        Err(other) => rsfx::die(other.to_string()),
+        Err(RpcError::Failure(error)) => Err(error.into()),
+        // The upstream's defect stays one; a call that never got an answer becomes one.
+        Err(RpcError::Defect(defect)) => Err(Failure::Die(defect)),
+        Err(other) => Err(Failure::die(other.to_string())),
     }
 }
 
@@ -64,7 +71,7 @@ fn gateway(upstream: RpcClient<TodoRpcs>) -> RpcServer {
         .handle_stream(move |payload: WatchTodos, _| {
             upstream
                 .stream(payload)
-                .map(|list| list.map_err(|error| rsfx::die(error.to_string())))
+                .map(|list| list.map_err(|error| Failure::die(error.to_string())))
         })
         .build()
         .expect("every RPC has a handler")

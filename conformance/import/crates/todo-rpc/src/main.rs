@@ -11,13 +11,13 @@ extern crate rsfx;
 use std::fmt::Debug;
 
 use futures_util::{StreamExt, stream};
-use rsfx::schema::DateTimeUtc;
 use rsfx::http::http::Method;
 use rsfx::http::{HttpRouter, HttpServer};
 use rsfx::rpc::{
     CallOptions, RpcClient, RpcContext, RpcError, RpcMiddleware, RpcSerialization, RpcServer,
     RpcStream,
 };
+use rsfx::schema::DateTimeUtc;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -85,7 +85,7 @@ fn server() -> RpcServer {
         .handle(|TodosGet(TodoRef { id }), _| async move {
             match id.0.to_string() == SEEDED {
                 true => Ok(seeded()),
-                false => Err(TodoNotFound { id }),
+                false => Err(TodoNotFound { id }.into()),
             }
         })
         .handle(|TodosFind(TodoRef { id }), _| async move {
@@ -109,8 +109,9 @@ fn server() -> RpcServer {
                 LOCKED => Err(TodosCompleteError::TodoLocked(TodoLocked {
                     id,
                     until: "tomorrow".into(),
-                })),
-                _ => Err(TodosCompleteError::TodoNotFound(TodoNotFound { id })),
+                })
+                .into()),
+                _ => Err(TodosCompleteError::TodoNotFound(TodoNotFound { id }).into()),
             }
         })
         .handle(|TodosList(filter), _| async move {
@@ -137,9 +138,9 @@ fn server() -> RpcServer {
                 ],
                 LOCKED => vec![
                     Ok(TodoEvent::Deleted { id: id.clone() }),
-                    Err(TodoNotFound { id }),
+                    Err(TodoNotFound { id }.into()),
                 ],
-                _ => vec![Err(TodoNotFound { id })],
+                _ => vec![Err(TodoNotFound { id }.into())],
             };
             stream::iter(events)
         })
@@ -338,7 +339,10 @@ async fn call(port: u16, transport: &str, serialization: RpcSerialization) {
     }
     // As in rpc/calls.ts: without framing, HTTP answers only once every stream has ended.
     if transport == "websocket" || serialization.includes_framing() {
-        println!("{}", streamed("feed", client.stream_with(TodosFeed {}, user()), 1).await);
+        println!(
+            "{}",
+            streamed("feed", client.stream_with(TodosFeed {}, user()), 1).await
+        );
     }
 }
 
@@ -358,11 +362,14 @@ async fn mixed(port: u16, serialization: RpcSerialization) {
         .handle(|MixedGet(TodoRef { id }), _| async move {
             match id.0.to_string() == SEEDED {
                 true => Ok(seeded()),
-                false => Err(TodoNotFound { id }),
+                false => Err(TodoNotFound { id }.into()),
             }
         })
         .build();
-    println!("{}", json!({ "build": built.err().map(|error| error.to_string()) }));
+    println!(
+        "{}",
+        json!({ "build": built.err().map(|error| error.to_string()) })
+    );
 }
 
 #[tokio::main]

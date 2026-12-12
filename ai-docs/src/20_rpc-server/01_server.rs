@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use futures_util::{Stream, StreamExt};
 use rsfx::http::http::Method;
 use rsfx::http::{HttpRouter, HttpServer};
-use rsfx::rpc::{RpcSerialization, RpcServer};
+use rsfx::rpc::{Failure, RpcSerialization, RpcServer};
 use rsfx::{SubscriptionRef, import};
 
 import!({ Todo, TodoNotFound, TodoRpcs } from "@acme/contracts/todos");
@@ -64,12 +64,13 @@ impl Todos {
 }
 
 /// One handler per RPC. A handler takes the payload and an `RpcContext`, and returns a future of
-/// the success or the RPC's typed error. A typed error reaches the Effect caller as its own class.
+/// the success or a `Failure`: the RPC's typed error, which `?` converts, or a defect
+/// (`Failure::die`). A typed error reaches the Effect caller as its own class.
 fn server(todos: Todos) -> RpcServer {
     RpcServer::builder::<TodoRpcs>()
         .handle({
             let todos = todos.clone();
-            move |GetTodo { id }, _| ready(todos.get(id))
+            move |GetTodo { id }, _| ready(todos.get(id).map_err(Failure::Fail))
         })
         .handle({
             let todos = todos.clone();
@@ -77,7 +78,7 @@ fn server(todos: Todos) -> RpcServer {
         })
         .handle({
             let todos = todos.clone();
-            move |CompleteTodo { id }, _| ready(todos.complete(id))
+            move |CompleteTodo { id }, _| ready(todos.complete(id).map_err(Failure::Fail))
         })
         .handle_stream(move |_: WatchTodos, _| todos.watch().map(Ok))
         .build()

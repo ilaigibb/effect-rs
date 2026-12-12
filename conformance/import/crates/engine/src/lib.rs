@@ -2,7 +2,7 @@
 //! and know nothing of the hosts or their middleware.
 
 use futures_util::stream;
-use rsfx::rpc::{RpcContext, RpcServerBuilder};
+use rsfx::rpc::{Failure, RpcContext, RpcServerBuilder};
 use rsfx::schema::DateTimeUtc;
 
 rsfx::import!({ EngineRpcs, PresenceCard, RpcView } from "@acme/contracts/hosts");
@@ -22,18 +22,23 @@ pub fn serve(builder: RpcServerBuilder<EngineRpcs>) -> RpcServerBuilder<EngineRp
         .handle(|EngineInstall { id }, _| async move {
             match id.0.to_string().as_str() {
                 SEEDED => Ok(format!("installed {}", id.0)),
-                LOCKED => Err(TodoLocked {
-                    id,
-                    until: "tomorrow".into(),
-                }
-                .into()),
-                _ => Err(TodoNotFound { id }.into()),
+                LOCKED => Err(Failure::Fail(
+                    TodoLocked {
+                        id,
+                        until: "tomorrow".into(),
+                    }
+                    .into(),
+                )),
+                _ => Err(Failure::Fail(TodoNotFound { id }.into())),
             }
         })
         .handle_stream(|EngineProgress { id }, _| {
             let steps = match id.0.to_string().as_str() {
                 SEEDED => vec![Ok("downloading".to_string()), Ok("done".to_string())],
-                _ => vec![Ok("looking".to_string()), Err(TodoNotFound { id })],
+                _ => vec![
+                    Ok("looking".to_string()),
+                    Err(Failure::Fail(TodoNotFound { id }.into())),
+                ],
             };
             stream::iter(steps)
         })

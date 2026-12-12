@@ -78,12 +78,12 @@ fn server(todos: SubscriptionRef<Vec<Todo>>, watchers: Watchers) -> RpcServer {
             let todos = todos.clone();
             move |GetTodo { id }, _| {
                 let found = todos.get().into_iter().find(|todo| todo.id == id);
-                ready(found.ok_or(TodoNotFound { id }))
+                ready(found.ok_or(TodoNotFound { id }.into()))
             }
         })
         .handle(move |CompleteTodo { id }, _| {
             let found = todos.get().into_iter().find(|todo| todo.id == id);
-            ready(found.ok_or(TodoNotFound { id }.into()))
+            ready(found.ok_or(CompleteTodoError::from(TodoNotFound { id }).into()))
         })
         .build()
         .expect("every RPC has a handler")

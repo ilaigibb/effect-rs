@@ -235,7 +235,7 @@ fn server(sql: SqliteClient) -> RpcServer {
                 let sql = sql.clone();
                 async move {
                     let done = complete(&sql, id.clone()).await.expect("the update runs");
-                    Ok(done.ok_or(TodoNotFound { id })?)
+                    Ok(done.ok_or(CompleteTodoError::from(TodoNotFound { id }))?)
                 }
             }
         })
@@ -243,10 +243,8 @@ fn server(sql: SqliteClient) -> RpcServer {
             let sql = sql.clone();
             async move {
                 let todos = list(sql).await.expect("the todos table is readable");
-                todos
-                    .into_iter()
-                    .find(|todo| todo.id == id)
-                    .ok_or(TodoNotFound { id })
+                let found = todos.into_iter().find(|todo| todo.id == id);
+                Ok(found.ok_or(TodoNotFound { id })?)
             }
         })
         .build()

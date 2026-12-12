@@ -7,7 +7,7 @@ use futures_util::stream::{self, StreamExt};
 use rsfx::http::http::Request;
 use rsfx::http::{Body, HttpClient};
 use rsfx::rpc::{
-    RpcClient, RpcContext, RpcMiddleware, RpcSerialization, RpcServer, RpcServerOptions,
+    Failure, RpcClient, RpcContext, RpcMiddleware, RpcSerialization, RpcServer, RpcServerOptions,
 };
 use rsfx::schema::DateTimeUtc;
 use tokio::sync::{Notify, mpsc};
@@ -105,8 +105,8 @@ pub fn server(options: RpcServerOptions) -> RpcServer {
         .handle(|Echo { message }, _| async move { Ok(EchoReply { message }) })
         .handle(|Add { a, b }, _| async move { Ok(a + b) })
         .handle(|Void, _| async { Ok(()) })
-        .handle(|Fail { message }, _| async move { Err(TestError { message }) })
-        .handle(|Die, _| async { rsfx::die("boom") })
+        .handle(|Fail { message }, _| async move { Err(TestError { message }.into()) })
+        .handle(|Die, _| async { Err(Failure::die("boom")) })
         .handle(|Crash, _| async {
             if true {
                 panic!("secret crash detail");
@@ -125,7 +125,8 @@ pub fn server(options: RpcServerOptions) -> RpcServer {
             stream::iter((0..count).map(Ok)).chain(stream::once(async {
                 Err(TestError {
                     message: "stream failed".into(),
-                })
+                }
+                .into())
             }))
         })
         .handle_stream(|StreamEmpty, _| stream::empty())
