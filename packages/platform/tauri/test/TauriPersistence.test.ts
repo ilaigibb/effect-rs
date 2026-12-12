@@ -47,11 +47,11 @@ describe("TauriPersistence", () => {
     expect(found).toEqual(sodium);
   });
 
-  it("shares entries with the app's Rust, both ways, through Rust's Exit codecs", async () => {
+  it("shares entries with the app's Rust Persistence, both ways, under the same PrimaryKey", async () => {
     await tauri!.persistence({
       op: "setExit",
       store: "shared",
-      key: "GetProject:rust",
+      key: "rust",
       value: { title: "From Rust" },
     });
     const [fromRust, missing] = await page(
@@ -77,8 +77,8 @@ describe("TauriPersistence", () => {
       memory,
     );
     const read = (key: string) => tauri!.persistence({ op: "getExit", store: "shared", key });
-    expect(await read("GetProject:found")).toEqual({ value: { title: "From the page" } });
-    expect(await read("GetProject:failed")).toEqual({ error: "NotFound" });
+    expect(await read("found")).toEqual({ value: { title: "From the page" } });
+    expect(await read("failed")).toEqual({ error: "NotFound" });
   });
 
   it("starts a time to live when the write runs, and checks it when the read runs", async () => {

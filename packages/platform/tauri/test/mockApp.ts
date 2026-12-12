@@ -39,7 +39,7 @@ export interface MockApp {
     headers?: Record<string, string>,
   ) => Promise<unknown>;
   /**
-   * Reads or writes an `Exit` in the plugin's `BackingPersistence` with the app's Rust codecs.
+   * Reads or writes the `Exit` of `GetProject` `key` (an id) through the app's Rust `Persistence`.
    * `getExit` answers `{ value }`, `{ error }` or null, as Rust decoded it.
    */
   readonly persistence: (command: PersistenceCommand) => Promise<unknown>;
