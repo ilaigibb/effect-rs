@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::Deserialize;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -70,13 +71,23 @@ impl BackingPersistenceStore {
     /// The value of `key` at `now`, in milliseconds since the epoch. A caller that keeps its own
     /// clock, as a page does, reads with it, as Effect's stores read with the caller's `Clock`.
     pub fn get_at(&self, key: &str, now: f64) -> Option<Value> {
+        self.read_at(key, now, |value| Some(value.clone()))
+    }
+
+    /// Reads `key` with `read` under the store's lock, and removes the entry if `read` gives
+    /// nothing, so a write racing in between is never the one removed.
+    fn read_at<T>(&self, key: &str, now: f64, read: impl FnOnce(&Value) -> Option<T>) -> Option<T> {
         let mut entries = lock(&self.entries);
         let entry = entries.get(key)?;
-        if entry.expires.is_some_and(|expires| expires <= now) {
+        let found = entry
+            .expires
+            .is_none_or(|expires| expires > now)
+            .then(|| read(&entry.value))
+            .flatten();
+        if found.is_none() {
             entries.remove(key);
-            return None;
         }
-        Some(entry.value.clone())
+        found
     }
 
     /// Sets `key` for `ttl` from now, or until removed with `None`.
@@ -185,11 +196,10 @@ impl<K: Persistable> Clone for PersistenceStore<K> {
 impl<K: Persistable> PersistenceStore<K> {
     /// An entry that no longer decodes is removed and missed, as Effect's `getMany` does.
     pub fn get(&self, key: &K) -> Option<PersistableExit<K>> {
-        let primary_key = key.primary_key();
-        self.backing.get_exit(&primary_key).unwrap_or_else(|_| {
-            self.backing.remove(&primary_key);
-            None
-        })
+        self.backing
+            .read_at(&key.primary_key(), millis(clock::now()), |value| {
+                PersistableExit::<K>::deserialize(value).ok()
+            })
     }
 
     pub fn set(&self, key: &K, exit: &PersistableExit<K>) -> Result<(), serde_json::Error> {
