@@ -16,7 +16,7 @@ testing = ["rsfx/testing"]
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-rsfx = { path = "../packages/effect", features = ["websocket", "http", "sql-sqlite"] }
+rsfx = { path = "../packages/effect", features = ["websocket", "http", "sql-sqlite", "workflow"] }
 serde.workspace = true
 serde_json.workspace = true
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
@@ -81,3 +81,7 @@ path = "src/80_guides/10_sql/02_reactive.rs"
 [[example]]
 name = "streams-live-list"
 path = "src/23_streams/03_live-list.rs"
+
+[[example]]
+name = "workflow-engine"
+path = "src/80_guides/30_workflow/02_engine.rs"

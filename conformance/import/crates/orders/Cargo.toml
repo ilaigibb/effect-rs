@@ -1,0 +1,9 @@
+[package]
+name = "orders"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rsfx = { workspace = true, features = ["websocket", "testing", "workflow"] }
+tokio.workspace = true

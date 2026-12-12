@@ -1,0 +1,39 @@
+---
+title: "Durable workflows with rsfx::workflow"
+description: "Run an Effect workflow's steps in Rust, stored in SQLite, so a run a crash stops continues where it was."
+---
+
+`rsfx::workflow` is `effect/workflow`'s engine in Rust. Write the workflow once,
+with `Workflow.make` in TypeScript, and import it. Rust runs its body and
+activities, and keeps every result in SQLite, so a run that a crash or a restart
+stops continues where it was the next time the program registers the workflow.
+Read Effect's `LLMS.md` on workflows first: the model is the same.
+
+- A run replays the body from the start. An activity that already finished
+  returns its stored result instead of running again. One that a crash cut
+  short runs again, so give outside services `workflow.idempotency_key(name)`.
+- `Workflow.SuspendOnFailure` suspends a failed run instead of failing it, and
+  `resume` runs the failed step again.
+- `with_compensation` undoes a step when the workflow fails, last step first.
+- `sleep` waits on a durable clock past a restart, and `await_deferred` waits
+  until something calls `deferred_done`.
+- `interrupt` stops a run at its next activity and runs its compensations.
+- `runs()` is a `SubscriptionRef` of every live run: running or suspended, and
+  the activities it is in.
+
+Turn on the `workflow` feature, which brings `sql-sqlite`:
+
+```toml
+[dependencies]
+rsfx = { version = "0.1", features = ["workflow"] }
+```
+
+`idempotencyKey` is a TypeScript function, so it cannot cross: pass the same
+one to `register`. A different key makes a different execution id, and a
+TypeScript caller then reaches another execution. Export a workflow's error as
+a schema of its own, such as a `Schema.TaggedError`, so the workflow and its
+`WorkflowProxy` RPCs return the same Rust type. A workflow given an exported
+schema as its payload cannot be imported: Rust names the payload after the
+workflow, so give `Workflow.make` the payload's fields.
+
+Not built yet: `Activity.retry`, child workflows and `interruptUnsafe`.

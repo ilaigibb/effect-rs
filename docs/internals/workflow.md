@@ -10,6 +10,10 @@ The Durable Object writes a deferred's exit and the wake it owes in one batch. H
 
 Execution ids, activity keys (`{name}/{attempt}`), idempotency keys, the `Workflow.Result` and `Exit` JSON, the interrupt signal (`Workflow/InterruptSignal`) and the clock deferreds (`DurableClock/{name}`) are Effect's, byte for byte, so a stored row means the same thing to both.
 
+## Importing a workflow
+
+`import!` of a `Workflow.make` gives its payload type, named after the workflow, with `Workflow` implemented on it. The payload is a named schema, so `WorkflowProxy`'s RPCs wrap that same type and their handlers pass it straight to the engine. A payload that is already an exported schema would need two names, so it fails on use. The impl goes through `rsfx::__workflow!`, which is empty without the `workflow` feature: generated code compiles the same either way, and only a crate that turns the feature on pays for SQLite.
+
 ## Where Rust differs
 
 - **The idempotency key is a function.** `Workflow.make`'s `idempotencyKey` is TypeScript code, which `import!` cannot carry. The Rust side passes the same function to `register`. A different key makes a different execution id, so the two sides must agree.

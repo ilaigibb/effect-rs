@@ -83,8 +83,11 @@ pub struct Item {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum ItemKind {
+    /// A schema, or a `Workflow.make`'s payload, named after the workflow.
     Schema {
         representation: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workflow: Option<WorkflowItem>,
     },
     Constant {
         value: Value,
@@ -97,6 +100,17 @@ pub enum ItemKind {
         key: String,
         error: Option<usize>,
     },
+}
+
+/// What a `Workflow.make` adds to its payload: its tag, its success and error as representations,
+/// or `None` for void and for one that cannot fail, and its annotations with JSON values.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorkflowItem {
+    pub tag: String,
+    pub success: Option<usize>,
+    pub error: Option<usize>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub annotations: serde_json::Map<String, serde_json::Value>,
 }
 
 /// One RPC. Each part is a representation, or `None` for a void payload or success and for an

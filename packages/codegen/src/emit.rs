@@ -17,7 +17,7 @@ use rsfx::schema::{MultiDocument, Representation};
 use serde_json::Value;
 
 use crate::resolve::ImportTarget;
-use crate::world::{Export, ItemKind, MemberItem, RpcItem, Unsupported, World};
+use crate::world::{Export, ItemKind, MemberItem, RpcItem, Unsupported, WorkflowItem, World};
 use crate::{Config, Crate, Import};
 
 /// The generated Rust for one TypeScript file.
@@ -145,7 +145,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         format!("{}/{}", world.packages[file.package].name, file.file)
     };
     let reference_of = |item: usize| match &world.items[item].kind {
-        ItemKind::Schema { representation } => world.representations[*representation]["$ref"]
+        ItemKind::Schema { representation, .. } => world.representations[*representation]["$ref"]
             .as_str()
             .map(str::to_string),
         ItemKind::Constant { .. } | ItemKind::RpcGroup { .. } | ItemKind::Middleware { .. } => None,
@@ -156,7 +156,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         .items
         .iter()
         .map(|item| match &item.kind {
-            ItemKind::Schema { representation } => {
+            ItemKind::Schema { representation, .. } => {
                 codegen::rust_type(&representations[*representation], &document.references)
                     .map(str::to_string)
             }
@@ -182,7 +182,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
     for (index, item) in world.items.iter().enumerate() {
         let result = match &item.kind {
             ItemKind::Schema { .. } if rust_home[index].is_some() => Ok(()),
-            ItemKind::Schema { representation } => {
+            ItemKind::Schema { representation, .. } => {
                 document.representations = vec![representations[*representation].clone()];
                 codegen::generate(&document, std::slice::from_ref(&item.name))
                     .map(drop)
@@ -290,7 +290,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         .iter()
         .map(|(&index, reason)| {
             let cause = match world.items[index].kind {
-                ItemKind::Schema { representation } => cause(representation),
+                ItemKind::Schema { representation, .. } => cause(representation),
                 _ => None,
             };
             (
@@ -591,7 +591,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                 if item.home != index || !generated(item_index) || location[item_index] != *at {
                     continue;
                 }
-                if let ItemKind::Schema { representation } = &item.kind {
+                if let ItemKind::Schema { representation, .. } = &item.kind {
                     entries.push((
                         item.name.clone(),
                         world.representations[*representation].clone(),
@@ -840,7 +840,17 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                         &mut document,
                         &paths_from(at),
                     ),
-                    ItemKind::Schema { .. } => Ok(String::new()),
+                    ItemKind::Schema { workflow: None, .. } => Ok(String::new()),
+                    ItemKind::Schema {
+                        workflow: Some(workflow),
+                        ..
+                    } => workflow_impl(
+                        name,
+                        workflow,
+                        &representations,
+                        &mut document,
+                        &paths_from(at),
+                    ),
                 };
                 if let (Ok(_), ItemKind::Schema { .. }, None) = (&code, &entry.kind, at) {
                     schemas.push((name.clone(), local.clone()));
@@ -1452,18 +1462,25 @@ fn item_representations<'a>(
     world: &'a World,
     kind: &'a ItemKind,
 ) -> impl Iterator<Item = usize> + 'a {
-    let (schema, members) = match kind {
-        ItemKind::Schema { representation } => (Some(*representation), &[][..]),
-        ItemKind::Middleware { error, .. } => (*error, &[][..]),
-        ItemKind::RpcGroup { members } => (None, members.as_slice()),
-        ItemKind::Constant { .. } => (None, &[][..]),
+    let (schema, workflow, members) = match kind {
+        ItemKind::Schema {
+            representation,
+            workflow,
+        } => (Some(*representation), workflow.as_ref(), &[][..]),
+        ItemKind::Middleware { error, .. } => (*error, None, &[][..]),
+        ItemKind::RpcGroup { members } => (None, None, members.as_slice()),
+        ItemKind::Constant { .. } => (None, None, &[][..]),
     };
-    schema.into_iter().chain(members.iter().flat_map(|member| {
-        let rpc = &world.rpcs[member.rpc];
-        [rpc.payload, rpc.success, rpc.error, member.failure]
-            .into_iter()
-            .flatten()
-    }))
+    let parts = workflow.map_or([None, None], |workflow| [workflow.success, workflow.error]);
+    schema
+        .into_iter()
+        .chain(parts.into_iter().flatten())
+        .chain(members.iter().flat_map(|member| {
+            let rpc = &world.rpcs[member.rpc];
+            [rpc.payload, rpc.success, rpc.error, member.failure]
+                .into_iter()
+                .flatten()
+        }))
 }
 
 // ---------------------------------------------------------------- RPC groups
@@ -1902,6 +1919,73 @@ fn middleware(
     Ok(code)
 }
 
+/// A `Workflow.make` as Rust: `rsfx::workflow::Workflow` for its payload type, when `rsfx`'s
+/// `workflow` feature is on. A success or error that needs an item of its own gets it in a module
+/// named after the workflow.
+fn workflow_impl(
+    name: &str,
+    workflow: &WorkflowItem,
+    representations: &[Representation],
+    document: &mut MultiDocument,
+    paths: &HashMap<String, String>,
+) -> Result<String, String> {
+    let own = codegen::pascal_case(name);
+    let parts: Vec<(&str, usize)> = [("Success", workflow.success), ("Error", workflow.error)]
+        .into_iter()
+        .filter_map(|(part, at)| Some((part, at?)))
+        .collect();
+    document.representations = parts
+        .iter()
+        .map(|(_, at)| representations[*at].clone())
+        .collect();
+    let names: Vec<String> = parts
+        .iter()
+        .map(|(part, _)| format!("{own}{part}"))
+        .collect();
+    let reserved = ["Success".to_string(), "Error".to_string()];
+    let codegen::Types {
+        module,
+        types,
+        items,
+    } = codegen::generate_types(document, &names, paths, &reserved)
+        .map_err(|errors| join_errors(&errors))?;
+    let module_name = module_name(name);
+    let mut code = String::new();
+    let mut part_types = HashMap::from([
+        ("Success", "()".to_string()),
+        ("Error", "::rsfx::Never".to_string()),
+    ]);
+    if items.iter().any(|item| !item.is_empty()) {
+        let mut body = module
+            .split_once('\n')
+            .map_or("", |(_, rest)| rest)
+            .to_string();
+        for ((part, _), rust) in parts.iter().zip(&types) {
+            let _ = writeln!(body, "pub type {part} = {rust};");
+            part_types.insert(part, format!("{module_name}::{part}"));
+        }
+        let _ = write!(code, "pub mod {module_name} {{\n{}}}\n\n", indent(&body));
+    } else {
+        for ((part, _), rust) in parts.iter().zip(types) {
+            part_types.insert(part, rust);
+        }
+    }
+    let annotations: Vec<String> = workflow
+        .annotations
+        .iter()
+        .map(|(key, value)| format!("({key:?}, {:?})", value.to_string()))
+        .collect();
+    let _ = writeln!(
+        code,
+        "::rsfx::__workflow!({own}, {:?}, {}, {}, [{}]);",
+        workflow.tag,
+        part_types["Success"],
+        part_types["Error"],
+        annotations.join(", ")
+    );
+    Ok(code)
+}
+
 /// serde as `rsfx` re-exports it, so a crate that holds generated code needs no serde of its own.
 const SERDE: &str = "::rsfx::schema::codec::serde";
 
@@ -2082,7 +2166,7 @@ fn plan(
     // Each schema item's own reference.
     let mut own: HashMap<&str, usize> = HashMap::new();
     for (index, item) in world.items.iter().enumerate() {
-        if let (true, ItemKind::Schema { representation }) = (candidates[index], &item.kind)
+        if let (true, ItemKind::Schema { representation, .. }) = (candidates[index], &item.kind)
             && let Some(reference) = world.representations[*representation]["$ref"].as_str()
         {
             own.entry(reference).or_insert(index);
@@ -2102,12 +2186,23 @@ fn plan(
         let mut used = BTreeSet::new();
         match &node {
             Node::Item(index) => match &world.items[*index].kind {
-                ItemKind::Schema { representation } => {
+                ItemKind::Schema {
+                    representation,
+                    workflow,
+                } => {
                     let json = &world.representations[*representation];
                     let definition = json["$ref"]
                         .as_str()
                         .and_then(|reference| world.references.get(reference));
                     roots.push(definition.unwrap_or(json));
+                    if let Some(workflow) = workflow {
+                        roots.extend(
+                            [workflow.success, workflow.error]
+                                .into_iter()
+                                .flatten()
+                                .map(|at| &world.representations[at]),
+                        );
+                    }
                 }
                 ItemKind::RpcGroup { members } => {
                     for (member, problem) in members.iter().zip(&rpc_problems[index]) {
@@ -2827,7 +2922,10 @@ mod tests {
 
     #[test]
     fn exports_that_share_a_rust_name_or_cannot_have_one_lose_it() {
-        let schema = ItemKind::Schema { representation: 0 };
+        let schema = ItemKind::Schema {
+            representation: 0,
+            workflow: None,
+        };
         let middleware = ItemKind::Middleware {
             key: "acme/gate".into(),
             error: None,
