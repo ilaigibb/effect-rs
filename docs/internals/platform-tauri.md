@@ -16,6 +16,10 @@ Bytes never cross as JSON. Rust sends them down a Tauri `Channel` as raw bodies,
 
 A `Channel` has no backpressure, so without flow control a fast remote fills the page's memory. Rust takes credit per byte read from a 1 MiB window before sending, and the page gives it back with `socket_ack` once its reader has taken everything that arrived and at least 256 KiB is unacked. That moment is the `pull` of a `ReadableStream` with no high-water mark, which runs only when the reader waits on an empty queue. The dev tab's websocket has no flow control: a browser reads all it gets.
 
+## Persistence lives in the app, on the caller's clock
+
+`TauriPersistence` is Effect's `BackingPersistence` over the platform server, with the stores in [`rsfx::persistence`](../../packages/effect/core/src/persistence.rs) inside the plugin, not the page. A store belongs to the app, never a connection, so it outlives every webview, and the app's Rust holds the same `BackingPersistence` through `Builder::persistence`. The page sends absolute expiry times and its own `now`, as Effect's SQL and key-value stores compute both from the caller's `Clock`. Rust reads with `rsfx::clock`. Both are wall-clock milliseconds, and a page on a `TestClock` sees expiry follow it.
+
 ## The platform RPCs are a wire, written twice
 
 The platform's RPC group is TypeScript in [`internal/tauriRpcs.ts`](../../packages/platform/tauri/src/internal/tauriRpcs.ts) and Rust by hand in [`tauri_rpcs.rs`](../../packages/platform/tauri/src/tauri_rpcs.rs). `import!` can't generate it: rsfx generates only the imports of the app's own workspace, and the plugin is a dependency. So it is treated like `rsfx::rpc`'s messages: internal on both sides, never seen by users, and held together by tests that run Effect's `NodeFileSystem` and `FetchHttpClient` and the window's on the same programs. Once rsfx can ship a library's imports, it should be imported instead.

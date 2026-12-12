@@ -19,6 +19,10 @@
 //! The page's `TauriSocket` is an Effect `Socket` to a byte stream the app opens here, with
 //! [`Builder::socket`], such as a tunnel to a server only Rust can reach ([`tauri_socket`]).
 //!
+//! The page's `TauriPersistence` keeps Effect's `Persistence` stores here, in the app's memory, so
+//! a cache outlives the webview and the app's Rust reads and writes the same entries
+//! ([`Builder::persistence`]).
+//!
 //! It is its own Cargo workspace, so building rsfx never builds Tauri.
 
 #[cfg(debug_assertions)]
@@ -31,6 +35,7 @@ mod tauri_socket;
 
 use std::future::Future;
 
+use rsfx::persistence::BackingPersistence;
 use rsfx::rpc::RpcServer;
 use tauri::Runtime;
 use tauri::plugin::Plugin;
@@ -54,6 +59,7 @@ pub struct Builder {
     single_instance: bool,
     deep_links: bool,
     openers: tauri_socket::Openers,
+    persistence: BackingPersistence,
 }
 
 impl Builder {
@@ -64,6 +70,7 @@ impl Builder {
             single_instance: true,
             deep_links: true,
             openers: Default::default(),
+            persistence: BackingPersistence::memory(),
         }
     }
 
@@ -110,6 +117,14 @@ impl Builder {
         for host in hosts {
             self.openers.allow_net(host.into());
         }
+        self
+    }
+
+    /// The stores behind the page's `TauriPersistence`, so the app's Rust shares them: pass a
+    /// clone of `persistence` and keep one. Without this the plugin makes its own, which
+    /// `app.state::<BackingPersistence>()` also reaches.
+    pub fn persistence(mut self, persistence: BackingPersistence) -> Self {
+        self.persistence = persistence;
         self
     }
 

@@ -336,6 +336,47 @@ pub struct AppEvents;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileUrlBase;
 
+/// One entry the page sets: `expires` in milliseconds on the page's clock, `None` for never.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersistenceEntry {
+    pub key: String,
+    pub value: serde_json::Value,
+    pub expires: Option<f64>,
+}
+
+/// The values of `keys` in a store, as of `now` on the page's clock; a missing one is `None`.
+#[rpc(tag = "Persistence.getMany", success = Vec<Option<serde_json::Value>>)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistenceGetMany {
+    pub store_id: String,
+    pub keys: Vec<String>,
+    pub now: f64,
+}
+
+#[rpc(tag = "Persistence.setMany")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistenceSetMany {
+    pub store_id: String,
+    pub entries: Vec<PersistenceEntry>,
+}
+
+#[rpc(tag = "Persistence.remove")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistenceRemove {
+    pub store_id: String,
+    pub key: String,
+}
+
+#[rpc(tag = "Persistence.clear")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistenceClear {
+    pub store_id: String,
+}
+
 rpc_group!(pub struct TauriRpcs {
     Access, CopyPath, CopyFile, Chmod, Chown, Link, Stat, Lstat, MakeDirectory, MakeTempDirectory,
     MakeTempFile, ReadDirectory, ReadDirectoryEntries, ReadFile, ReadLink, RealPath, Remove, Rename,
@@ -346,4 +387,5 @@ rpc_group!(pub struct TauriRpcs {
     WindowMinimize, WindowToggleMaximize, WindowClose, WindowShow, WindowSetFocus, WindowSetTitle,
     WindowSetDecorations, WindowGetState, WindowEvents,
     AppEvents, FileUrlBase,
+    PersistenceGetMany, PersistenceSetMany, PersistenceRemove, PersistenceClear,
 });

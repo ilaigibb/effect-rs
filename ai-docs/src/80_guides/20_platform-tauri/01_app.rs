@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use futures_util::stream;
 use rsfx::import;
+use rsfx::persistence::BackingPersistence;
 use rsfx::rpc::{RpcContext, RpcServer};
 use rsfx_platform_tauri::{CallerWindow, SocketRequest};
 
@@ -39,9 +40,24 @@ fn server() -> RpcServer {
         .expect("a handler for each of SampleRpcs")
 }
 
+/// The app's own Rust filling the page's cache: the entry `TauriPersistence` reads for
+/// `new GetProject({ id })`, the `Exit` as Effect stores it.
+fn remember_title(cache: &BackingPersistence, id: &str, title: &str) {
+    let found = rsfx::Exit::<String, String>::succeed(title.to_owned());
+    let projects = cache.make("projects");
+    let ttl = Some(Duration::from_secs(300));
+    projects
+        .set_exit(format!("GetProject:{id}"), &found, ttl)
+        .expect("a String encodes");
+}
+
 fn main() {
+    // The stores behind the page's `TauriPersistence`. Keep a clone for the app's own Rust.
+    let cache = BackingPersistence::memory();
+    remember_title(&cache, "AANobbMI", "Sodium");
     // `rsfx_platform_tauri::init(server())` with the defaults, or the `Builder` to change them.
     let rsfx = rsfx_platform_tauri::Builder::new(server())
+        .persistence(cache)
         // The localhost port that serves a dev browser tab, in debug builds only. 0 picks a free
         // one, which apps sharing one dev server each need.
         .dev_port(1430)

@@ -38,4 +38,4 @@ const services = Layer.mergeAll(
 export const layer: Layer.Layer<TauriServices, RpcClientError.RpcClientError> = Layer.mergeAll(
   services,
   TauriRpcClient.layerProtocol("app"),
-).pipe(Layer.provide(Layer.effect(TauriRpcClient.CurrentCarrier)(TauriRpcClient.carrier)));
+).pipe(Layer.provide(PlatformClient.layerCarrier));

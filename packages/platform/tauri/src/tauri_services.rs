@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures_util::{Stream, StreamExt, stream};
+use rsfx::persistence::BackingPersistence;
 use rsfx::rpc::{RpcContext, RpcServer};
 use tauri::ipc::Invoke;
 use tauri::plugin::{Plugin, TauriPlugin};
@@ -364,7 +365,11 @@ pub(crate) fn serve_file<R: Runtime>(
     });
 }
 
-pub(crate) fn platform_server<R: Runtime>(app: &AppHandle<R>, hub: Arc<Hub>) -> RpcServer {
+pub(crate) fn platform_server<R: Runtime>(
+    app: &AppHandle<R>,
+    hub: Arc<Hub>,
+    persistence: BackingPersistence,
+) -> RpcServer {
     let http = reqwest::Client::new();
     let (dialogs, windows) = (app.clone(), app.clone());
     let (events, urls) = (Arc::clone(&hub), Arc::clone(&hub));
@@ -582,6 +587,39 @@ pub(crate) fn platform_server<R: Runtime>(app: &AppHandle<R>, hub: Arc<Hub>) -> 
         .handle_stream(move |_: AppEvents, _| app_events(&events))
         .handle(move |_: FileUrlBase, context| {
             std::future::ready(Ok(file_url_base(&files_app, &urls, &context)))
+        })
+        .handle({
+            let persistence = persistence.clone();
+            move |get: PersistenceGetMany, _| {
+                let store = persistence.make(&get.store_id);
+                let values = get
+                    .keys
+                    .iter()
+                    .map(|key| store.get_at(key, get.now))
+                    .collect();
+                std::future::ready(Ok(values))
+            }
+        })
+        .handle({
+            let persistence = persistence.clone();
+            move |set: PersistenceSetMany, _| {
+                let store = persistence.make(&set.store_id);
+                for entry in set.entries {
+                    store.set_until(entry.key, entry.value, entry.expires);
+                }
+                std::future::ready(Ok(()))
+            }
+        })
+        .handle({
+            let persistence = persistence.clone();
+            move |PersistenceRemove { store_id, key }, _| {
+                persistence.make(&store_id).remove(&key);
+                std::future::ready(Ok(()))
+            }
+        })
+        .handle(move |PersistenceClear { store_id }, _| {
+            persistence.make(&store_id).clear();
+            std::future::ready(Ok(()))
         });
     builder
         .build()

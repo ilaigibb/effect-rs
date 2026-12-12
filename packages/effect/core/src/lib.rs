@@ -4,7 +4,8 @@
 //! Mirrors the `effect` package. The root holds [`Exit`] and [`Cause`] with Effect's wire
 //! encoding, [`Redacted`], [`Scope`], fibers that wait for their cleanup when interrupted,
 //! [`schema`] with Effect's JSON rules, [`json`] written as JavaScript writes it, and [`tracer`]
-//! spans. Each subpath is a module behind a feature: `rpc`, `socket`, `http`, `http_api`, `sql`.
+//! spans, and [`persistence`]'s stores. Each subpath that needs more crates is a module behind a
+//! feature: `rpc`, `socket`, `http`, `http_api`, `sql`.
 
 // Macros name `::rsfx`, including inside this crate.
 extern crate self as rsfx;
@@ -31,6 +32,7 @@ mod defect;
 mod exit;
 mod fiber;
 pub mod json;
+pub mod persistence;
 mod redacted;
 mod runtime;
 pub mod schema;
