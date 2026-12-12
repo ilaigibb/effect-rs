@@ -15,6 +15,8 @@ Read Effect's `LLMS.md` on workflows first: the model is the same.
 - `Workflow.SuspendOnFailure` suspends a failed run instead of failing it, and
   `resume` runs the failed step again.
 - `with_compensation` undoes a step when the workflow fails, last step first.
+  As in Effect, a crash while compensations run runs them all again, so make
+  them idempotent.
 - `sleep` waits on a durable clock past a restart, and `await_deferred` waits
   until something calls `deferred_done`.
 - `interrupt` stops a run at its next activity and runs its compensations.

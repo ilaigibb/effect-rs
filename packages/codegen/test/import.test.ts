@@ -70,7 +70,7 @@ it("an Effect schema exported under two names is two items, unless one module im
   expect(itemOf("index", "Hash")).toBe(itemOf("protocol", "Hash"));
 }, 60_000);
 
-it("a workflow is its payload, named after it, and one given an exported payload cannot cross", async () => {
+it("a workflow is its payload, named after it, with its annotations, and one given an exported payload cannot cross", async () => {
   const pkg = join(dir, "workflows");
   mkdirSync(join(pkg, "src"), { recursive: true });
   writeFileSync(
@@ -87,7 +87,9 @@ it("a workflow is its payload, named after it, and one given an exported payload
       "  payload: { id: Schema.String },",
       "  success: Schema.String,",
       "  idempotencyKey: ({ id }) => id,",
-      "}).annotate(Workflow.SuspendOnFailure, true);",
+      "})",
+      "  .annotate(Workflow.SuspendOnFailure, true)",
+      "  .annotate(Workflow.CaptureDefects, false);",
       'export const Charge = Workflow.make("Charge", { payload: Order, idempotencyKey: ({ id }) => id });',
     ].join("\n"),
   );
@@ -99,7 +101,10 @@ it("a workflow is its payload, named after it, and one given an exported payload
     workflow: {
       tag: "Ship",
       error: null,
-      annotations: { "effect/workflow/Workflow/SuspendOnFailure": true },
+      annotations: {
+        "effect/workflow/Workflow/SuspendOnFailure": true,
+        "effect/workflow/Workflow/CaptureDefects": false,
+      },
     },
   });
   expect(exports.Charge).toMatchObject({ unsupported: "schema" });
