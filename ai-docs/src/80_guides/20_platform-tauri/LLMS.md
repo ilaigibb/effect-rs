@@ -86,7 +86,8 @@ fn server() -> RpcServer {
 fn main() {
     // `rsfx_platform_tauri::init(server())` with the defaults, or the `Builder` to change them.
     let rsfx = rsfx_platform_tauri::Builder::new(server())
-        // The localhost port that serves a dev browser tab, in debug builds only.
+        // The localhost port that serves a dev browser tab, in debug builds only. 0 picks a free
+        // one, which apps sharing one dev server each need.
         .dev_port(1430)
         // A second launch hands its arguments to this one, as `AppEvents.openedAgain`.
         .single_instance(true)
@@ -202,5 +203,6 @@ export const exampleCom = TauriSocket.layerNet({ host: "example.com", port: 443 
   In debug builds the plugin also serves the same RPC on `127.0.0.1:1430`, so the dev URL
   works in a browser tab next to the window. The Vite plugin puts each run's secret in the page,
   so only pages from your dev server can connect. Several apps can share one dev server: give
-  each its own `devUrl` host, such as `http://alice.localhost:1420`, and open its tab there.
+  each its own `devUrl` host, such as `http://alice.localhost:1420`, and its own carrier port
+  with `.dev_port(0)` on its `Builder`, then open its tab there.
   Release builds have none of this.

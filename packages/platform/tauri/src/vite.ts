@@ -58,6 +58,8 @@ export const rsfxTauri = () => ({
       }
       response.setHeader("content-type", "text/javascript");
       response.setHeader("cache-control", "no-store");
+      // Holds this host's secret: a page on another `*.localhost` host may not load it.
+      response.setHeader("cross-origin-resource-policy", "same-origin");
       response.end(script);
     });
   },

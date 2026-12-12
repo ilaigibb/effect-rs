@@ -19,15 +19,25 @@ import { type MockApp, startTauri } from "./mockApp.ts";
 const pagePort = 40_000 + Math.floor(Math.random() * 20_000);
 const origin = `http://alice.localhost:${pagePort}`;
 
+/** The headers of the plugin's last dev script response. */
+const servedHeaders = new Map<string, string>();
+
 /** The script the plugin's dev server gives a page asked for on `host`. */
 const servedTo = (host: string) => {
   let body = "";
+  servedHeaders.clear();
   rsfxTauri().configureServer({
     httpServer: { address: () => ({ port: pagePort, address: "127.0.0.1", family: "IPv4" }) },
     middlewares: {
       use: (path, handle) =>
         path === devScript &&
-        handle({ headers: { host } }, { setHeader: () => {}, end: (script) => (body = script) }),
+        handle(
+          { headers: { host } },
+          {
+            setHeader: (name, value) => servedHeaders.set(name, value),
+            end: (script) => (body = script),
+          },
+        ),
     },
   });
   return body;
@@ -122,6 +132,8 @@ it("gives each page the secret of the app on its host", () => {
     expect(servedTo(`alice.localhost:${pagePort}`)).toContain(alice);
     expect(servedTo(`bob.localhost:${pagePort}`)).toContain("bob's");
     expect(servedTo(`carol.localhost:${pagePort}`)).toBe("");
+    // A page on bob's host may not load alice's script for her secret.
+    expect(servedHeaders.get("cross-origin-resource-policy")).toBe("same-origin");
   } finally {
     rmSync(bob);
   }

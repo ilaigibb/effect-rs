@@ -42,7 +42,8 @@ fn server() -> RpcServer {
 fn main() {
     // `rsfx_platform_tauri::init(server())` with the defaults, or the `Builder` to change them.
     let rsfx = rsfx_platform_tauri::Builder::new(server())
-        // The localhost port that serves a dev browser tab, in debug builds only.
+        // The localhost port that serves a dev browser tab, in debug builds only. 0 picks a free
+        // one, which apps sharing one dev server each need.
         .dev_port(1430)
         // A second launch hands its arguments to this one, as `AppEvents.openedAgain`.
         .single_instance(true)
