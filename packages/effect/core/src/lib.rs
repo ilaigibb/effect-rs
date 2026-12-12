@@ -6,7 +6,7 @@
 //! [`schema`] with Effect's JSON rules, [`json`] written as JavaScript writes it, and [`tracer`]
 //! spans, [`persistence`]'s stores and [`request_resolver::persisted`], [`reactivity`]'s invalidation, and [`SubscriptionRef`] and
 //! [`LiveMap`], which publish their changes. Each subpath that needs more crates is a module behind
-//! a feature: `rpc`, `socket`, `http`, `http_api`, `sql`.
+//! a feature: `rpc`, `socket`, `http`, `http_api`, `sql`, `workflow`.
 
 // Macros name `::rsfx`, including inside this crate.
 extern crate self as rsfx;
@@ -59,13 +59,15 @@ pub mod rpc;
 pub mod socket;
 #[cfg(feature = "sql")]
 pub mod sql;
+#[cfg(feature = "workflow")]
+pub mod workflow;
 
 pub use cause::{Cause, Reason};
 pub use defect::{Defect, die};
 pub use exit::{Exit, Never};
 pub use fiber::{
-    Ensuring, Fiber, FiberId, InterruptHandle, Uninterruptible, ensuring, fiber_id, new_fiber_id,
-    uninterruptible,
+    Ensuring, Fiber, FiberId, InterruptHandle, Uninterruptible, ensuring, fiber_id, interrupt,
+    new_fiber_id, uninterruptible,
 };
 pub use live_map::{LiveMap, MapChange, MapChanges};
 pub use redacted::Redacted;

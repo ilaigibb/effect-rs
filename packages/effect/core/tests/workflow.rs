@@ -1,0 +1,576 @@
+//! `rsfx::workflow`: runs replay stored activities, survive a killed process, suspend on failure,
+//! compensate and interrupt as Effect's durable engines do.
+
+extern crate rsfx_core as rsfx;
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use rsfx::sql::SqlClient;
+use rsfx::workflow::{
+    DurableDeferred, RunStatus, SUSPEND_ON_FAILURE, Workflow, WorkflowEngine,
+    WorkflowEngineOptions, WorkflowResult, WorkflowRun, execution_id,
+};
+use rsfx::{Cause, Exit, Fiber, Never, Reason};
+use serde::{Deserialize, Serialize};
+use sqlx::Sqlite;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use tokio::sync::Notify;
+
+/// A database file of its own, removed on drop.
+struct TempDb(PathBuf);
+
+impl TempDb {
+    fn new(name: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("rsfx-workflow-{name}-{}.db", std::process::id()));
+        let db = Self(path);
+        db.remove();
+        db
+    }
+
+    async fn client(&self) -> SqlClient<Sqlite> {
+        client(&self.0).await
+    }
+
+    fn remove(&self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
+        }
+    }
+}
+
+impl Drop for TempDb {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
+async fn client(path: &std::path::Path) -> SqlClient<Sqlite> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true);
+    SqlClient::new(
+        SqlitePoolOptions::new()
+            .connect_with(options)
+            .await
+            .unwrap(),
+    )
+}
+
+/// What the activities did, in order.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<String>>>);
+
+impl Log {
+    fn push(&self, entry: impl Into<String>) {
+        self.0.lock().unwrap().push(entry.into());
+    }
+
+    fn entries(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+
+    fn count(&self, entry: &str) -> usize {
+        self.entries().iter().filter(|e| *e == entry).count()
+    }
+}
+
+/// Waits until the engine's runs pass `done`.
+async fn until(engine: &WorkflowEngine, done: impl Fn(&BTreeMap<String, WorkflowRun>) -> bool) {
+    let mut changes = engine.runs().changes();
+    let wait = async {
+        while let Some(runs) = changes.next().await {
+            if done(&runs) {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait)
+        .await
+        .expect("the runs reached the state in time");
+}
+
+fn status(runs: &BTreeMap<String, WorkflowRun>, id: &str) -> Option<RunStatus> {
+    runs.get(id).map(|run| run.status.clone())
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "_tag")]
+struct StepFailed {
+    step: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Steps {
+    id: String,
+}
+
+impl Workflow for Steps {
+    const TAG: &'static str = "Steps";
+    type Success = i64;
+    type Error = StepFailed;
+}
+
+#[tokio::test]
+async fn a_completed_execution_replays_its_result_without_running_again() {
+    let db = TempDb::new("complete");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|steps: &Steps| steps.id.clone(), {
+            let log = log.clone();
+            move |_: Steps, workflow| {
+                let log = log.clone();
+                async move {
+                    let one = workflow
+                        .activity("one", async {
+                            log.push("one");
+                            Ok::<i64, StepFailed>(1)
+                        })
+                        .await?;
+                    let two = workflow
+                        .activity("two", async {
+                            log.push("two");
+                            Ok::<i64, StepFailed>(2)
+                        })
+                        .await?;
+                    Ok(one + two)
+                }
+            }
+        })
+        .await;
+
+    let order = || Steps { id: "a".into() };
+    assert_eq!(engine.execute(order()).await, Ok(3));
+    assert_eq!(engine.execute(order()).await, Ok(3));
+    assert_eq!(log.entries(), ["one", "two"]);
+
+    let id = engine.execution_id(&order());
+    assert_eq!(id, execution_id::<Steps>("a"));
+    assert_eq!(
+        engine.poll::<Steps>(&id).await,
+        Some(WorkflowResult::Complete {
+            exit: Exit::succeed(3)
+        })
+    );
+    assert!(engine.runs().get().is_empty());
+}
+
+/// The workflow the crash test runs, in the child that is killed and in the parent after it.
+/// `three` makes an outside charge keyed by its idempotency key, then, in the child, hangs
+/// until the process is killed, before its result is stored.
+async fn register_crashing(engine: &WorkflowEngine, sql: SqlClient<Sqlite>, hang: bool) {
+    sqlx::query("CREATE TABLE IF NOT EXISTS effects (name TEXT NOT NULL, key TEXT)")
+        .execute(&sql)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE IF NOT EXISTS charges (key TEXT PRIMARY KEY)")
+        .execute(&sql)
+        .await
+        .unwrap();
+    let effect = |sql: SqlClient<Sqlite>, name: &'static str, key: Option<String>| async move {
+        sqlx::query("INSERT INTO effects (name, key) VALUES (?, ?)")
+            .bind(name)
+            .bind(key)
+            .execute(&sql)
+            .await
+            .unwrap();
+    };
+    engine
+        .register(
+            |steps: &Steps| steps.id.clone(),
+            move |_: Steps, workflow| {
+                let sql = sql.clone();
+                async move {
+                    let one = workflow
+                        .activity("one", async {
+                            effect(sql.clone(), "one", None).await;
+                            Ok::<i64, StepFailed>(1)
+                        })
+                        .await?;
+                    let two = workflow
+                        .activity("two", async {
+                            effect(sql.clone(), "two", None).await;
+                            Ok::<i64, StepFailed>(2)
+                        })
+                        .await?;
+                    let key = workflow.idempotency_key("charge");
+                    let three = workflow
+                        .activity("three", async {
+                            // The outside service drops a repeat of a key it has seen.
+                            sqlx::query("INSERT OR IGNORE INTO charges (key) VALUES (?)")
+                                .bind(&key)
+                                .execute(&sql)
+                                .await
+                                .unwrap();
+                            effect(sql.clone(), "three", Some(key.clone())).await;
+                            if hang {
+                                println!("STOPPING");
+                                std::future::pending::<()>().await;
+                            }
+                            Ok::<i64, StepFailed>(3)
+                        })
+                        .await?;
+                    Ok(one + two + three)
+                }
+            },
+        )
+        .await;
+}
+
+/// The killed process of `a_run_killed_mid_way_finishes_after_a_restart`. Does nothing unless
+/// that test starts it.
+#[test]
+fn crash_child() {
+    let Ok(path) = std::env::var("RSFX_WORKFLOW_CRASH_DB") else {
+        return;
+    };
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let sql = client(path.as_ref()).await;
+        let engine = WorkflowEngine::make(sql.clone()).await.unwrap();
+        register_crashing(&engine, sql, true).await;
+        engine.execute_discard(Steps { id: "order".into() }).await;
+        std::future::pending::<()>().await;
+    });
+}
+
+#[tokio::test]
+async fn a_run_killed_mid_way_finishes_after_a_restart() {
+    let db = TempDb::new("crash");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["crash_child", "--exact", "--nocapture", "--test-threads=1"])
+        .env("RSFX_WORKFLOW_CRASH_DB", &db.0)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let stopping = tokio::task::spawn_blocking(move || {
+        stdout
+            .lines()
+            .any(|line| line.is_ok_and(|line| line.contains("STOPPING")))
+    });
+    assert!(stopping.await.unwrap(), "the child reached activity three");
+    // Killed, not stopped: nothing in the child runs after this.
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let sql = db.client().await;
+    let id = execution_id::<Steps>("order");
+    let row: (Option<String>, i64) = sqlx::query_as(
+        "SELECT result, resume_pending FROM workflow_executions WHERE execution_id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&sql)
+    .await
+    .unwrap();
+    assert_eq!(row, (None, 2), "the killed run left a replay owed");
+
+    // Registering the workflow replays the execution before anything calls it.
+    let engine = WorkflowEngine::make(sql.clone()).await.unwrap();
+    register_crashing(&engine, sql.clone(), false).await;
+    assert!(engine.runs().get().contains_key(&id) || engine.poll::<Steps>(&id).await.is_some());
+    assert_eq!(engine.execute(Steps { id: "order".into() }).await, Ok(6));
+
+    let effects: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT name, key FROM effects ORDER BY rowid")
+            .fetch_all(&sql)
+            .await
+            .unwrap();
+    let names: Vec<&str> = effects.iter().map(|(name, _)| name.as_str()).collect();
+    // `one` and `two` stored their results before the kill, so they never ran again. `three`
+    // was killed before its result was stored, so it ran again, with the same key.
+    assert_eq!(names, ["one", "two", "three", "three"]);
+    assert_eq!(effects[2].1, effects[3].1);
+    let charges: i64 = sqlx::query_scalar("SELECT count(*) FROM charges")
+        .fetch_one(&sql)
+        .await
+        .unwrap();
+    assert_eq!(charges, 1, "the repeated charge was dropped by its key");
+}
+
+#[derive(Serialize, Deserialize)]
+struct Flaky {
+    id: String,
+}
+
+impl Workflow for Flaky {
+    const TAG: &'static str = "Flaky";
+    type Success = String;
+    type Error = StepFailed;
+    const ANNOTATIONS: &'static [(&'static str, &'static str)] = &[(SUSPEND_ON_FAILURE, "true")];
+}
+
+#[tokio::test]
+async fn a_failure_suspends_and_resume_runs_the_failed_step_again() {
+    let db = TempDb::new("suspend");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|flaky: &Flaky| flaky.id.clone(), {
+            let log = log.clone();
+            move |_: Flaky, workflow| {
+                let log = log.clone();
+                async move {
+                    workflow
+                        .activity("prepare", async {
+                            log.push("prepare");
+                            Ok::<(), StepFailed>(())
+                        })
+                        .await?;
+                    workflow
+                        .activity("fetch", async {
+                            log.push("fetch");
+                            match log.count("fetch") {
+                                1 => Err(StepFailed {
+                                    step: "fetch".into(),
+                                }),
+                                _ => Ok("fetched".to_string()),
+                            }
+                        })
+                        .await
+                }
+            }
+        })
+        .await;
+
+    let id = engine.execute_discard(Flaky { id: "f".into() }).await;
+    let failed = |runs: &BTreeMap<String, WorkflowRun>| {
+        matches!(
+            status(runs, &id),
+            Some(RunStatus::Suspended { failed: true, .. })
+        )
+    };
+    until(&engine, failed).await;
+    let Some(WorkflowResult::Suspended {
+        cause: Some(cause),
+        failed: Some(true),
+    }) = engine.poll::<Flaky>(&id).await
+    else {
+        panic!("the failure suspended the run");
+    };
+    assert!(
+        cause.has_dies(),
+        "the failure is kept as a defect, as Effect keeps it"
+    );
+    assert_eq!(log.entries(), ["prepare", "fetch"]);
+
+    engine.resume(&id).await;
+    until(&engine, |runs| !runs.contains_key(&id)).await;
+    assert_eq!(
+        engine.poll::<Flaky>(&id).await,
+        Some(WorkflowResult::Complete {
+            exit: Exit::succeed("fetched".to_string())
+        })
+    );
+    assert_eq!(log.entries(), ["prepare", "fetch", "fetch"]);
+}
+
+#[derive(Serialize, Deserialize)]
+struct Trip {
+    id: String,
+}
+
+impl Workflow for Trip {
+    const TAG: &'static str = "Trip";
+    type Success = ();
+    type Error = StepFailed;
+}
+
+#[tokio::test]
+async fn a_failed_workflow_runs_its_compensations_last_first() {
+    let db = TempDb::new("compensate");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|trip: &Trip| trip.id.clone(), {
+            let log = log.clone();
+            move |_: Trip, workflow| {
+                let log = log.clone();
+                async move {
+                    for booking in ["flight", "hotel"] {
+                        let book = workflow.activity(booking, {
+                            let log = log.clone();
+                            async move {
+                                log.push(booking);
+                                Ok::<String, StepFailed>(format!("{booking}-1"))
+                            }
+                        });
+                        let log = log.clone();
+                        workflow
+                            .with_compensation(book, move |id: String, cause: Cause<StepFailed>| {
+                                let failed = matches!(
+                                    cause.squash(),
+                                    Reason::Fail { error } if error.step == "pay"
+                                );
+                                async move { log.push(format!("cancel {id} after pay: {failed}")) }
+                            })
+                            .await?;
+                    }
+                    workflow
+                        .activity("pay", async {
+                            Err::<(), _>(StepFailed { step: "pay".into() })
+                        })
+                        .await
+                }
+            }
+        })
+        .await;
+
+    let failed = engine.execute(Trip { id: "t".into() }).await;
+    assert_eq!(failed, Err(StepFailed { step: "pay".into() }));
+    assert_eq!(
+        log.entries(),
+        [
+            "flight",
+            "hotel",
+            "cancel hotel-1 after pay: true",
+            "cancel flight-1 after pay: true"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_interrupt_stops_at_the_next_activity_and_compensates() {
+    let db = TempDb::new("interrupt");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    let gate = Arc::new(Notify::new());
+    engine
+        .register(|trip: &Trip| trip.id.clone(), {
+            let log = log.clone();
+            let gate = Arc::clone(&gate);
+            move |_: Trip, workflow| {
+                let log = log.clone();
+                let gate = Arc::clone(&gate);
+                async move {
+                    let reserve = workflow.activity("reserve", {
+                        let log = log.clone();
+                        async move {
+                            log.push("reserve");
+                            Ok::<(), StepFailed>(())
+                        }
+                    });
+                    let release = log.clone();
+                    workflow
+                        .with_compensation(reserve, move |(), cause| async move {
+                            release.push(format!(
+                                "release, interrupted: {}",
+                                cause.is_interrupted_only()
+                            ));
+                        })
+                        .await?;
+                    workflow
+                        .activity("wait", async {
+                            gate.notified().await;
+                            log.push("wait");
+                            Ok::<(), StepFailed>(())
+                        })
+                        .await?;
+                    workflow
+                        .activity("after", async {
+                            log.push("after");
+                            Ok::<(), StepFailed>(())
+                        })
+                        .await
+                }
+            }
+        })
+        .await;
+
+    let execute = Fiber::spawn({
+        let engine = engine.clone();
+        async move { Ok::<_, Never>(engine.execute(Trip { id: "i".into() }).await) }
+    });
+    let id = execution_id::<Trip>("i");
+    until(&engine, |runs| {
+        runs.get(&id).is_some_and(|run| run.activities == ["wait"])
+    })
+    .await;
+    engine.interrupt(&id).await;
+    gate.notify_one();
+
+    // The caller of `execute` sees the interrupt, as an Effect caller does.
+    let Exit::Failure { cause } = execute.join().await else {
+        panic!("the execution was interrupted");
+    };
+    assert!(cause.is_interrupted_only());
+    let Some(WorkflowResult::Complete {
+        exit: Exit::Failure { cause },
+    }) = engine.poll::<Trip>(&id).await
+    else {
+        panic!("the interrupt completed the execution");
+    };
+    assert!(cause.is_interrupted_only());
+    assert_eq!(
+        log.entries(),
+        ["reserve", "wait", "release, interrupted: true"]
+    );
+}
+
+#[derive(Serialize, Deserialize)]
+struct Approval {
+    id: String,
+}
+
+impl Workflow for Approval {
+    const TAG: &'static str = "Approval";
+    type Success = String;
+    type Error = Never;
+}
+
+#[tokio::test]
+async fn a_durable_clock_and_deferred_suspend_the_run_until_they_complete() {
+    let db = TempDb::new("deferred");
+    // Every sleep is a durable clock, as on Effect's Cloudflare engine.
+    let options = WorkflowEngineOptions {
+        in_memory_threshold: Duration::ZERO,
+    };
+    let engine = WorkflowEngine::make_with(db.client().await, options)
+        .await
+        .unwrap();
+    let log = Log::default();
+    let decision = DurableDeferred::<String>::make("decision");
+    engine
+        .register(|approval: &Approval| approval.id.clone(), {
+            let log = log.clone();
+            let decision = decision.clone();
+            move |_: Approval, workflow| {
+                let log = log.clone();
+                let decision = decision.clone();
+                async move {
+                    workflow
+                        .activity("ask", async {
+                            log.push("ask");
+                            Ok::<(), Never>(())
+                        })
+                        .await?;
+                    workflow.sleep("cool-off", Duration::from_millis(30)).await;
+                    workflow.await_deferred(&decision).await
+                }
+            }
+        })
+        .await;
+
+    let id = engine.execute_discard(Approval { id: "a".into() }).await;
+    until(&engine, |runs| {
+        matches!(
+            status(runs, &id),
+            Some(RunStatus::Suspended { failed: false, .. })
+        )
+    })
+    .await;
+    engine
+        .deferred_done(&id, &decision, Exit::succeed("approved".to_string()))
+        .await;
+    assert_eq!(
+        engine.execute(Approval { id: "a".into() }).await,
+        Ok("approved".to_string())
+    );
+    assert_eq!(log.entries(), ["ask"]);
+}
