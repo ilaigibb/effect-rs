@@ -10,6 +10,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { build } from "esbuild";
 import { Predicate, Schema, SchemaAST, SchemaRepresentation } from "effect";
 import { RpcMiddleware, RpcSchema, type Rpc, type RpcGroup } from "effect/rpc";
+import type { Workflow } from "effect/workflow";
 import { isConstant, wireForm } from "./document.ts";
 import { loadModules } from "./load.ts";
 
@@ -55,12 +56,24 @@ interface Unsupported {
 }
 
 export type Item = { readonly name: string; readonly home: number } & (
-  | { readonly kind: "schema"; readonly representation: number }
+  /** A schema, or a `Workflow.make`'s payload, named after the workflow. */
+  | { readonly kind: "schema"; readonly representation: number; readonly workflow?: WorkflowItem }
   | { readonly kind: "constant"; readonly value: unknown }
   | { readonly kind: "rpc-group"; readonly members: ReadonlyArray<MemberItem> }
   /** An `RpcMiddleware.Service`: the key RPCs list it by, and its error, or null for none. */
   | { readonly kind: "middleware"; readonly key: string; readonly error: number | null }
 );
+
+/**
+ * What a `Workflow.make` adds to its payload: its tag, its success and error as representations,
+ * or null for void and for one that cannot fail, and its annotations whose values are JSON.
+ */
+export interface WorkflowItem {
+  readonly tag: string;
+  readonly success: number | null;
+  readonly error: number | null;
+  readonly annotations?: Readonly<Record<string, unknown>>;
+}
 
 /**
  * One RPC, as Effect's client and server encode it. Each part is a representation, or null for a
@@ -170,6 +183,7 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
   const itemOf = new Map<Group, number>();
   const unsupported = new Map<Group, Unsupported & { readonly home: number }>();
   const schemas: Array<{ readonly name: string; readonly schema: Schema.Top }> = [];
+  const workflows: Array<{ readonly item: number; readonly workflow: Workflow.AnyWithProps }> = [];
   // RPC and middleware parts follow the schemas in the document, unnamed so inline ones stay
   // inline, so RPC groups and middleware come last.
   const parts: Array<SchemaAST.AST> = [];
@@ -180,6 +194,12 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
   const exported = new Set<SchemaAST.AST>();
   for (const group of groups.values())
     if (Schema.isSchema(group.value)) exported.add(group.value.ast);
+  // A workflow's payload is named after it, so `WorkflowProxy`'s RPCs take that type.
+  const payloads = new Set<SchemaAST.AST>();
+  for (const group of groups.values())
+    if (isWorkflow(group.value) && !exported.has(group.value.payloadSchema.ast))
+      payloads.add(group.value.payloadSchema.ast);
+  payloads.forEach((ast) => exported.add(ast));
   const last = (value: unknown) => Number(isRpcGroup(value) || isMiddleware(value));
   const ordered = [...groups.values()].sort((a, b) => last(a.value) - last(b.value));
   const homeOf = (group: Group) =>
@@ -227,6 +247,22 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
         representation: schemas.length,
       });
       schemas.push({ name: home.name, schema: group.value });
+    } else if (isWorkflow(group.value)) {
+      const workflow = group.value;
+      const problem = workflowProblem(workflow, payloads, problemOf);
+      if (problem !== undefined) {
+        unsupported.set(group, { unsupported: "schema", detail: problem, home: home.file });
+        continue;
+      }
+      itemOf.set(group, items.length);
+      workflows.push({ item: items.length, workflow });
+      items.push({
+        name: home.name,
+        home: home.file,
+        kind: "schema",
+        representation: schemas.length,
+      });
+      schemas.push({ name: home.name, schema: workflow.payloadSchema });
     } else if (isMiddleware(group.value)) {
       const error = group.value.error;
       const problem = SchemaAST.isNever(error.ast) ? undefined : problemOf(error, true);
@@ -281,6 +317,23 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
       items.push({ name: home.name, home: home.file, kind: "constant", value: group.value });
     }
   }
+  // Parts follow every schema, so a workflow's are added once all are in.
+  for (const { item, workflow } of workflows) {
+    const annotations = Object.fromEntries(
+      [...workflow.annotations.mapUnsafe].filter(([, value]) => isConstant(value)),
+    );
+    const success = workflow.successSchema.ast;
+    const error = workflow.errorSchema.ast;
+    items[item] = {
+      ...(items[item] as Extract<Item, { kind: "schema" }>),
+      workflow: {
+        tag: workflow._tag,
+        success: isVoid(success) ? null : part(success),
+        error: SchemaAST.isNever(error) ? null : part(error),
+        ...(Object.keys(annotations).length > 0 && { annotations }),
+      },
+    };
+  }
   for (const { file, name, group } of pending) {
     const item = itemOf.get(group);
     files[file]!.exports.push(
@@ -310,7 +363,8 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
 
 /** Exports Rust never generates, with what they are. Schemas and plain constants return nothing. */
 function classify(value: unknown): Unsupported | undefined {
-  if (Schema.isSchema(value) || isRpcGroup(value) || isMiddleware(value)) return undefined;
+  if (Schema.isSchema(value) || isRpcGroup(value) || isMiddleware(value) || isWorkflow(value))
+    return undefined;
   // The ids `isHttpApi` and `isHttpApiGroup` check; importing them loads `effect/http-api` each run.
   if (
     Predicate.hasProperty(value, "~effect/http-api/HttpApi") ||
@@ -320,6 +374,31 @@ function classify(value: unknown): Unsupported | undefined {
   if (typeof value === "function") return { unsupported: "function", detail: "a function" };
   if (isConstant(value)) return undefined;
   return { unsupported: "value", detail: describe(value) };
+}
+
+// The id `Workflow.make` sets; importing `effect/workflow` to check it loads it each run.
+function isWorkflow(value: unknown): value is Workflow.AnyWithProps {
+  return Predicate.hasProperty(value, "~effect/workflow/Workflow");
+}
+
+/** Why a workflow cannot cross, or nothing. */
+function workflowProblem(
+  workflow: Workflow.AnyWithProps,
+  payloads: ReadonlySet<SchemaAST.AST>,
+  problemOf: Problems,
+): string | undefined {
+  if (!payloads.has(workflow.payloadSchema.ast))
+    return "takes an exported schema, or another workflow's, as its payload, and Rust names a workflow's payload after the workflow. Fix: give `Workflow.make` the payload's fields";
+  const parts = {
+    payload: workflow.payloadSchema,
+    success: workflow.successSchema,
+    error: workflow.errorSchema,
+  };
+  for (const [part, schema] of Object.entries(parts)) {
+    const problem = problemOf(schema, part !== "payload");
+    if (problem) return `has a ${part} that ${problem}`;
+  }
+  return undefined;
 }
 
 function isMiddleware(value: unknown): value is RpcMiddleware.AnyService {

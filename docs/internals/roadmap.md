@@ -36,7 +36,7 @@ Roughly in this order.
   2. A user's own small checks and transforms, from a small pure subset of TypeScript translated to Rust.
   3. Shared pure functions, imported into Rust with `import!` through the same translator.
 - **Sync with a Rust side.** `effect/eventlog` from Rust, so a Rust program keeps a synced copy while it is offline and catches up after. Amberite needs it: a Core's instances must show while that Core is offline.
-- **Workflows.** Rust runs the steps of an `effect/workflow` workflow, so a long job survives a crash.
+- **The rest of `effect/workflow`.** `Activity.retry`, child workflows and `Workflow.interruptUnsafe` on `rsfx::workflow`, once a workflow needs one.
 - **Static files.** `HttpStaticServer` and `Etag` in `rsfx::http`, for images and downloads.
 - **Docs for humans and agents.** A rosetta section in `ai-docs`: each Effect idea next to how you write it in Rust with rsfx, with code that compiles.
 

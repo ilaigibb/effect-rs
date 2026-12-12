@@ -62,6 +62,52 @@ pub mod sql;
 #[cfg(feature = "workflow")]
 pub mod workflow;
 
+/// `import!`'s `Workflow.make`: the payload type's `workflow::Workflow`, when `workflow` is on.
+#[doc(hidden)]
+#[cfg(feature = "workflow")]
+#[macro_export]
+macro_rules! __workflow {
+    ($payload:ty, $tag:literal, $success:ty, $error:ty, [$(($key:literal, $value:literal)),*]) => {
+        impl $crate::workflow::Workflow for $payload {
+            const TAG: &'static str = $tag;
+            type Success = $success;
+            type Error = $error;
+            const ANNOTATIONS: &'static [(&'static str, &'static str)] = &[$(($key, $value)),*];
+
+            fn encode_success(
+                value: &Self::Success,
+            ) -> ::std::result::Result<$crate::schema::codec::Value, $crate::schema::SchemaError> {
+                $crate::schema::encode(value)
+            }
+
+            fn decode_success(
+                json: $crate::schema::codec::Value,
+            ) -> ::std::result::Result<Self::Success, $crate::schema::SchemaError> {
+                $crate::schema::decode(json)
+            }
+
+            fn encode_error(
+                error: &Self::Error,
+            ) -> ::std::result::Result<$crate::schema::codec::Value, $crate::schema::SchemaError> {
+                $crate::schema::encode(error)
+            }
+
+            fn decode_error(
+                json: $crate::schema::codec::Value,
+            ) -> ::std::result::Result<Self::Error, $crate::schema::SchemaError> {
+                $crate::schema::decode(json)
+            }
+        }
+    };
+}
+
+#[doc(hidden)]
+#[cfg(not(feature = "workflow"))]
+#[macro_export]
+macro_rules! __workflow {
+    ($($workflow:tt)*) => {};
+}
+
 pub use cause::{Cause, Reason};
 pub use defect::{Defect, die};
 pub use exit::{Exit, Never};

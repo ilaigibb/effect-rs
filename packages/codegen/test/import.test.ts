@@ -69,3 +69,43 @@ it("an Effect schema exported under two names is two items, unless one module im
   expect(itemOf("protocol", "Hash")).toMatchObject({ name: "Hash", kind: "schema" });
   expect(itemOf("index", "Hash")).toBe(itemOf("protocol", "Hash"));
 }, 60_000);
+
+it("a workflow is its payload, named after it, with its annotations, and one given an exported payload cannot cross", async () => {
+  const pkg = join(dir, "workflows");
+  mkdirSync(join(pkg, "src"), { recursive: true });
+  writeFileSync(
+    join(pkg, "package.json"),
+    JSON.stringify({ name: "@acme/workflows", type: "module", exports: { ".": "./src/index.ts" } }),
+  );
+  writeFileSync(
+    join(pkg, "src", "index.ts"),
+    [
+      'import { Schema } from "effect";',
+      'import { Workflow } from "effect/workflow";',
+      "export const Order = Schema.Struct({ id: Schema.String });",
+      'export const Ship = Workflow.make("Ship", {',
+      "  payload: { id: Schema.String },",
+      "  success: Schema.String,",
+      "  idempotencyKey: ({ id }) => id,",
+      "})",
+      "  .annotate(Workflow.SuspendOnFailure, true)",
+      "  .annotate(Workflow.CaptureDefects, false);",
+      'export const Charge = Workflow.make("Charge", { payload: Order, idempotencyKey: ({ id }) => id });',
+    ].join("\n"),
+  );
+  const { files, items } = await importPackages([pkg]);
+  const exports = Object.fromEntries(files[0]!.exports.map((entry) => [entry.name, entry]));
+  const ship = exports.Ship!;
+  expect("item" in ship && items[ship.item]).toMatchObject({
+    kind: "schema",
+    workflow: {
+      tag: "Ship",
+      error: null,
+      annotations: {
+        "effect/workflow/Workflow/SuspendOnFailure": true,
+        "effect/workflow/Workflow/CaptureDefects": false,
+      },
+    },
+  });
+  expect(exports.Charge).toMatchObject({ unsupported: "schema" });
+}, 60_000);

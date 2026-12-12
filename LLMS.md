@@ -1562,3 +1562,4 @@ Bigger topics have a guide of their own. Read the one for the task at hand.
 
 - **[Databases with rsfx::sql](./ai-docs/src/80_guides/10_sql/LLMS.md)**: rsfx::sql on sqlx: queries, transactions that roll back on cancel, rows decoded through a schema, and Effect's migrations.
 - **[Tauri apps with @rsfx/platform-tauri](./ai-docs/src/80_guides/20_platform-tauri/LLMS.md)**: The window as an Effect platform: setup and capabilities, TauriServices, the dev browser tab, windows and app events, and what is native or done in Rust.
+- **[Durable workflows with rsfx::workflow](./ai-docs/src/80_guides/30_workflow/LLMS.md)**: Run an Effect workflow's steps in Rust, stored in SQLite, so a run a crash stops continues where it was.
