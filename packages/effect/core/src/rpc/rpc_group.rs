@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::rpc::Rpc;
+use crate::schema::SchemaError;
 
 /// What a group knows about each of its RPCs without their types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +29,13 @@ pub trait Member<G: RpcGroup>: Rpc {
     /// Every failure a call through `G` can return, as Effect's `Rpc.exitSchema` builds it: the
     /// RPC's [`Error`](Rpc::Error) and the errors of `G`'s middleware for it.
     type Failure: Serialize + DeserializeOwned + Send + 'static;
+
+    /// A failure as a client reads it. A member whose failure is its RPC's error reads it as the
+    /// RPC does, through its schema when generated.
+    #[doc(hidden)]
+    fn decode_failure(json: serde_json::Value) -> Result<Self::Failure, SchemaError> {
+        serde_json::from_value(json).map_err(|error| SchemaError::Serde(error.to_string()))
+    }
 }
 
 /// `Self` holds every RPC of `H` as the same Rust type, as a group built with Effect's
@@ -54,6 +62,12 @@ macro_rules! rpc_group {
     (@member $name:ident $rpc:ty) => {
         impl $crate::rpc::Member<$name> for $rpc {
             type Failure = <$rpc as $crate::rpc::Rpc>::Error;
+
+            fn decode_failure(
+                json: $crate::schema::codec::Value,
+            ) -> ::std::result::Result<Self::Failure, $crate::schema::SchemaError> {
+                <$rpc as $crate::rpc::Rpc>::decode_error(json)
+            }
         }
     };
     (@member $name:ident $rpc:ty => $failure:ty) => {

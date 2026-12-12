@@ -342,3 +342,31 @@ fn an_export_marks_a_named_type_with_its_path_and_a_built_in_with_none() {
     assert!(path.ends_with("::User"), "{path}");
     assert_eq!(json["representations"][1].get("annotations"), None);
 }
+
+#[derive(Schema, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(transparent)]
+#[schema(check(is_min_length(1)))]
+struct Inner(String);
+
+#[derive(Schema, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(transparent)]
+struct Outer(Inner);
+
+#[test]
+fn a_newtype_around_a_named_type_keeps_its_own_name_and_mark() {
+    let json = schema::Export::new()
+        .schema::<Inner>("Inner")
+        .schema::<Outer>("Outer")
+        .to_json();
+    let outer = &json["references"][json["representations"][1]["$ref"].as_str().unwrap()];
+    assert_eq!(outer["_tag"], "String");
+    assert_eq!(outer["annotations"]["identifier"], "Outer");
+    let path = outer["annotations"]["rsfx/rust"].as_str().unwrap();
+    assert!(path.ends_with("::Outer"), "{path}");
+    assert_eq!(outer["checks"].as_array().map(Vec::len), Some(1));
+    assert!(schema::decode::<Outer>(json!("")).is_err());
+    assert_eq!(
+        schema::decode::<Outer>(json!("a")),
+        Ok(Outer(Inner("a".into())))
+    );
+}

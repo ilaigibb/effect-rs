@@ -303,9 +303,10 @@ impl Drop for ClientInner {
     }
 }
 
-fn decode_reply<A, E: serde::de::DeserializeOwned>(
+fn decode_reply<A, E>(
     reply: Reply,
     decode: fn(Value) -> Result<A, SchemaError>,
+    decode_failure: fn(Value) -> Result<E, SchemaError>,
 ) -> Result<A, RpcError<E>> {
     let exit = match reply {
         Reply::Exit(exit) => exit,
@@ -317,17 +318,20 @@ fn decode_reply<A, E: serde::de::DeserializeOwned>(
                 "Invalid success from server: {error}"
             )))
         }),
-        Exit::Failure { cause } => Err(RpcError::from(decode_cause(cause))),
+        Exit::Failure { cause } => Err(RpcError::from(decode_cause(cause, decode_failure))),
     }
 }
 
-fn decode_cause<E: serde::de::DeserializeOwned>(cause: Cause<Value>) -> Cause<E> {
+fn decode_cause<E>(
+    cause: Cause<Value>,
+    decode_failure: fn(Value) -> Result<E, SchemaError>,
+) -> Cause<E> {
     Cause {
         reasons: cause
             .reasons
             .into_iter()
             .map(|reason| match reason {
-                Reason::Fail { error } => match serde_json::from_value(error) {
+                Reason::Fail { error } => match decode_failure(error) {
                     Ok(error) => Reason::Fail { error },
                     Err(issue) => Reason::Die {
                         defect: Defect::message(format!("Invalid error from server: {issue}")),
@@ -372,6 +376,7 @@ impl<G: RpcGroup> RpcClient<G> {
         decode_reply(
             self.unary(R::TAG, payload, options, false).await?,
             R::decode_success,
+            R::decode_failure,
         )
     }
 
@@ -385,9 +390,13 @@ impl<G: RpcGroup> RpcClient<G> {
     where
         R: Rpc<Kind = Unary> + Member<G>,
     {
-        decode_reply(self.unary(R::TAG, payload, options, true).await?, |value| {
-            serde_json::from_value(value).map_err(|error| SchemaError::Serde(error.to_string()))
-        })
+        decode_reply(
+            self.unary(R::TAG, payload, options, true).await?,
+            |value| {
+                serde_json::from_value(value).map_err(|error| SchemaError::Serde(error.to_string()))
+            },
+            R::decode_failure,
+        )
     }
 
     async fn unary<E>(
@@ -447,6 +456,7 @@ impl<G: RpcGroup> RpcClient<G> {
             guard: None,
             failed,
             done: false,
+            decode_failure: R::decode_failure,
             item: PhantomData,
         }
     }
@@ -534,6 +544,7 @@ pub struct RpcStream<A: 'static, E> {
     guard: Option<InterruptOnDrop>,
     failed: Option<RpcError<E>>,
     done: bool,
+    decode_failure: fn(Value) -> Result<E, SchemaError>,
     item: PhantomData<fn() -> A>,
 }
 
@@ -608,7 +619,7 @@ where
         match state.end.take() {
             Some(end) => {
                 drop(state);
-                match decode_reply::<Value, E>(end, Ok) {
+                match decode_reply::<Value, E>(end, Ok, self.decode_failure) {
                     Ok(_) => self.end(None),
                     Err(error) => self.end(Some(Err(error))),
                 }

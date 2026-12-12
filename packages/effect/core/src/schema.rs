@@ -135,7 +135,19 @@ impl DocumentBuilder {
         let key = self.allocate(name);
         self.names.insert(owner, key.clone());
         self.in_progress.push(key.clone());
-        let representation = build(self).annotate("identifier", name);
+        let representation = match build(self) {
+            // A newtype around a named type is that type's node under its own name, as Effect's
+            // `Inner.annotate({ identifier })` is, since a reference holds no annotations.
+            Representation::Reference { reference } if self.references.contains_key(&reference) => {
+                let mut node = self.references[&reference].clone();
+                if let Some(Some(annotations)) = node.annotations_mut() {
+                    annotations.remove(representation::RUST_TYPE);
+                }
+                node
+            }
+            node => node,
+        }
+        .annotate("identifier", name);
         self.in_progress.retain(|pending| *pending != key);
         self.references.insert(key.clone(), representation);
         Representation::reference(key)

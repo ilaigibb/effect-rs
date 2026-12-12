@@ -363,3 +363,61 @@ async fn include_keeps_what_the_host_registered() {
     };
     assert_eq!(client.call(secret).await, Err(RpcError::Failure(denied)));
 }
+
+#[derive(Debug, PartialEq, rsfx::schema::Schema, Serialize, Deserialize)]
+#[serde(tag = "_tag")]
+enum Rejected {
+    Rejected {
+        #[schema(check(is_min_length(3)))]
+        reason: String,
+    },
+}
+
+/// `notes.reject` as a server that writes its error with plain serde has it.
+#[derive(Debug, Serialize, Deserialize)]
+struct LooseReject;
+
+impl rsfx::rpc::Rpc for LooseReject {
+    const TAG: &'static str = "notes.reject";
+    type Kind = rsfx::rpc::Unary;
+    type Success = ();
+    type Error = Rejected;
+}
+
+/// `notes.reject` as generated code has it: its error crosses through its schema.
+#[derive(Debug, Serialize, Deserialize)]
+struct Reject;
+
+impl rsfx::rpc::Rpc for Reject {
+    const TAG: &'static str = "notes.reject";
+    type Kind = rsfx::rpc::Unary;
+    type Success = ();
+    type Error = Rejected;
+
+    fn decode_error(json: serde_json::Value) -> Result<Rejected, rsfx::schema::SchemaError> {
+        rsfx::schema::decode(json)
+    }
+}
+
+rpc_group!(struct Loose { LooseReject });
+rpc_group!(struct Strict { Reject });
+
+#[tokio::test]
+async fn a_client_reads_an_error_through_its_schema() {
+    let server = RpcServer::builder::<Loose>()
+        .handle(|LooseReject, _| async move {
+            Err(Rejected::Rejected {
+                reason: "no".into(),
+            })
+        })
+        .build()
+        .unwrap();
+    let client = RpcClient::<Strict>::memory(&server);
+    match client.call(Reject).await {
+        Err(RpcError::Defect(defect)) => {
+            let defect = format!("{defect:?}");
+            assert!(defect.contains("Invalid error from server"), "{defect}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
