@@ -59,6 +59,15 @@ export class Audited extends RpcMiddleware.Service<Audited>()("acme/Audited", {
   error: AuditDenied,
 }) {}
 
+// Middleware Rust cannot name: each fails at its own import, and the rest of this file still
+// imports. `Gate` and `gate` both need the Rust name `Gate`, and `Self` is a Rust keyword.
+export const Gate = Schema.Struct({ open: Schema.Boolean });
+export class gate extends RpcMiddleware.Service<gate>()("acme/gate") {}
+export class Self extends RpcMiddleware.Service<Self>()("acme/Self") {}
+
+/** A key with a line break, which the generated Rust keeps whole. */
+export class Multiline extends RpcMiddleware.Service<Multiline>()("acme/multi\nline") {}
+
 export const EngineRpcs = RpcGroup.make(
   Rpc.make("engine.install", {
     payload: { id: TodoId },

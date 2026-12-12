@@ -13,6 +13,7 @@ unresolvable = []
 missing_file = []
 not_reached = []
 missing_home = []
+name_clash = []
 
 [dependencies]
 rsfx.workspace = true
