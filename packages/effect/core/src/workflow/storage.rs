@@ -1,7 +1,7 @@
 //! The engine's SQLite tables: the tables of Effect's `CloudflareWorkflowEngine`, which keeps one
 //! execution per database, keyed here by execution id so one database holds them all.
 
-use sqlx::{Row, Sqlite};
+use sqlx::{Executor, Row, Sqlite};
 
 use crate::sql::{SqlClient, SqlError};
 
@@ -150,17 +150,28 @@ pub(crate) async fn create_execution(
     Ok(())
 }
 
-pub(crate) async fn set_resume_pending(
-    sql: &SqlClient<Sqlite>,
+/// Records a replay asked for, unless the execution is complete or `mode` is automatic and a
+/// failure suspended it. One statement, so an explicit ask is never downgraded. Answers whether
+/// the replay is owed.
+pub(crate) async fn request_wake<'c>(
+    sql: impl Executor<'c, Database = Sqlite>,
     execution_id: &str,
-    pending: Option<WakeMode>,
-) -> Result<(), SqlError> {
-    sqlx::query("UPDATE workflow_executions SET resume_pending = ? WHERE execution_id = ?")
-        .bind(encode_wake(pending))
-        .bind(execution_id)
-        .execute(sql)
-        .await?;
-    Ok(())
+    mode: WakeMode,
+) -> Result<bool, SqlError> {
+    let mode = encode_wake(Some(mode));
+    let owed = sqlx::query(
+        "UPDATE workflow_executions
+         SET resume_pending = CASE WHEN resume_pending = 1 THEN 1 ELSE ? END
+         WHERE execution_id = ?
+            AND (result IS NULL OR json_extract(result, '$._tag') != 'Complete')
+            AND NOT (? = 2 AND coalesce(json_extract(result, '$.failed'), 0) = 1)",
+    )
+    .bind(mode)
+    .bind(execution_id)
+    .bind(mode)
+    .execute(sql)
+    .await?;
+    Ok(owed.rows_affected() > 0)
 }
 
 /// Saves a run's result, with the replay still pending after it, if any.
@@ -226,23 +237,40 @@ pub(crate) async fn load_deferred(
     .await?)
 }
 
-/// Stores a deferred's exit unless one is stored already: the first wins. Answers whether this
-/// one was stored.
-pub(crate) async fn save_deferred(
+/// Stores a deferred's exit unless one is stored already (the first wins), marks `clock` fired,
+/// and records the wake, in one transaction, as Effect's Durable Object writes them in one batch:
+/// a stop in between would leave the execution waiting on a deferred that is done. Answers
+/// none when an exit was stored already, else whether the replay is owed.
+pub(crate) async fn complete_deferred(
     sql: &SqlClient<Sqlite>,
     execution_id: &str,
     name: &str,
     exit: &str,
-) -> Result<bool, SqlError> {
-    let done = sqlx::query(
-        "INSERT OR IGNORE INTO workflow_deferreds (execution_id, name, exit) VALUES (?, ?, ?)",
-    )
-    .bind(execution_id)
-    .bind(name)
-    .bind(exit)
-    .execute(sql)
-    .await?;
-    Ok(done.rows_affected() > 0)
+    mode: WakeMode,
+    clock: Option<&str>,
+) -> Result<Option<bool>, SqlError> {
+    sql.with_transaction(async |tx| {
+        let stored = sqlx::query(
+            "INSERT OR IGNORE INTO workflow_deferreds (execution_id, name, exit) VALUES (?, ?, ?)",
+        )
+        .bind(execution_id)
+        .bind(name)
+        .bind(exit)
+        .execute(&mut *tx)
+        .await?;
+        if let Some(clock) = clock {
+            sqlx::query("UPDATE workflow_clocks SET fired = 1 WHERE execution_id = ? AND name = ?")
+                .bind(execution_id)
+                .bind(clock)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if stored.rows_affected() == 0 {
+            return Ok(None);
+        }
+        Ok(Some(request_wake(&mut *tx, execution_id, mode).await?))
+    })
+    .await
 }
 
 pub(crate) struct ClockRow {
@@ -253,8 +281,9 @@ pub(crate) struct ClockRow {
     pub wake_up: i64,
 }
 
-/// Saves a clock unless one by that name is saved: a replay keeps the first wake-up.
-pub(crate) async fn save_clock(sql: &SqlClient<Sqlite>, clock: &ClockRow) -> Result<(), SqlError> {
+/// Saves `clock` unless one by its name is saved, and answers the stored wake-up: a replay keeps
+/// the first.
+pub(crate) async fn save_clock(sql: &SqlClient<Sqlite>, clock: &ClockRow) -> Result<i64, SqlError> {
     sqlx::query(
         "INSERT OR IGNORE INTO workflow_clocks (execution_id, name, deferred_name, wake_up)
          VALUES (?, ?, ?, ?)",
@@ -265,7 +294,13 @@ pub(crate) async fn save_clock(sql: &SqlClient<Sqlite>, clock: &ClockRow) -> Res
     .bind(clock.wake_up)
     .execute(sql)
     .await?;
-    Ok(())
+    Ok(sqlx::query_scalar(
+        "SELECT wake_up FROM workflow_clocks WHERE execution_id = ? AND name = ?",
+    )
+    .bind(&clock.execution_id)
+    .bind(&clock.name)
+    .fetch_one(sql)
+    .await?)
 }
 
 /// The clocks of `workflow`'s executions that have not fired.
@@ -290,17 +325,4 @@ pub(crate) async fn pending_clocks(
             wake_up: row.get("wake_up"),
         })
         .collect())
-}
-
-pub(crate) async fn mark_clock_fired(
-    sql: &SqlClient<Sqlite>,
-    execution_id: &str,
-    name: &str,
-) -> Result<(), SqlError> {
-    sqlx::query("UPDATE workflow_clocks SET fired = 1 WHERE execution_id = ? AND name = ?")
-        .bind(execution_id)
-        .bind(name)
-        .execute(sql)
-        .await?;
-    Ok(())
 }

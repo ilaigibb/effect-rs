@@ -25,8 +25,8 @@ use sqlx::Sqlite;
 use tokio::sync::watch;
 
 use super::durable_deferred::DurableDeferred;
-use super::storage::{self, ClockRow, ExecutionRow, WakeMode};
-use super::workflow::{self, SUSPEND_ON_FAILURE, Workflow, WorkflowResult};
+use super::storage::{self, ClockRow, WakeMode};
+use super::workflow::{self, CAPTURE_DEFECTS, SUSPEND_ON_FAILURE, Workflow, WorkflowResult};
 use crate::sql::{SqlClient, SqlError};
 use crate::{Cause, Defect, Exit, Fiber, Never, Reason, SubscriptionRef, clock};
 
@@ -42,14 +42,14 @@ const VOID_EXIT: &str = r#"{"_tag":"Success","value":null}"#;
 pub struct WorkflowEngineOptions {
     /// `DurableClock.InMemoryThreshold`: a [`sleep`](WorkflowInstance::sleep) this long or shorter
     /// sleeps in memory as an activity, and a longer one is a durable clock that fires after a
-    /// restart. Effect's default is 60 seconds.
+    /// restart. Zero, as Effect's Cloudflare engine sets it, so every sleep is durable.
     pub in_memory_threshold: Duration,
 }
 
 impl Default for WorkflowEngineOptions {
     fn default() -> Self {
         Self {
-            in_memory_threshold: Duration::from_secs(60),
+            in_memory_threshold: Duration::ZERO,
         }
     }
 }
@@ -108,6 +108,7 @@ struct Inner {
 struct Registration {
     tag: &'static str,
     suspend_on_failure: bool,
+    capture_defects: bool,
     /// An `IdempotencyKey<W>`.
     idempotency_key: Box<dyn Any + Send + Sync>,
     run: Box<dyn Fn(Arc<InstanceState>, String) -> BoxFuture<Outcome> + Send + Sync>,
@@ -118,6 +119,13 @@ type IdempotencyKey<W> = Arc<dyn Fn(&W) -> String + Send + Sync>;
 enum Outcome {
     Exit(Exit<Value, Value>),
     Suspended,
+}
+
+/// Why a run stopped without a result, so a replay runs it again.
+enum Abort {
+    Storage(SqlError),
+    /// A defect, with `CaptureDefects: false`.
+    Defect(Cause<Never>),
 }
 
 /// What the engine keeps in memory about one execution.
@@ -188,6 +196,7 @@ impl WorkflowEngine {
             tag: W::TAG,
             suspend_on_failure: workflow::annotation::<W>(SUSPEND_ON_FAILURE)
                 == Some(Value::Bool(true)),
+            capture_defects: workflow::annotation::<W>(CAPTURE_DEFECTS) != Some(Value::Bool(false)),
             idempotency_key: Box::new(key),
             run: Box::new(run),
         });
@@ -273,14 +282,17 @@ impl WorkflowEngine {
         if row.is_none_or(|row| is_complete(&row.result)) {
             return;
         }
-        self.inner
-            .complete_deferred(
-                execution_id,
-                INTERRUPT_SIGNAL,
-                VOID_EXIT,
-                WakeMode::Explicit,
-            )
-            .await;
+        or_die(
+            self.inner
+                .complete_deferred(
+                    execution_id,
+                    INTERRUPT_SIGNAL,
+                    VOID_EXIT,
+                    WakeMode::Explicit,
+                    None,
+                )
+                .await,
+        );
     }
 
     /// Completes a [`DurableDeferred`] of an execution, as `DurableDeferred.done`, and wakes the
@@ -292,9 +304,17 @@ impl WorkflowEngine {
         exit: Exit<A, E>,
     ) {
         let exit = serde_json::to_string(&exit).unwrap_or_else(schema_defect);
-        self.inner
-            .complete_deferred(execution_id, &deferred.name, &exit, WakeMode::Automatic)
-            .await;
+        or_die(
+            self.inner
+                .complete_deferred(
+                    execution_id,
+                    &deferred.name,
+                    &exit,
+                    WakeMode::Automatic,
+                    None,
+                )
+                .await,
+        );
     }
 
     /// Every execution of a registered workflow that has not completed: running ones, and those
@@ -330,7 +350,7 @@ impl Inner {
         or_die(storage::create_execution(&self.sql, W::TAG, &execution_id, &text).await);
         let row = or_die(storage::load_execution(&self.sql, &execution_id).await)
             .expect("the execution was just saved");
-        let inflight = self.execution(&execution_id, &row.result).inflight;
+        let inflight = self.execution(&execution_id).inflight;
         if row.result.is_none() && !inflight {
             self.wake(&execution_id, WakeMode::Automatic).await;
         }
@@ -339,9 +359,15 @@ impl Inner {
 
     /// Waits until the execution's result is complete.
     async fn await_complete(&self, execution_id: &str) -> Exit<Value, Value> {
+        // Subscribed before the read, so a result saved in between still arrives.
+        let mut results = self.execution(execution_id).result.subscribe();
         let row = or_die(storage::load_execution(&self.sql, execution_id).await)
             .expect("an execution is saved before it is awaited");
-        let mut results = self.execution(execution_id, &row.result).result.subscribe();
+        if let Some(text) = &row.result
+            && let WorkflowResult::Complete { exit } = parse_result(text)
+        {
+            return exit;
+        }
         loop {
             if let Some(text) = results.borrow_and_update().as_deref()
                 && let WorkflowResult::Complete { exit } = parse_result(text)
@@ -354,14 +380,14 @@ impl Inner {
         }
     }
 
-    fn execution(&self, execution_id: &str, result: &Option<String>) -> MappedExecution<'_> {
+    fn execution(&self, execution_id: &str) -> MappedExecution<'_> {
         let mut executions = lock(&self.executions);
         executions
             .entry(execution_id.to_owned())
             .or_insert_with(|| Execution {
                 inflight: false,
                 resume_requested: None,
-                result: watch::Sender::new(result.clone()),
+                result: watch::Sender::new(None),
             });
         MappedExecution {
             executions,
@@ -369,64 +395,55 @@ impl Inner {
         }
     }
 
-    /// Asks for a replay. A run in progress queues it until it ends; an automatic wake leaves an
-    /// execution a failure suspended. The ask is saved first, so a stopped process still owes it.
+    /// Asks for a replay. The ask is saved first, so a stopped process still owes it.
     async fn wake(self: &Arc<Self>, execution_id: &str, mode: WakeMode) {
+        let owed = or_die(storage::request_wake(&self.sql, execution_id, mode).await);
+        self.woken(execution_id, mode, owed).await;
+    }
+
+    /// After a wake is saved: a run in progress queues it until it ends, and otherwise an owed
+    /// replay starts, once the workflow is registered.
+    async fn woken(self: &Arc<Self>, execution_id: &str, mode: WakeMode, owed: bool) {
         let Some(row) = or_die(storage::load_execution(&self.sql, execution_id).await) else {
             return;
         };
-        if is_complete(&row.result) {
-            return;
-        }
-        let queued = {
-            let mut execution = self.execution(execution_id, &row.result);
-            if execution.inflight {
-                execution.resume_requested =
-                    Some(WakeMode::merge(execution.resume_requested, mode));
-            }
-            execution.inflight
-        };
-        if !queued && is_unwakeable(&row.result, mode) {
-            return;
-        }
-        let pending = WakeMode::merge(row.resume_pending, mode);
-        if row.resume_pending != Some(pending) {
-            or_die(storage::set_resume_pending(&self.sql, execution_id, Some(pending)).await);
-        }
-        if queued {
-            return;
-        }
-        // An execution whose workflow is not registered yet replays when it is.
         let registration = lock(&self.workflows)
             .get(row.workflow_name.as_str())
             .cloned();
-        if let Some(registration) = registration {
-            self.start_run(registration, row);
-        }
-    }
-
-    fn start_run(self: &Arc<Self>, registration: Arc<Registration>, row: ExecutionRow) {
-        {
-            let mut execution = self.execution(&row.execution_id, &row.result);
+        let start = {
+            let mut execution = self.execution(execution_id);
             if execution.inflight {
-                return;
+                execution.resume_requested =
+                    Some(WakeMode::merge(execution.resume_requested, mode));
+                false
+            } else if owed && registration.is_some() {
+                execution.inflight = true;
+                execution.resume_requested = None;
+                true
+            } else {
+                false
             }
-            execution.inflight = true;
-            execution.resume_requested = None;
+        };
+        if let (true, Some(registration)) = (start, registration) {
+            self.spawn_run(registration, execution_id.to_owned(), mode, 0);
         }
-        self.spawn_run(registration, row.execution_id, row.payload);
     }
 
+    /// Starts a run, after a delay when it retries one a storage error stopped.
     fn spawn_run(
         self: &Arc<Self>,
         registration: Arc<Registration>,
         execution_id: String,
-        payload: String,
+        mode: WakeMode,
+        attempt: u32,
     ) {
         self.set_run(&execution_id, registration.tag, RunStatus::Running);
         let inner = Arc::clone(self);
         Fiber::<(), Never>::spawn(async move {
-            inner.run(registration, execution_id, payload).await;
+            if attempt > 0 {
+                clock::sleep(Duration::from_secs(1 << attempt.min(6))).await;
+            }
+            inner.run(registration, execution_id, mode, attempt).await;
             Ok(())
         });
     }
@@ -436,20 +453,50 @@ impl Inner {
         self: Arc<Self>,
         registration: Arc<Registration>,
         execution_id: String,
-        payload: String,
+        mode: WakeMode,
+        attempt: u32,
     ) {
-        // A run that dies (its database failing) must not leave the execution marked in progress.
+        // A run that dies must not leave the execution marked in progress.
         let running = Running {
             inner: &self,
             execution_id: &execution_id,
         };
+        let row = match storage::load_execution(&self.sql, &execution_id).await {
+            Ok(Some(row)) => row,
+            Ok(None) => return,
+            Err(error) => return self.retry(running, registration, mode, attempt, error),
+        };
+        // Read after the run was claimed: a wake that raced the last run's end finds it ended.
+        if is_unwakeable(&row.result, mode) {
+            return self.release(running, &registration, &row.result, None);
+        }
         let state = Arc::new(InstanceState::new(
             Arc::clone(&self),
             &registration,
             execution_id.clone(),
         ));
-        let outcome = (registration.run)(Arc::clone(&state), payload.clone()).await;
-        let interrupted = self.interrupt_pending(&execution_id).await;
+        let outcome = (registration.run)(Arc::clone(&state), row.payload).await;
+        let abort = lock(&state.aborted).take();
+        let outcome = match (abort, outcome) {
+            (Some(Abort::Storage(error)), _) => {
+                return self.retry(running, registration, mode, attempt, error);
+            }
+            (Some(Abort::Defect(cause)), _) => {
+                return self.release(running, &registration, &row.result, Some(cause));
+            }
+            // `CaptureDefects: false`: a defect ends the run without a result, as in Effect.
+            (None, Outcome::Exit(Exit::Failure { cause }))
+                if !registration.capture_defects && cause.has_dies() =>
+            {
+                let cause = squash_to_die(cause);
+                return self.release(running, &registration, &row.result, Some(cause));
+            }
+            (None, outcome) => outcome,
+        };
+        let interrupted = match self.interrupt_pending(&execution_id).await {
+            Ok(interrupted) => interrupted,
+            Err(error) => return self.retry(running, registration, mode, attempt, error),
+        };
         let result = match outcome {
             Outcome::Exit(Exit::Failure { cause })
                 if registration.suspend_on_failure
@@ -480,37 +527,39 @@ impl Inner {
             },
             result => result,
         };
-        // From here `finish` owns the mark: it may hand it to a replay.
-        std::mem::forget(running);
-        self.finish(registration, &execution_id, payload, result)
-            .await;
+        match self.finish(&registration, &execution_id, result).await {
+            // `finish` handed the in-progress mark on.
+            Ok(()) => std::mem::forget(running),
+            Err(error) => self.retry(running, registration, mode, attempt, error),
+        }
     }
 
+    /// Saves a run's result, then replays a wake that came while it ran, or ends the run. It
+    /// fails only before it changes anything in memory.
     async fn finish(
         self: &Arc<Self>,
-        registration: Arc<Registration>,
+        registration: &Arc<Registration>,
         execution_id: &str,
-        payload: String,
         result: WorkflowResult<Value, Value>,
-    ) {
+    ) -> Result<(), SqlError> {
         let text = serde_json::to_string(&result).unwrap_or_else(schema_defect);
         let wakeable = |mode: &WakeMode| !(*mode == WakeMode::Automatic && result.is_failed());
         if result.is_complete() {
-            or_die(storage::save_result(&self.sql, execution_id, &text, None).await);
+            storage::save_result(&self.sql, execution_id, &text, None).await?;
             {
-                let mut execution = self.execution(execution_id, &None);
+                let mut execution = self.execution(execution_id);
                 execution.inflight = false;
                 execution.resume_requested = None;
                 execution.result.send_replace(Some(text));
             }
             self.runs.update(|runs| runs.remove(execution_id));
-            return;
+            return Ok(());
         }
-        let requested = self.execution(execution_id, &None).resume_requested;
+        let requested = self.execution(execution_id).resume_requested;
         let saved = requested.filter(wakeable);
-        or_die(storage::save_result(&self.sql, execution_id, &text, saved).await);
+        storage::save_result(&self.sql, execution_id, &text, saved).await?;
         let replay = {
-            let mut execution = self.execution(execution_id, &None);
+            let mut execution = self.execution(execution_id);
             let replay = execution.resume_requested.take().filter(wakeable);
             execution.inflight = replay.is_some();
             execution.result.send_replace(Some(text));
@@ -518,29 +567,98 @@ impl Inner {
         };
         match replay {
             Some(mode) => {
-                if saved != Some(mode) {
-                    or_die(storage::set_resume_pending(&self.sql, execution_id, Some(mode)).await);
+                // A wake that came after `saved` was read: the save above cleared its ask.
+                if saved != Some(mode)
+                    && let Err(error) = storage::request_wake(&self.sql, execution_id, mode).await
+                {
+                    tracing::warn!(execution_id, %error, "a workflow replay was not saved");
                 }
-                self.spawn_run(registration, execution_id.to_owned(), payload);
+                self.spawn_run(Arc::clone(registration), execution_id.to_owned(), mode, 0);
             }
             None => self.set_run(execution_id, registration.tag, status_of(&result)),
         }
+        Ok(())
     }
 
-    async fn interrupt_pending(&self, execution_id: &str) -> bool {
-        or_die(storage::load_deferred(&self.sql, execution_id, INTERRUPT_SIGNAL).await).is_some()
+    /// Ends a run that saved no result: it was not owed, or a defect stopped it. A wake that
+    /// came meanwhile replays it; the execution otherwise stays as `result` says, and a defect
+    /// shows as a failure suspension until a resume or a restart replays it.
+    fn release(
+        self: &Arc<Self>,
+        running: Running<'_>,
+        registration: &Arc<Registration>,
+        result: &Option<String>,
+        defect: Option<Cause<Never>>,
+    ) {
+        let execution_id = running.execution_id.to_owned();
+        std::mem::forget(running);
+        let replay = {
+            let mut execution = self.execution(&execution_id);
+            let replay = execution
+                .resume_requested
+                .take()
+                .filter(|mode| !is_unwakeable(result, *mode));
+            execution.inflight = replay.is_some();
+            replay
+        };
+        match (replay, defect, result.as_deref().map(parse_result)) {
+            (Some(mode), _, _) => {
+                self.spawn_run(Arc::clone(registration), execution_id, mode, 0);
+            }
+            (None, Some(cause), _) => {
+                tracing::error!(execution_id, ?cause, "a workflow run died");
+                let status = RunStatus::Suspended {
+                    failed: true,
+                    cause: Some(cause),
+                };
+                self.set_run(&execution_id, registration.tag, status);
+            }
+            (None, None, Some(result)) if result.is_complete() => {
+                self.runs.update(|runs| runs.remove(&execution_id));
+            }
+            (None, None, Some(result)) => {
+                self.set_run(&execution_id, registration.tag, status_of(&result));
+            }
+            (None, None, None) => {}
+        }
     }
 
+    /// Replays a run a storage error stopped, keeping it in progress until then. Its
+    /// `resume_pending` is still set, so a restart replays it too.
+    fn retry(
+        self: &Arc<Self>,
+        running: Running<'_>,
+        registration: Arc<Registration>,
+        mode: WakeMode,
+        attempt: u32,
+        error: impl std::fmt::Display,
+    ) {
+        let execution_id = running.execution_id.to_owned();
+        std::mem::forget(running);
+        tracing::warn!(execution_id, %error, "a workflow run stopped on a storage error");
+        self.spawn_run(registration, execution_id, mode, attempt + 1);
+    }
+
+    async fn interrupt_pending(&self, execution_id: &str) -> Result<bool, SqlError> {
+        let signal = storage::load_deferred(&self.sql, execution_id, INTERRUPT_SIGNAL).await?;
+        Ok(signal.is_some())
+    }
+
+    /// Stores a deferred's exit and the wake it owes together, then wakes the execution.
     async fn complete_deferred(
         self: &Arc<Self>,
         execution_id: &str,
         name: &str,
         exit: &str,
         mode: WakeMode,
-    ) {
-        if or_die(storage::save_deferred(&self.sql, execution_id, name, exit).await) {
-            self.wake(execution_id, mode).await;
+        clock: Option<&str>,
+    ) -> Result<(), SqlError> {
+        let completed =
+            storage::complete_deferred(&self.sql, execution_id, name, exit, mode, clock).await?;
+        if let Some(owed) = completed {
+            self.woken(execution_id, mode, owed).await;
         }
+        Ok(())
     }
 
     /// Fires `clock` at its wake-up, once per process however often it is armed.
@@ -555,16 +673,19 @@ impl Inner {
             if wait > 0 {
                 clock::sleep(Duration::from_millis(wait as u64)).await;
             }
-            // Completed before marked fired, so a stop in between fires it again on restart.
-            inner
-                .complete_deferred(
+            let fire = || {
+                inner.complete_deferred(
                     &clock.execution_id,
                     &clock.deferred_name,
                     VOID_EXIT,
                     WakeMode::Automatic,
+                    Some(&clock.name),
                 )
-                .await;
-            or_die(storage::mark_clock_fired(&inner.sql, &clock.execution_id, &clock.name).await);
+            };
+            while let Err(error) = fire().await {
+                tracing::warn!(execution_id = clock.execution_id, %error, "a durable clock did not fire");
+                clock::sleep(Duration::from_secs(1)).await;
+            }
             lock(&inner.clocks).remove(&key);
             Ok(())
         });
@@ -632,6 +753,8 @@ pub(crate) struct InstanceState {
     engine: Arc<Inner>,
     execution_id: String,
     suspend_on_failure: bool,
+    capture_defects: bool,
+    aborted: Mutex<Option<Abort>>,
     /// Effect's `WorkflowInstance.failed`: an activity suspended the run by failing.
     failed: AtomicBool,
     cause: Mutex<Option<Cause<Never>>>,
@@ -648,6 +771,8 @@ impl InstanceState {
             engine,
             execution_id,
             suspend_on_failure: registration.suspend_on_failure,
+            capture_defects: registration.capture_defects,
+            aborted: Mutex::new(None),
             failed: AtomicBool::new(false),
             cause: Mutex::new(None),
             activities: watch::Sender::new(Vec::new()),
@@ -663,6 +788,22 @@ impl InstanceState {
         let _ = activities.wait_for(Vec::is_empty).await;
         self.suspended.send_replace(true);
         std::future::pending().await
+    }
+
+    /// Ends the run at once without a result: nothing it did since its last stored step is kept.
+    async fn abort(&self, abort: Abort) -> Never {
+        lock(&self.aborted).get_or_insert(abort);
+        self.suspended.send_replace(true);
+        std::future::pending().await
+    }
+
+    /// The run's own reads and writes: a storage error aborts the run, so a replay retries it
+    /// instead of storing the error as the workflow's result.
+    async fn stored<T>(&self, result: Result<T, SqlError>) -> T {
+        match result {
+            Ok(value) => value,
+            Err(error) => match self.abort(Abort::Storage(error)).await {},
+        }
     }
 
     async fn suspended(&self) {
@@ -759,13 +900,15 @@ impl<W: Workflow> WorkflowInstance<W> {
         let state = &self.state;
         let engine = &state.engine;
         let key = format!("{name}/1");
-        if let Some(stored) =
-            or_die(storage::load_activity(&engine.sql, &state.execution_id, &key).await)
-        {
+        let stored = storage::load_activity(&engine.sql, &state.execution_id, &key).await;
+        if let Some(stored) = state.stored(stored).await {
             return into_result(decode_stored(&stored));
         }
         // A pending interrupt replays only to rebuild compensations: no new activity runs.
-        if engine.interrupt_pending(&state.execution_id).await {
+        if state
+            .stored(engine.interrupt_pending(&state.execution_id).await)
+            .await
+        {
             match state.suspend().await {}
         }
         let entered = state.enter(name);
@@ -788,8 +931,16 @@ impl<W: Workflow> WorkflowInstance<W> {
             }
             match state.suspend().await {}
         }
+        let exit = match exit {
+            Exit::Failure { cause } if !state.capture_defects && cause.has_dies() => {
+                drop(entered);
+                match state.abort(Abort::Defect(squash_to_die(cause))).await {}
+            }
+            exit => exit,
+        };
         let text = serde_json::to_string(&exit).unwrap_or_else(schema_defect);
-        or_die(storage::save_activity(&engine.sql, &state.execution_id, &key, &text).await);
+        let saved = storage::save_activity(&engine.sql, &state.execution_id, &key, &text).await;
+        state.stored(saved).await;
         drop(entered);
         into_result(exit)
     }
@@ -837,16 +988,22 @@ impl<W: Workflow> WorkflowInstance<W> {
             });
             return slept.await.unwrap_or_else(|never| match never {});
         }
+        let state = &self.state;
         let deferred = DurableDeferred::<(), Never>::make(format!("DurableClock/{name}"));
-        let wake_up = now_millis() + duration.as_nanos().div_ceil(1_000_000) as i64;
-        let clock = ClockRow {
-            execution_id: self.state.execution_id.clone(),
-            name: name.to_owned(),
-            deferred_name: deferred.name.clone(),
-            wake_up,
-        };
-        or_die(storage::save_clock(&engine.sql, &clock).await);
-        engine.arm_clock(clock);
+        let fired = storage::load_deferred(&engine.sql, &state.execution_id, &deferred.name).await;
+        if state.stored(fired).await.is_none() {
+            let mut clock = ClockRow {
+                execution_id: state.execution_id.clone(),
+                name: name.to_owned(),
+                deferred_name: deferred.name.clone(),
+                wake_up: now_millis() + duration.as_nanos().div_ceil(1_000_000) as i64,
+            };
+            // A replay waits for the wake-up the first run stored, not a new full duration.
+            clock.wake_up = state
+                .stored(storage::save_clock(&engine.sql, &clock).await)
+                .await;
+            engine.arm_clock(clock);
+        }
         let woke = self.await_deferred(&deferred).await;
         woke.unwrap_or_else(|never| match never {})
     }
@@ -858,11 +1015,9 @@ impl<W: Workflow> WorkflowInstance<W> {
         A: DeserializeOwned,
         E: DeserializeOwned,
     {
-        let engine = &self.state.engine;
-        let stored = or_die(
-            storage::load_deferred(&engine.sql, &self.state.execution_id, &deferred.name).await,
-        );
-        match stored {
+        let state = &self.state;
+        let stored = storage::load_deferred(&state.engine.sql, &state.execution_id, &deferred.name);
+        match state.stored(stored.await).await {
             Some(text) => into_result(decode_stored(&text)),
             None => match self.state.suspend().await {},
         }
@@ -961,7 +1116,7 @@ fn now_millis() -> i64 {
         .as_millis() as i64
 }
 
-/// A storage failure is a defect, as in Effect's engines once their retries run out.
+/// A storage failure outside a run is the caller's defect.
 fn or_die<T>(result: Result<T, SqlError>) -> T {
     result.unwrap_or_else(|error| crate::die(Defect::error("SqlError", error.to_string())))
 }

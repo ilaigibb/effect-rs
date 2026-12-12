@@ -13,13 +13,13 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use rsfx::sql::SqlClient;
 use rsfx::workflow::{
-    DurableDeferred, RunStatus, SUSPEND_ON_FAILURE, Workflow, WorkflowEngine,
-    WorkflowEngineOptions, WorkflowResult, WorkflowRun, execution_id,
+    CAPTURE_DEFECTS, DurableDeferred, RunStatus, SUSPEND_ON_FAILURE, Workflow, WorkflowEngine,
+    WorkflowResult, WorkflowRun, execution_id,
 };
 use rsfx::{Cause, Exit, Fiber, Never, Reason};
 use serde::{Deserialize, Serialize};
 use sqlx::Sqlite;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use tokio::sync::Notify;
 
 /// A database file of its own, removed on drop.
@@ -52,9 +52,11 @@ impl Drop for TempDb {
 }
 
 async fn client(path: &std::path::Path) -> SqlClient<Sqlite> {
+    // As `rsfx::sql_sqlite` opens one: WAL, so readers never block the writer.
     let options = SqliteConnectOptions::new()
         .filename(path)
-        .create_if_missing(true);
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal);
     SqlClient::new(
         SqlitePoolOptions::new()
             .connect_with(options)
@@ -527,13 +529,8 @@ impl Workflow for Approval {
 #[tokio::test]
 async fn a_durable_clock_and_deferred_suspend_the_run_until_they_complete() {
     let db = TempDb::new("deferred");
-    // Every sleep is a durable clock, as on Effect's Cloudflare engine.
-    let options = WorkflowEngineOptions {
-        in_memory_threshold: Duration::ZERO,
-    };
-    let engine = WorkflowEngine::make_with(db.client().await, options)
-        .await
-        .unwrap();
+    // Every sleep is a durable clock by default, as on Effect's Cloudflare engine.
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
     let log = Log::default();
     let decision = DurableDeferred::<String>::make("decision");
     engine
@@ -573,4 +570,205 @@ async fn a_durable_clock_and_deferred_suspend_the_run_until_they_complete() {
         Ok("approved".to_string())
     );
     assert_eq!(log.entries(), ["ask"]);
+}
+
+/// The workflow of `a_clock_and_deferred_outlive_a_restart`: it asks once, sleeps on a durable
+/// clock, then waits for a decision.
+async fn register_approval(engine: &WorkflowEngine, sql: SqlClient<Sqlite>) {
+    sqlx::query("CREATE TABLE IF NOT EXISTS asks (n INTEGER)")
+        .execute(&sql)
+        .await
+        .unwrap();
+    engine
+        .register(
+            |approval: &Approval| approval.id.clone(),
+            move |_: Approval, workflow| {
+                let sql = sql.clone();
+                async move {
+                    workflow
+                        .activity("ask", async {
+                            sqlx::query("INSERT INTO asks VALUES (1)")
+                                .execute(&sql)
+                                .await
+                                .unwrap();
+                            Ok::<(), Never>(())
+                        })
+                        .await?;
+                    workflow.sleep("cool-off", Duration::from_millis(300)).await;
+                    let decision = DurableDeferred::<String>::make("decision");
+                    workflow.await_deferred(&decision).await
+                }
+            },
+        )
+        .await;
+}
+
+/// The killed process of `a_clock_and_deferred_outlive_a_restart`. Does nothing unless that test
+/// starts it.
+#[test]
+fn approval_child() {
+    let Ok(path) = std::env::var("RSFX_WORKFLOW_APPROVAL_DB") else {
+        return;
+    };
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let sql = client(path.as_ref()).await;
+        let engine = WorkflowEngine::make(sql.clone()).await.unwrap();
+        register_approval(&engine, sql).await;
+        let id = engine.execute_discard(Approval { id: "a".into() }).await;
+        until(&engine, |runs| {
+            matches!(status(runs, &id), Some(RunStatus::Suspended { .. }))
+        })
+        .await;
+        println!("SUSPENDED");
+        std::future::pending::<()>().await;
+    });
+}
+
+#[tokio::test]
+async fn a_clock_and_deferred_outlive_a_restart() {
+    let db = TempDb::new("approval");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "approval_child",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("RSFX_WORKFLOW_APPROVAL_DB", &db.0)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let suspended = tokio::task::spawn_blocking(move || {
+        stdout
+            .lines()
+            .any(|line| line.is_ok_and(|line| line.contains("SUSPENDED")))
+    });
+    assert!(suspended.await.unwrap(), "the child suspended on its clock");
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    // The decision lands after the restart, before the workflow is registered again: the wake
+    // it owes is stored with it, so registering replays the execution.
+    let sql = db.client().await;
+    let engine = WorkflowEngine::make(sql.clone()).await.unwrap();
+    let id = execution_id::<Approval>("a");
+    let decision = DurableDeferred::<String>::make("decision");
+    engine
+        .deferred_done(&id, &decision, Exit::succeed("approved".to_string()))
+        .await;
+    register_approval(&engine, sql.clone()).await;
+    // The clock armed again from its stored wake-up, fired, and the decision was there.
+    assert_eq!(
+        engine.execute(Approval { id: "a".into() }).await,
+        Ok("approved".to_string())
+    );
+    let asks: i64 = sqlx::query_scalar("SELECT count(*) FROM asks")
+        .fetch_one(&sql)
+        .await
+        .unwrap();
+    assert_eq!(asks, 1, "the stored ask was not asked again");
+}
+
+#[tokio::test]
+async fn a_wake_racing_completion_does_not_replay_a_completed_execution() {
+    let db = TempDb::new("race");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|trip: &Trip| trip.id.clone(), {
+            let log = log.clone();
+            move |trip: Trip, workflow| {
+                let log = log.clone();
+                async move {
+                    let book = workflow.activity("book", async { Ok::<(), StepFailed>(()) });
+                    workflow
+                        .with_compensation(book, move |(), _| async move {
+                            log.push(trip.id);
+                        })
+                        .await?;
+                    Err(StepFailed { step: "pay".into() })
+                }
+            }
+        })
+        .await;
+
+    let trips: Vec<String> = (0..50).map(|n| format!("t{n}")).collect();
+    let mut wakes = Vec::new();
+    for trip in &trips {
+        let id = engine.execute_discard(Trip { id: trip.clone() }).await;
+        for _ in 0..25 {
+            let (engine, id) = (engine.clone(), id.clone());
+            wakes.push(Fiber::<(), Never>::spawn(async move {
+                engine.resume(&id).await;
+                Ok(())
+            }));
+        }
+    }
+    for wake in wakes {
+        assert_eq!(wake.join().await, Exit::succeed(()));
+    }
+    for trip in &trips {
+        let failed = engine.execute(Trip { id: trip.clone() }).await;
+        assert_eq!(failed, Err(StepFailed { step: "pay".into() }));
+    }
+    until(&engine, |runs| runs.is_empty()).await;
+    for trip in &trips {
+        assert_eq!(log.count(trip), 1, "{trip} compensated once");
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Fragile {
+    id: String,
+}
+
+impl Workflow for Fragile {
+    const TAG: &'static str = "Fragile";
+    type Success = String;
+    type Error = Never;
+    const ANNOTATIONS: &'static [(&'static str, &'static str)] = &[(CAPTURE_DEFECTS, "false")];
+}
+
+#[tokio::test]
+async fn without_capture_defects_a_defect_stores_no_result_and_resume_replays() {
+    let db = TempDb::new("defects");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|fragile: &Fragile| fragile.id.clone(), {
+            let log = log.clone();
+            move |_: Fragile, workflow| {
+                let log = log.clone();
+                async move {
+                    workflow
+                        .activity("load", async {
+                            log.push("load");
+                            if log.count("load") == 1 {
+                                panic!("the disk was not ready");
+                            }
+                            Ok::<_, Never>("loaded".to_string())
+                        })
+                        .await
+                }
+            }
+        })
+        .await;
+
+    let id = engine.execute_discard(Fragile { id: "f".into() }).await;
+    until(&engine, |runs| {
+        matches!(
+            status(runs, &id),
+            Some(RunStatus::Suspended { failed: true, .. })
+        )
+    })
+    .await;
+    // As in Effect, the defect is not the workflow's result: the replay is still owed.
+    assert_eq!(engine.poll::<Fragile>(&id).await, None);
+    engine.resume(&id).await;
+    assert_eq!(
+        engine.execute(Fragile { id: "f".into() }).await,
+        Ok("loaded".to_string())
+    );
+    assert_eq!(log.entries(), ["load", "load"]);
 }
