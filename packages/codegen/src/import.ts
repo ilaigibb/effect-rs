@@ -122,6 +122,20 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
     readonly holders: Array<{ readonly file: number; readonly name: string }>;
   }
   const groups = new Map<unknown, Group>();
+  // Every `Schema.String` is the same object, so identity alone would make one export a
+  // re-export of any other: a built-in is shared only by an import that keeps its name.
+  const builtIns: Array<{ readonly value: unknown; readonly name: string; files: Array<number> }> =
+    [];
+  const builtInKey = (value: unknown, name: string, file: number) => {
+    const related = (other: number) =>
+      reaches(sources[file]!, sources[other]!) || reaches(sources[other]!, sources[file]!);
+    let key = builtIns.find(
+      (entry) => entry.value === value && entry.name === name && entry.files.some(related),
+    );
+    if (!key) builtIns.push((key = { value, name, files: [] }));
+    key.files.push(file);
+    return key;
+  };
   const files: Array<{ package: number; file: string; exports: Array<ExportInfo> }> = [];
   const pending: Array<{ readonly file: number; readonly name: string; readonly group: Group }> =
     [];
@@ -133,7 +147,11 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
       exports,
     });
     for (const [name, value] of Object.entries(modules[index]!)) {
-      const key = isObject(value) ? value : `${name}\0${typeof value}\0${String(value)}`;
+      const key = BUILT_IN.has(value)
+        ? builtInKey(value, name, index)
+        : isObject(value)
+          ? value
+          : `${name}\0${typeof value}\0${String(value)}`;
       let group = groups.get(key);
       if (!group) groups.set(key, (group = { value, holders: [] }));
       group.holders.push({ file: index, name });
@@ -539,6 +557,9 @@ const KEYWORDS = new Set([
   "Void",
   "ObjectKeyword",
 ]);
+
+// The schemas Effect itself exports, such as `Schema.String` and `Schema.NumberFromString`.
+const BUILT_IN = new Set<unknown>(Object.values(Schema).filter(Schema.isSchema));
 
 /**
  * Whether naming a reference after this export names only it. `toRepresentations` keys references

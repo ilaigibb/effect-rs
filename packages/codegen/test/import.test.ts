@@ -41,3 +41,31 @@ it("a wildcard export watches the directory it lists, so a new file there is a n
   const { inputs } = await importPackages([pkg]);
   expect(inputs).toContain(join(pkg, "src"));
 }, 60_000);
+
+it("an Effect schema exported under two names is two items, unless one module imports the other's", async () => {
+  const pkg = join(dir, "built-in");
+  mkdirSync(join(pkg, "src"), { recursive: true });
+  writeFileSync(
+    join(pkg, "package.json"),
+    JSON.stringify({ name: "@acme/built-in", type: "module", exports: { "./*": "./src/*.ts" } }),
+  );
+  writeFileSync(
+    join(pkg, "src", "protocol.ts"),
+    'import { Schema } from "effect";\nexport const Hash = Schema.String;\n',
+  );
+  writeFileSync(
+    join(pkg, "src", "shared.ts"),
+    'import { Schema } from "effect";\nexport const InstanceId = Schema.String;\n',
+  );
+  writeFileSync(join(pkg, "src", "index.ts"), 'export { Hash } from "./protocol.ts";\n');
+  const { files, items } = await importPackages([pkg]);
+  const itemOf = (file: string, name: string) => {
+    const entry = files
+      .find((candidate) => candidate.file === `src/${file}.ts`)!
+      .exports.find((candidate) => candidate.name === name)!;
+    return "item" in entry ? items[entry.item]! : undefined;
+  };
+  expect(itemOf("shared", "InstanceId")).toMatchObject({ name: "InstanceId", kind: "schema" });
+  expect(itemOf("protocol", "Hash")).toMatchObject({ name: "Hash", kind: "schema" });
+  expect(itemOf("index", "Hash")).toBe(itemOf("protocol", "Hash"));
+}, 60_000);

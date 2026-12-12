@@ -4,6 +4,8 @@ import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 
+export const TickerName = Schema.String;
+
 export const TickerRpcs = RpcGroup.make(
   // Sleeps `millis` on the clock, then answers the clock's time.
   Rpc.make("ticker.delay", { payload: { millis: Schema.Finite }, success: Schema.Finite }),
