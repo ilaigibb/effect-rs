@@ -88,6 +88,9 @@ fn server() -> RpcServer {
                 false => Err(TodoNotFound { id }),
             }
         })
+        .handle(|TodosFind(TodoRef { id }), _| async move {
+            Ok((id.0.to_string() == SEEDED).then(seeded))
+        })
         .handle(|create: TodosCreate, _| async move {
             Ok(Todo {
                 id: id(CREATED),
@@ -261,6 +264,14 @@ async fn call(port: u16, transport: &str, serialization: RpcSerialization) {
             client.call_with(TodosGet(todo(UNKNOWN)), user()).await,
         ),
         unary("get-anonymous", client.call(TodosGet(todo(SEEDED))).await),
+        unary(
+            "find",
+            client.call_with(TodosFind(todo(SEEDED)), user()).await,
+        ),
+        unary(
+            "find-unknown",
+            client.call_with(TodosFind(todo(UNKNOWN)), user()).await,
+        ),
         unary(
             "create",
             client

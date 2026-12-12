@@ -69,6 +69,8 @@ export const calls = (client: Client, streaming: boolean) => [
   unary("get", asUser(client["todos.get"]({ id: id(SEEDED) })), Todo),
   unary("get-unknown", asUser(client["todos.get"]({ id: id(UNKNOWN) })), Todo),
   unary("get-anonymous", client["todos.get"]({ id: id(SEEDED) }), Todo),
+  unary("find", asUser(client["todos.find"]({ id: id(SEEDED) })), Schema.NullOr(Todo)),
+  unary("find-unknown", asUser(client["todos.find"]({ id: id(UNKNOWN) })), Schema.NullOr(Todo)),
   unary(
     "create",
     asUser(client["todos.create"]({ title: "Write docs", tags: ["docs"], notes: "soon" })),

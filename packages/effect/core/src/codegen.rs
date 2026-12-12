@@ -119,6 +119,10 @@ pub fn generate_types(
                 index_signatures,
                 ..
             } if !property_signatures.is_empty() || index_signatures.is_empty() => true,
+            // `T | null` is `Option<T>`, as a field's is.
+            Representation::Union { .. } if split_null(representation, &document.references).0 => {
+                needs_own_schema(representation, &document.references)
+            }
             Representation::Union { .. }
             | Representation::Enum { .. }
             | Representation::TemplateLiteral { .. }
@@ -166,8 +170,9 @@ pub fn rust_type<'a>(node: &'a Representation, references: &'a References) -> Op
     path.contains("::").then_some(path)
 }
 
-/// Whether a node, not counting the named types it references, holds a check or a number, or is a
-/// record whose keys not every string passes: Effect drops the others, and only a parser can.
+/// Whether a node, not counting the named types it references, holds a check, a number or a `oneOf`
+/// union, or is a record whose keys not every string passes: Effect drops the others, and only a
+/// parser can.
 /// A declaration's type parameters count their named types' `catchDecoding` too: Effect decodes
 /// them in encoded form first, where a named type's own schema would catch.
 fn needs_own_schema(representation: &Representation, references: &References) -> bool {
@@ -205,7 +210,13 @@ fn needs_own_schema(representation: &Representation, references: &References) ->
                     !any_string || needs(&index.ty)
                 })
         }
-        Representation::Union { types, .. } => types.iter().any(needs),
+        // Only the parser checks that exactly one member matches.
+        Representation::Union { types, options, .. } => {
+            options
+                .as_ref()
+                .is_some_and(|options| options["mode"] == "oneOf")
+                || types.iter().any(needs)
+        }
         _ => false,
     }
 }
@@ -1604,6 +1615,26 @@ mod tests {
             code.contains("pub at: ::rsfx::schema::DateTimeUtc,"),
             "{code}"
         );
+    }
+
+    #[test]
+    fn a_null_or_root_is_an_option_unless_it_is_one_of() {
+        let union = |options: Value| {
+            document(serde_json::json!({
+                "representations": [{ "_tag": "Union", "checks": [], "options": options, "types": [
+                    { "_tag": "String", "checks": [] },
+                    { "_tag": "Literal", "checks": [], "literal": { "type": "string", "value": "a" } },
+                    { "_tag": "Null", "checks": [] }
+                ] }],
+                "references": {}
+            }))
+        };
+        let types = |document| generate_types(&document, &["Found".into()], &HashMap::new(), &[]);
+        let plain = types(union(Value::Null)).unwrap_or_else(|_| panic!());
+        assert!(plain.types[0].starts_with("Option<"), "{}", plain.types[0]);
+        let one_of =
+            types(union(serde_json::json!({ "mode": "oneOf" }))).unwrap_or_else(|_| panic!());
+        assert_eq!(one_of.types[0], "Found");
     }
 
     #[test]
