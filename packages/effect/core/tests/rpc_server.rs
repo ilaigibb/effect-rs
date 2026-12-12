@@ -421,3 +421,43 @@ async fn a_client_reads_an_error_through_its_schema() {
         other => panic!("{other:?}"),
     }
 }
+
+rpc_group!(struct Keyed { GetNote ["notes/Public"] {}, Traced });
+
+/// The key `notes.get` lists, as `import!` generates one for an `RpcMiddleware.Service`.
+struct Public;
+
+impl rsfx::rpc::MiddlewareKey for Public {
+    const KEY: &'static str = "notes/Public";
+    type Error = Denied;
+}
+
+fn keyed() -> rsfx::rpc::RpcServerBuilder<Keyed> {
+    RpcServer::builder::<Keyed>()
+        .handle(|GetNote { id }, _| async move { Ok(format!("note {id}")) })
+        .handle(|Traced {}, _| async move { Ok(true) })
+}
+
+#[test]
+fn a_server_without_a_listed_middleware_never_builds() {
+    let Err(missing) = keyed().build() else {
+        panic!("built without `notes/Public`");
+    };
+    assert_eq!(missing.middleware, ["notes/Public"]);
+    assert!(missing.to_string().contains("notes/Public"), "{missing}");
+}
+
+#[tokio::test]
+async fn a_provided_middleware_runs_only_where_its_key_is_listed() {
+    // `PublicOnly` panics on any RPC but `notes.get`.
+    let server = keyed().provide::<Public>(PublicOnly).build().unwrap();
+    let client = RpcClient::<Keyed>::memory(&server);
+    assert_eq!(client.call(Traced {}).await, Ok(true));
+    let secret = GetNote {
+        id: "secret".into(),
+    };
+    let denied = Denied {
+        id: "secret".into(),
+    };
+    assert_eq!(client.call(secret).await, Err(RpcError::Failure(denied)));
+}

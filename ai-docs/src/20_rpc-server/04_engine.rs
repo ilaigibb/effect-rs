@@ -7,7 +7,7 @@ use std::future::ready;
 use rsfx::rpc::{RpcClient, RpcContext, RpcError, RpcMiddleware, RpcServer};
 use rsfx::{SubscriptionRef, import};
 
-import!({ DesktopRpcs, ServerRpcs, SessionExpired } from "@acme/contracts/hosts");
+import!({ DesktopRpcs, DesktopSession, ServerAuth, ServerRpcs, SessionExpired } from "@acme/contracts/hosts");
 import!({ Unauthorized } from "@acme/contracts/admin");
 import!({ Todo } from "@acme/contracts/todos");
 
@@ -39,9 +39,9 @@ mod engine {
     }
 }
 
-struct ServerAuth;
+struct RequireSignIn;
 
-impl RpcMiddleware for ServerAuth {
+impl RpcMiddleware for RequireSignIn {
     type Error = Unauthorized;
 
     async fn call(&self, context: &mut RpcContext) -> Result<(), Unauthorized> {
@@ -54,9 +54,9 @@ impl RpcMiddleware for ServerAuth {
     }
 }
 
-struct DesktopSession;
+struct AcceptSession;
 
-impl RpcMiddleware for DesktopSession {
+impl RpcMiddleware for AcceptSession {
     type Error = SessionExpired;
 
     async fn call(&self, _: &mut RpcContext) -> Result<(), SessionExpired> {
@@ -66,7 +66,7 @@ impl RpcMiddleware for DesktopSession {
 
 fn server(todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
     RpcServer::builder::<ServerRpcs>()
-        .middleware(ServerAuth)
+        .provide::<ServerAuth>(RequireSignIn)
         // `ServerRpcs` includes `EngineRpcs`, so the engine's handlers serve it.
         .include(|builder| engine::serve(builder, todos))
         .handle(|_: server_rpcs::ServerStatus, _| ready(Ok("up".to_string())))
@@ -76,7 +76,7 @@ fn server(todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
 
 fn desktop(todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
     RpcServer::builder::<DesktopRpcs>()
-        .middleware(DesktopSession)
+        .provide::<DesktopSession>(AcceptSession)
         .include(|builder| engine::serve(builder, todos))
         .handle(|_: desktop_rpcs::OpenWindow, _| ready(Ok(())))
         .build()
@@ -103,7 +103,7 @@ async fn archive(
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let todos = SubscriptionRef::new(Vec::new());
     let (server, _desktop) = (server(todos.clone()), desktop(todos));
-    // No `authorization` header, so `ServerAuth` answers with `Unauthorized`.
+    // No `authorization` header, so `RequireSignIn` answers with `Unauthorized`.
     let client = RpcClient::<ServerRpcs>::memory(&server);
     println!("{:?}", archive(&client, "1").await);
     Ok(())

@@ -89,8 +89,11 @@ export const revivers: ReadonlyArray<SchemaRepresentation.AnyReviver> = Object.v
     typeof value === "object" && value !== null && "id" in value && "revive" in value,
 );
 
-/** A string, number, boolean or null, or an array or plain object of them. */
-export function isConstant(value: unknown): boolean {
+/**
+ * A string, number, boolean or null, or an array or plain object of them. `within` holds the
+ * arrays and objects that contain `value`, so a cycle has no JSON form.
+ */
+export function isConstant(value: unknown, within: ReadonlySet<object> = new Set()): boolean {
   switch (typeof value) {
     case "string":
     case "boolean":
@@ -99,11 +102,11 @@ export function isConstant(value: unknown): boolean {
       return Number.isFinite(value);
     case "object": {
       if (value === null) return true;
-      if (Array.isArray(value)) return value.every(isConstant);
+      if (within.has(value)) return false;
+      const inner = new Set(within).add(value);
       const proto = Object.getPrototypeOf(value);
-      return (
-        (proto === Object.prototype || proto === null) && Object.values(value).every(isConstant)
-      );
+      if (!Array.isArray(value) && proto !== Object.prototype && proto !== null) return false;
+      return Object.values(value).every((item) => isConstant(item, inner));
     }
     default:
       return false;

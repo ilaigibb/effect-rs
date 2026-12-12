@@ -493,6 +493,10 @@ describe("a typo or a missing dependency fails at the import line", () => {
       "missing_home",
       "`PresenceCard` lives in the Rust crate `engine`. Fix: add `engine` to [dependencies] in",
     ],
+    [
+      "name_clash",
+      "`gate` cannot be used in Rust: the exports `Gate` and `gate` both need the Rust name `Gate`. Fix: rename one of them",
+    ],
   ];
   it.each(cases)(
     "%s",

@@ -2,7 +2,7 @@
 
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vite-plus/test";
-import { toExport, toTypeScript } from "../src/document.ts";
+import { isConstant, toExport, toTypeScript } from "../src/document.ts";
 
 const exportOf = (schema: Schema.Top) => () => toExport([{ name: "Root", schema }]);
 
@@ -61,5 +61,18 @@ describe("toTypeScript", () => {
       { name: "UserId", schema: Schema.Boolean },
     ]);
     expect(() => toTypeScript(json)).toThrow("Two schemas would both be `UserId` in TypeScript");
+  });
+});
+
+describe("isConstant", () => {
+  it("a value that contains itself has no JSON form, and a shared one does", () => {
+    const shared = { a: 1 };
+    const cyclic: Record<string, unknown> = { a: 1 };
+    cyclic.self = cyclic;
+    const list: Array<unknown> = [1];
+    list.push(list);
+    expect(isConstant({ left: shared, right: [shared] })).toBe(true);
+    expect(isConstant(cyclic)).toBe(false);
+    expect(isConstant(list)).toBe(false);
   });
 });

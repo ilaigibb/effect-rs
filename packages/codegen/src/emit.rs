@@ -148,7 +148,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         ItemKind::Schema { representation } => world.representations[*representation]["$ref"]
             .as_str()
             .map(str::to_string),
-        ItemKind::Constant { .. } | ItemKind::RpcGroup { .. } => None,
+        ItemKind::Constant { .. } | ItemKind::RpcGroup { .. } | ItemKind::Middleware { .. } => None,
     };
 
     // A schema whose home is Rust is that type.
@@ -188,11 +188,37 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     .map(drop)
                     .map_err(|errors| join_errors(&errors))
             }
-            ItemKind::RpcGroup { .. } => Ok(()),
+            ItemKind::RpcGroup { .. } | ItemKind::Middleware { error: None, .. } => Ok(()),
+            ItemKind::Middleware {
+                error: Some(error), ..
+            } => {
+                document.representations = vec![representations[*error].clone()];
+                codegen::generate(&document, &[format!("{}Error", item.name)])
+                    .map(drop)
+                    .map_err(|errors| format!("its error {}", join_errors(&errors)))
+            }
             ItemKind::Constant { value } => constant(&item.name, value).map(drop),
         };
         if let Err(reason) = result {
             failed.insert(index, reason);
+        }
+    }
+    // An item whose Rust name is the problem has no placeholder: it would take that name too.
+    let named: Vec<usize> = (0..world.items.len())
+        .filter(|&index| rust_home[index].is_none())
+        .collect();
+    let exports: Vec<(usize, &str, &ItemKind)> = named
+        .iter()
+        .map(|&index| {
+            let item = &world.items[index];
+            (item.home, item.name.as_str(), &item.kind)
+        })
+        .collect();
+    let mut nameless: HashSet<usize> = HashSet::new();
+    for (&index, problem) in named.iter().zip(export_name_problems(&exports)) {
+        if let Some(problem) = problem {
+            nameless.insert(index);
+            failed.insert(index, problem);
         }
     }
     let mut own_problems: Vec<Option<String>> = world
@@ -626,7 +652,10 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             };
             if let Some((reason, from)) = reason {
                 let content = sections.entry(None).or_default();
-                let item = Some(unusable_name(export)).filter(|item| is_ident(item));
+                let item = Some(unusable_name(export)).filter(|item| {
+                    is_ident(item)
+                        && !matches!(export, Export::Item { item, .. } if nameless.contains(item))
+                });
                 if let Some(item) = &item {
                     content.push_str(&format!("\n{}", placeholder(item, &from, &reason)));
                 }
@@ -634,6 +663,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                 // where it is named, with the group's reason.
                 if let Export::Item { item: index, .. } = export
                     && let ItemKind::RpcGroup { members } = &world.items[*index].kind
+                    && !nameless.contains(index)
                 {
                     groups.push(name.to_string());
                     let tags = tags_of(members);
@@ -777,6 +807,14 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                             )
                         })
                     }
+                    ItemKind::Middleware { key, error } => middleware(
+                        name,
+                        key,
+                        *error,
+                        &representations,
+                        &mut document,
+                        &paths_from(at),
+                    ),
                     ItemKind::Schema { .. } => Ok(String::new()),
                 };
                 if let (Ok(_), ItemKind::Schema { .. }, None) = (&code, &entry.kind, at) {
@@ -1383,7 +1421,9 @@ fn indent(code: &str) -> String {
 /// The Rust name of an item: types in PascalCase, constants in SCREAMING_SNAKE_CASE.
 fn rust_item_name(name: &str, kind: &ItemKind) -> String {
     match kind {
-        ItemKind::Schema { .. } | ItemKind::RpcGroup { .. } => codegen::pascal_case(name),
+        ItemKind::Schema { .. } | ItemKind::RpcGroup { .. } | ItemKind::Middleware { .. } => {
+            codegen::pascal_case(name)
+        }
         ItemKind::Constant { .. } => words(name).join("_").to_ascii_uppercase(),
     }
 }
@@ -1395,6 +1435,7 @@ fn item_representations<'a>(
 ) -> impl Iterator<Item = usize> + 'a {
     let (schema, members) = match kind {
         ItemKind::Schema { representation } => (Some(*representation), &[][..]),
+        ItemKind::Middleware { error, .. } => (*error, &[][..]),
         ItemKind::RpcGroup { members } => (None, members.as_slice()),
         ItemKind::Constant { .. } => (None, &[][..]),
     };
@@ -1417,6 +1458,47 @@ const PRELUDE_TYPES: &[&str] = &[
 fn rpc_type(tag: &str) -> Option<String> {
     let name = codegen::pascal_case(tag);
     (is_ident(&name) && !PRELUDE_TYPES.contains(&name.as_str())).then_some(name)
+}
+
+/// For each export (its home file, name and kind), why it has no Rust name of its own: a name
+/// Rust cannot use, or one another export of its file needs too.
+fn export_name_problems(exports: &[(usize, &str, &ItemKind)]) -> Vec<Option<String>> {
+    let mut needs: BTreeMap<(usize, String), Vec<usize>> = BTreeMap::new();
+    let mut problems: Vec<Option<String>> = exports
+        .iter()
+        .enumerate()
+        .map(|(index, &(home, name, kind))| {
+            let rust = rust_item_name(name, kind);
+            let usable = is_ident(&rust)
+                && (matches!(kind, ItemKind::Constant { .. })
+                    || !PRELUDE_TYPES.contains(&rust.as_str()));
+            needs.entry((home, rust.clone())).or_default().push(index);
+            (!usable).then(|| {
+                format!(
+                    "it would be `{rust}` in Rust, which Rust cannot use. Fix: rename the export"
+                )
+            })
+        })
+        .collect();
+    for ((_, rust), users) in needs.into_iter().filter(|(_, users)| users.len() > 1) {
+        let names: Vec<String> = users
+            .iter()
+            .map(|&user| format!("`{}`", exports[user].1))
+            .collect();
+        let problem = match names.as_slice() {
+            [a, b] => format!(
+                "the exports {a} and {b} both need the Rust name `{rust}`. Fix: rename one of them"
+            ),
+            _ => format!(
+                "the exports {} all need the Rust name `{rust}`. Fix: rename all but one of them",
+                names.join(", ")
+            ),
+        };
+        for user in users {
+            problems[user].get_or_insert_with(|| problem.clone());
+        }
+    }
+    problems
 }
 
 /// For each RPC, why its tag gives it no Rust name of its own: no usable name, or a name another
@@ -1699,10 +1781,29 @@ fn group_source(
             }
             Ok(None) => {}
         }
-        members.push(match defined.failures.get(&at) {
+        let mut entry = match defined.failures.get(&at) {
             Some(failure) => format!("{}::{own} => {failure}", group.module),
             None => format!("{}::{own}", group.module),
-        });
+        };
+        if !member.middleware.is_empty() || !member.annotations.is_empty() {
+            let middleware: Vec<String> = member
+                .middleware
+                .iter()
+                .map(|key| format!("{key:?}"))
+                .collect();
+            let annotations: Vec<String> = member
+                .annotations
+                .iter()
+                .map(|(key, value)| format!("{key:?}: {:?}", value.to_string()))
+                .collect();
+            let _ = write!(
+                entry,
+                " [{}] {{ {} }}",
+                middleware.join(", "),
+                annotations.join(", ")
+            );
+        }
+        members.push(entry);
     }
     // The generator's `#![allow]` opens the module.
     let body = indent(&body);
@@ -1725,6 +1826,52 @@ fn group_source(
         );
     }
     out
+}
+
+/// An `RpcMiddleware.Service` as Rust: a unit struct implementing `MiddlewareKey`, which a server
+/// provides an implementation for. Its error is the Rust type of its error schema; one that
+/// needs an item of its own gets it in a module named after the middleware.
+fn middleware(
+    name: &str,
+    key: &str,
+    error: Option<usize>,
+    representations: &[Representation],
+    document: &mut MultiDocument,
+    paths: &HashMap<String, String>,
+) -> Result<String, String> {
+    let own = codegen::pascal_case(name);
+    let mut code = String::new();
+    let error = match error {
+        None => "::rsfx::Never".to_string(),
+        Some(error) => {
+            document.representations = vec![representations[error].clone()];
+            let reserved = ["Error".to_string()];
+            let codegen::Types {
+                module,
+                types,
+                items,
+            } = codegen::generate_types(document, &[format!("{own}Error")], paths, &reserved)
+                .map_err(|errors| join_errors(&errors))?;
+            match items[0].is_empty() {
+                true => types[0].clone(),
+                false => {
+                    let module_name = module_name(name);
+                    let body = module.split_once('\n').map_or("", |(_, rest)| rest);
+                    let body = format!("{body}\npub type Error = {};\n", types[0]);
+                    let _ = write!(code, "pub mod {module_name} {{\n{}}}\n\n", indent(&body));
+                    format!("{module_name}::Error")
+                }
+            }
+        }
+    };
+    let doc = format!(
+        "The key of the middleware `{key}`. A server provides it with `RpcServerBuilder::provide`."
+    );
+    let _ = write!(
+        code,
+        "#[doc = {doc:?}]\npub struct {own};\n\nimpl ::rsfx::rpc::MiddlewareKey for {own} {{\n    const KEY: &'static str = {key:?};\n    type Error = {error};\n}}\n"
+    );
+    Ok(code)
 }
 
 /// serde as `rsfx` re-exports it, so a crate that holds generated code needs no serde of its own.
@@ -1921,6 +2068,9 @@ fn plan(
                             used.insert(Node::Item(home));
                         }
                     }
+                }
+                ItemKind::Middleware { error, .. } => {
+                    roots.extend(error.map(|error| &world.representations[error]));
                 }
                 ItemKind::Constant { .. } => {}
             },
@@ -2614,6 +2764,67 @@ mod tests {
                 Some(clash.to_string()),
                 Some("the RPC `Vec` would be the Rust type `Vec`, which Rust cannot use. Fix: rename the tag".to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn exports_that_share_a_rust_name_or_cannot_have_one_lose_it() {
+        let schema = ItemKind::Schema { representation: 0 };
+        let middleware = ItemKind::Middleware {
+            key: "acme/gate".into(),
+            error: None,
+        };
+        let constant = ItemKind::Constant {
+            value: serde_json::json!(1),
+        };
+        let clash =
+            "the exports `Gate` and `gate` both need the Rust name `Gate`. Fix: rename one of them";
+        let unusable = |name: &str| {
+            format!("it would be `{name}` in Rust, which Rust cannot use. Fix: rename the export")
+        };
+        assert_eq!(
+            export_name_problems(&[
+                (0, "Gate", &schema),
+                (0, "gate", &middleware),
+                // Another file's `gate` is another module's `Gate`.
+                (1, "gate", &middleware),
+                (0, "Self", &middleware),
+                (0, "Option", &schema),
+                (0, "Option", &constant),
+            ]),
+            [
+                Some(clash.to_string()),
+                Some(clash.to_string()),
+                None,
+                Some(unusable("Self")),
+                Some(unusable("Option")),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_middleware_key_with_a_line_break_stays_in_its_doc() {
+        let mut document = MultiDocument {
+            representations: Vec::new(),
+            references: Default::default(),
+        };
+        let code = middleware(
+            "Multiline",
+            "acme/multi\nline",
+            None,
+            &[],
+            &mut document,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(
+            code.starts_with(r#"#[doc = "The key of the middleware `acme/multi\nline`."#),
+            "{code}"
+        );
+        assert!(
+            code.contains(r#"const KEY: &'static str = "acme/multi\nline";"#),
+            "{code}"
         );
     }
 

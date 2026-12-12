@@ -1,6 +1,6 @@
 //! Imports that must fail at the import line, with a message that names the fix: each is a typo,
-//! a name or path that does not exist, or a contract holding Rust types of a crate this one does
-//! not depend on. Each sits behind a feature so
+//! a name or path that does not exist, an export whose Rust name another export takes, or a
+//! contract holding Rust types of a crate this one does not depend on. Each sits behind a feature so
 //! `cargo check --features <case>` compiles exactly one.
 
 #[cfg(feature = "unknown_name")]
@@ -23,3 +23,6 @@ rsfx::import!({ Draft } from "../../contracts/scratch.ts");
 
 #[cfg(feature = "missing_home")]
 rsfx::import!({ PresenceCard } from "@acme/contracts/hosts");
+
+#[cfg(feature = "name_clash")]
+rsfx::import!({ gate } from "@acme/contracts/hosts");

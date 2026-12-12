@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { build } from "esbuild";
 import { Predicate, Schema, SchemaAST, SchemaRepresentation } from "effect";
-import { RpcSchema, type Rpc, type RpcGroup } from "effect/rpc";
+import { RpcMiddleware, RpcSchema, type Rpc, type RpcGroup } from "effect/rpc";
 import { isConstant, wireForm } from "./document.ts";
 import { loadModules } from "./load.ts";
 
@@ -58,6 +58,8 @@ export type Item = { readonly name: string; readonly home: number } & (
   | { readonly kind: "schema"; readonly representation: number }
   | { readonly kind: "constant"; readonly value: unknown }
   | { readonly kind: "rpc-group"; readonly members: ReadonlyArray<MemberItem> }
+  /** An `RpcMiddleware.Service`: the key RPCs list it by, and its error, or null for none. */
+  | { readonly kind: "middleware"; readonly key: string; readonly error: number | null }
 );
 
 /**
@@ -81,12 +83,15 @@ export interface RpcItem {
 /**
  * An RPC in one group. `failure` is every failure its `Exit` carries there, as `Rpc.exitSchema`
  * builds it, when the group's middleware adds to `error`. A `problem` is why this group's copy
- * cannot cross, such as a middleware every client must run.
+ * cannot cross, such as a middleware every client must run. `middleware` holds the keys of its
+ * middleware there, and `annotations` the annotations whose values are JSON, by key.
  */
 export interface MemberItem {
   readonly rpc: number;
   readonly failure?: number;
   readonly problem?: string;
+  readonly middleware?: ReadonlyArray<string>;
+  readonly annotations?: Readonly<Record<string, unknown>>;
 }
 
 const SOURCE = /\.(?:ts|tsx|mts|cts)$/;
@@ -147,15 +152,18 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
   const itemOf = new Map<Group, number>();
   const unsupported = new Map<Group, Unsupported & { readonly home: number }>();
   const schemas: Array<{ readonly name: string; readonly schema: Schema.Top }> = [];
-  // RPC parts follow the schemas in the document, unnamed so inline ones stay inline, so RPC
-  // groups come last.
+  // RPC and middleware parts follow the schemas in the document, unnamed so inline ones stay
+  // inline, so RPC groups and middleware come last.
   const parts: Array<SchemaAST.AST> = [];
+  const part = (ast: SchemaAST.AST) => {
+    parts.push(ast);
+    return schemas.length + parts.length - 1;
+  };
   const exported = new Set<SchemaAST.AST>();
   for (const group of groups.values())
     if (Schema.isSchema(group.value)) exported.add(group.value.ast);
-  const ordered = [...groups.values()].sort(
-    (a, b) => Number(isRpcGroup(a.value)) - Number(isRpcGroup(b.value)),
-  );
+  const last = (value: unknown) => Number(isRpcGroup(value) || isMiddleware(value));
+  const ordered = [...groups.values()].sort((a, b) => last(a.value) - last(b.value));
   const homeOf = (group: Group) =>
     group.holders.find(
       (holder) =>
@@ -201,11 +209,23 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
         representation: schemas.length,
       });
       schemas.push({ name: home.name, schema: group.value });
+    } else if (isMiddleware(group.value)) {
+      const error = group.value.error;
+      const problem = SchemaAST.isNever(error.ast) ? undefined : problemOf(error, true);
+      if (problem !== undefined) {
+        const detail = `has an error that ${problem}`;
+        unsupported.set(group, { unsupported: "schema", detail, home: home.file });
+        continue;
+      }
+      itemOf.set(group, items.length);
+      items.push({
+        name: home.name,
+        home: home.file,
+        kind: "middleware",
+        key: group.value.key,
+        error: SchemaAST.isNever(error.ast) ? null : part(error.ast),
+      });
     } else if (isRpcGroup(group.value)) {
-      const part = (ast: SchemaAST.AST) => {
-        parts.push(ast);
-        return schemas.length + parts.length - 1;
-      };
       const members = [...(group.value.requests.values() as Iterable<Rpc.AnyWithProps>)].map(
         (rpc): MemberItem => {
           const own = describeRpc(rpc, exported, problemOf);
@@ -230,7 +250,10 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
           if (typeof own === "string") return { rpc: index };
           const added = describeMiddleware(rpc, own.failures, exported, problemOf);
           if (typeof added === "string") return { rpc: index, problem: added };
-          return added === undefined ? { rpc: index } : { rpc: index, failure: part(added) };
+          const contract = contractOf(rpc);
+          return added === undefined
+            ? { rpc: index, ...contract }
+            : { rpc: index, failure: part(added), ...contract };
         },
       );
       itemOf.set(group, items.length);
@@ -269,7 +292,7 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
 
 /** Exports Rust never generates, with what they are. Schemas and plain constants return nothing. */
 function classify(value: unknown): Unsupported | undefined {
-  if (Schema.isSchema(value) || isRpcGroup(value)) return undefined;
+  if (Schema.isSchema(value) || isRpcGroup(value) || isMiddleware(value)) return undefined;
   // The ids `isHttpApi` and `isHttpApiGroup` check; importing them loads `effect/http-api` each run.
   if (
     Predicate.hasProperty(value, "~effect/http-api/HttpApi") ||
@@ -279,6 +302,10 @@ function classify(value: unknown): Unsupported | undefined {
   if (typeof value === "function") return { unsupported: "function", detail: "a function" };
   if (isConstant(value)) return undefined;
   return { unsupported: "value", detail: describe(value) };
+}
+
+function isMiddleware(value: unknown): value is RpcMiddleware.AnyService {
+  return typeof value === "function" && Predicate.hasProperty(value, RpcMiddleware.TypeId);
 }
 
 // `RpcGroup`'s type id exists only in its type: at runtime a group is a bare function with
@@ -321,6 +348,21 @@ function describeRpc(
     if (problem) return `the ${part} of RPC ${tag} ${problem}`;
   }
   return { payload: parts.payload, success: parts.success, failures };
+}
+
+/**
+ * What a server reads of a group's copy of an RPC besides its schemas: its middleware keys, and
+ * its annotations whose values have a JSON form. Others, such as functions, cannot cross.
+ */
+function contractOf(rpc: Rpc.AnyWithProps): Pick<MemberItem, "middleware" | "annotations"> {
+  const middleware = [...rpc.middlewares].map((middleware) => middleware.key);
+  const annotations = Object.fromEntries(
+    [...rpc.annotations.mapUnsafe].filter(([, value]) => isConstant(value)),
+  );
+  return {
+    ...(middleware.length > 0 && { middleware }),
+    ...(Object.keys(annotations).length > 0 && { annotations }),
+  };
 }
 
 /**

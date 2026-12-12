@@ -11,6 +11,25 @@ use crate::schema::SchemaError;
 pub struct RpcInfo {
     pub tag: &'static str,
     pub stream: bool,
+    /// The keys of the RPC's middleware in this group, in the order Effect's `rpc.middlewares`
+    /// lists them.
+    pub middleware: &'static [&'static str],
+    /// The RPC's annotations in this group whose values are JSON: each key with its value as
+    /// JSON text. Effect's `Rpc.annotate` and `RpcGroup.annotateRpcs` set them.
+    pub annotations: &'static [(&'static str, &'static str)],
+}
+
+impl RpcInfo {
+    /// The annotation under `key`, as Effect's `Context.getOption(rpc.annotations, key)`.
+    pub fn annotation(&self, key: &str) -> Option<serde_json::Value> {
+        let (_, json) = self.annotations.iter().find(|(name, _)| *name == key)?;
+        serde_json::from_str(json).ok()
+    }
+
+    /// [`annotation`](Self::annotation) as a `T`: `None` when absent or not a `T`.
+    pub fn annotation_as<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
+        serde_json::from_value(self.annotation(key)?).ok()
+    }
 }
 
 /// A set of RPCs served and called together, as `RpcGroup.make` in Effect. Write one with
@@ -56,7 +75,9 @@ impl<G: RpcGroup> Includes<G> for G {}
 /// ```
 ///
 /// A member's [`Failure`](Member::Failure) is its `Error` unless given after `=>`. Generated
-/// groups end with `unusable { "tag" => "why", ... }` for RPCs Rust cannot make.
+/// members follow with their [`RpcInfo`] middleware and annotations,
+/// `["key", ...] { "key": "json", ... }`, and generated groups end with
+/// `unusable { "tag" => "why", ... }` for RPCs Rust cannot make.
 #[macro_export]
 macro_rules! rpc_group {
     (@member $name:ident $rpc:ty) => {
@@ -76,7 +97,10 @@ macro_rules! rpc_group {
         }
     };
     (
-        $(#[$meta:meta])* $vis:vis struct $name:ident { $($rpc:ty $(=> $failure:ty)?),* $(,)? }
+        $(#[$meta:meta])* $vis:vis struct $name:ident { $(
+            $rpc:ty $(=> $failure:ty)?
+            $([$($middleware:literal),* $(,)?] { $($key:literal: $value:literal),* $(,)? })?
+        ),* $(,)? }
         $(unusable { $($tag:literal => $why:literal),* $(,)? })?
     ) => {
         $(#[$meta])*
@@ -89,6 +113,8 @@ macro_rules! rpc_group {
                 $crate::rpc::RpcInfo {
                     tag: <$rpc as $crate::rpc::Rpc>::TAG,
                     stream: <<$rpc as $crate::rpc::Rpc>::Kind as $crate::rpc::RpcKind>::STREAM,
+                    middleware: &[$($($middleware),*)?],
+                    annotations: &[$($(($key, $value)),*)?],
                 }
             ),*];
             const UNUSABLE: &'static [(&'static str, &'static str)] = &[$($(($tag, $why)),*)?];

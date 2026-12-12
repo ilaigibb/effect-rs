@@ -5,25 +5,37 @@
 //
 // `runHostCalls` makes, with Effect's client, the calls crates/hosts makes with the Rust one.
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node";
-import { Cause, DateTime, Effect, Exit, Layer, Schema, Stream } from "effect";
+import { Cause, Context, DateTime, Effect, Exit, Layer, Option, Schema, Stream } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
-import { RpcClient, RpcSerialization, RpcServer } from "effect/rpc";
+import { type Rpc, RpcClient, RpcSerialization, RpcServer } from "effect/rpc";
 import { Socket } from "effect/socket";
 import { createServer } from "node:http";
 import {
+  AuditDenied,
+  Audited,
   CoreAuth,
   CoreRpcs,
   DesktopRpcs,
   DesktopSession,
   EngineRpcs,
   PresenceCard,
+  Remote,
   SessionExpired,
+  Surface,
 } from "../contracts/src/hosts.ts";
 import { TodoId } from "../contracts/src/ids.ts";
 import type { UserId } from "../contracts/src/presence.ts";
 import { TodoLocked, Unauthorized } from "../contracts/src/rpc.ts";
 import { TodoNotFound } from "../contracts/src/todos.ts";
 import { LOCKED, NOBODY, SEEDED, UNKNOWN, type Line } from "./calls.ts";
+
+/** What a handler sees of the RPC it answers, which the Rust engine reads from `RpcContext`. */
+const view = (rpc: Rpc.AnyWithProps) =>
+  Effect.succeed({
+    remote: Context.get(rpc.annotations, Remote),
+    surface: Option.getOrNull(Context.getOption(rpc.annotations, Surface)),
+    middleware: [...rpc.middlewares].map((middleware) => middleware.key),
+  });
 
 const engine = {
   "engine.install": ({ id }: { readonly id: TodoId }) =>
@@ -47,15 +59,28 @@ const engine = {
       playing: { id: "1.21.4", stable: true },
     }),
   "engine.whois": (user: UserId) => Effect.succeed(user === NOBODY ? ("nobody" as UserId) : user),
+  "engine.remote": (_: void, { rpc }: { readonly rpc: Rpc.AnyWithProps }) => view(rpc),
+  "engine.local": (_: void, { rpc }: { readonly rpc: Rpc.AnyWithProps }) => view(rpc),
 } satisfies Parameters<typeof EngineRpcs.toLayer>[0];
 
 const Handlers = Layer.mergeAll(
-  CoreRpcs.toLayer({ ...engine, "core.status": () => Effect.succeed("serving") }),
+  CoreRpcs.toLayer({
+    ...engine,
+    "core.status": () => Effect.succeed("serving"),
+    "core.audit": (_, { rpc }) => view(rpc),
+  }),
   DesktopRpcs.toLayer({ ...engine, "desktop.focus": () => Effect.void }),
   Layer.succeed(CoreAuth)(
     CoreAuth.of((effect, { headers }) =>
       headers["x-user"] === undefined
         ? Effect.fail(new Unauthorized({ reason: "no user" }))
+        : effect,
+    ),
+  ),
+  Layer.succeed(Audited)(
+    Audited.of((effect, { headers }) =>
+      headers["x-audit"] === undefined
+        ? Effect.fail(new AuditDenied({ reason: "no audit" }))
         : effect,
     ),
   ),
@@ -69,7 +94,7 @@ const Handlers = Layer.mergeAll(
 );
 
 const Failure = Schema.toCodecJson(
-  Schema.Union([TodoNotFound, TodoLocked, Unauthorized, SessionExpired]),
+  Schema.Union([TodoNotFound, TodoLocked, Unauthorized, SessionExpired, AuditDenied]),
 );
 
 const failureOf = (cause: Cause.Cause<unknown>) => {
@@ -127,6 +152,13 @@ export const runHostCalls = (port: number): Promise<Array<Line>> =>
         unary("core-install-unknown", signedIn(core["engine.install"]({ id: id(UNKNOWN) }))),
         unary("core-install-anonymous", core["engine.install"]({ id: id(SEEDED) })),
         unary("core-status", signedIn(core["core.status"]())),
+        // Its group's middleware runs before its own, as Effect runs a set's last first.
+        unary("core-audit-anonymous", core["core.audit"]()),
+        unary("core-audit-unaudited", signedIn(core["core.audit"]())),
+        unary(
+          "core-audit",
+          RpcClient.withHeaders(signedIn(core["core.audit"]()), { "x-audit": "1" }),
+        ),
         unary("desktop-install", signedIn(desktop["engine.install"]({ id: id(SEEDED) }))),
         unary("desktop-install-locked", signedIn(desktop["engine.install"]({ id: id(LOCKED) }))),
         unary("desktop-install-anonymous", desktop["engine.install"]({ id: id(SEEDED) })),
