@@ -1,22 +1,37 @@
 // A dev browser tab: the same `TauriServices.layer`, with no Tauri in the page, reaches the mock
 // app's Rust through the plugin's dev server, using only what `rsfxTauri()` puts in the page.
 // Anything else on the machine is refused: a socket without the secret, or from another origin.
-// `TauriSocket` reaches the app's openers the same way.
+// `TauriSocket` reaches the app's openers the same way. The app runs on its own dev host, as one
+// of several apps sharing a dev server would.
 import { Effect, FileSystem, Layer } from "effect";
 import { RpcClient, RpcSerialization } from "effect/rpc";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { runInThisContext } from "node:vm";
 import { afterAll, beforeAll, expect, it } from "vite-plus/test";
 import { ConformanceRpcs } from "../../../../conformance/rpc/contract.ts";
 import { FileUrls, TauriRpcClient, TauriServices, TauriSocket } from "../src/index.ts";
-import { rsfxTauri } from "../src/vite.ts";
+import { devScript, handoffFile, rsfxTauri } from "../src/vite.ts";
 import { type MockApp, startTauri } from "./mockApp.ts";
 
 // Nothing listens here: the dev URL only names the page's origin, and the handoff file.
 const pagePort = 40_000 + Math.floor(Math.random() * 20_000);
-const origin = `http://localhost:${pagePort}`;
+const origin = `http://alice.localhost:${pagePort}`;
+
+/** The script the plugin's dev server gives a page asked for on `host`. */
+const servedTo = (host: string) => {
+  let body = "";
+  rsfxTauri().configureServer({
+    httpServer: { address: () => ({ port: pagePort, address: "127.0.0.1", family: "IPv4" }) },
+    middlewares: {
+      use: (path, handle) =>
+        path === devScript &&
+        handle({ headers: { host } }, { setHeader: () => {}, end: (script) => (body = script) }),
+    },
+  });
+  return body;
+};
 
 const NodeWebSocket = globalThis.WebSocket;
 
@@ -33,11 +48,7 @@ let root = "";
 beforeAll(async () => {
   tauri = await startTauri({ ipc: false, devUrl: `${origin}/` });
   root = mkdtempSync(join(tmpdir(), "rsfx-tauri-dev-"));
-  const address = { port: pagePort, address: "127.0.0.1", family: "IPv4" };
-  const tags = rsfxTauri().transformIndexHtml("", {
-    server: { httpServer: { address: () => address } },
-  });
-  for (const tag of tags) runInThisContext(tag.children);
+  runInThisContext(servedTo(`alice.localhost:${pagePort}`));
   globalThis.WebSocket = socketFrom(origin);
 }, 300_000);
 
@@ -45,6 +56,7 @@ afterAll(() => {
   tauri?.stop();
   globalThis.WebSocket = NodeWebSocket;
   rmSync(root, { recursive: true, force: true });
+  rmSync(dirname(handoffFile("alice.localhost", pagePort)), { recursive: true, force: true });
 });
 
 it("gives a dev browser tab the window's services", async () => {
@@ -91,12 +103,28 @@ it("refuses a socket without the secret, or from another origin", async () => {
   expect(
     await Promise.all([
       opens(url, origin),
+      opens(url, `http://bob.localhost:${pagePort}`),
       opens(unsigned, origin),
       opens(TauriRpcClient.devSocketUrl("platform", { ...dev, secret: "guess" }), origin),
       opens(url, "https://evil.example"),
-      opens(url, `http://localhost:${pagePort + 1}`),
+      opens(url, `http://alice.localhost:${pagePort + 1}`),
     ]),
-  ).toEqual([true, false, false, false, false]);
+  ).toEqual([true, true, false, false, false, false]);
+});
+
+it("gives each page the secret of the app on its host", () => {
+  const bob = handoffFile("bob.localhost", pagePort);
+  mkdirSync(dirname(bob), { recursive: true });
+  writeFileSync(bob, JSON.stringify({ port: 1, secret: "bob's" }));
+  try {
+    const alice = globalThis.__RSFX_DEV__?.secret;
+    expect(alice).toMatch(/^[0-9a-f]{48}$/);
+    expect(servedTo(`alice.localhost:${pagePort}`)).toContain(alice);
+    expect(servedTo(`bob.localhost:${pagePort}`)).toContain("bob's");
+    expect(servedTo(`carol.localhost:${pagePort}`)).toBe("");
+  } finally {
+    rmSync(bob);
+  }
 });
 
 it("gives a dev browser tab the app's sockets", async () => {

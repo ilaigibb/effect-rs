@@ -4,9 +4,9 @@
 //! protocol.
 //!
 //! Browsers apply no CORS to websockets, and these services read files, so a connection needs
-//! the dev page's exact origin and a secret made fresh each run. The secret reaches the tab
-//! through the dev server that serves the page: this writes it to [`handoff_file`], and
-//! `@rsfx/platform-tauri/vite` puts it in the page.
+//! a dev page's origin and a secret made fresh each run. The secret reaches the tab through the
+//! dev server that serves the page: this writes it to [`handoff_file`], and
+//! `@rsfx/platform-tauri/vite` puts it in the pages served on the dev URL's host.
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -24,15 +24,25 @@ use crate::services::file_server;
 use crate::tauri_rpc_server::annotations;
 use crate::tauri_socket::{Opened, Openers};
 
-/// Where the secret for the dev page on `page_port` waits for the Vite plugin, which reads the
-/// same path: `rsfx-dev/<page port>.json` in a folder only this user can read, the runtime
-/// folder on Linux, else the temp folder (per user on Windows and macOS).
-pub fn handoff_file(page_port: u16) -> PathBuf {
+/// Where the secret for the dev pages on `host` and `page_port` waits for the Vite plugin, which
+/// reads the same path: `rsfx-dev/<page port>/<host>.json` in a folder only this user can read,
+/// the runtime folder on Linux, else the temp folder (per user on Windows and macOS). Keyed by
+/// host, so apps with their own dev hosts (`alice.localhost`, `bob.localhost`) share a dev server.
+pub fn handoff_file(host: &str, page_port: u16) -> PathBuf {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| cfg!(unix) && !dir.is_empty());
+    // As the Vite plugin spells it: an IPv6 host's colons cannot be in a Windows file name.
+    let host: String = host
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | '0'..='9' | '.' | '-' => c,
+            _ => '_',
+        })
+        .collect();
     runtime
         .map_or_else(std::env::temp_dir, PathBuf::from)
         .join("rsfx-dev")
-        .join(format!("{page_port}.json"))
+        .join(page_port.to_string())
+        .join(format!("{host}.json"))
 }
 
 /// Writes the handoff readable by this user alone.
@@ -56,7 +66,7 @@ fn write_handoff(file: &std::path::Path, handoff: &str) -> std::io::Result<()> {
 #[derive(Clone)]
 pub(crate) struct DevServer {
     port: u16,
-    origin: String,
+    dev_url: Url,
     secret: String,
 }
 
@@ -66,7 +76,7 @@ impl DevServer {
         getrandom::fill(&mut bytes).expect("the OS gives random bytes");
         Self {
             port,
-            origin: dev_url.origin().ascii_serialization(),
+            dev_url: dev_url.clone(),
             secret: bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
         }
     }
@@ -92,8 +102,9 @@ impl DevServer {
         (app, platform): (RpcServer, RpcServer),
         openers: Arc<Openers>,
     ) {
-        if let Some(page_port) = dev_url.port_or_known_default() {
-            let file = handoff_file(page_port);
+        if let (Some(host), Some(page_port)) = (dev_url.host_str(), dev_url.port_or_known_default())
+        {
+            let file = handoff_file(host, page_port);
             let handoff = serde_json::json!({ "port": self.port, "secret": self.secret });
             if let Err(error) = write_handoff(&file, &handoff.to_string()) {
                 eprintln!(
@@ -146,18 +157,32 @@ impl DevServer {
         }
     }
 
-    /// A websocket from the dev page: its `Origin`, and the run's secret in `?secret=`.
+    /// A websocket from a dev page: its `Origin`, and the run's secret in `?secret=`.
     fn allowed(&self, request: &Request<Body>) -> bool {
         let origin = request
             .headers()
             .get(header::ORIGIN)
-            .is_some_and(|origin| origin.as_bytes() == self.origin.as_bytes());
+            .and_then(|origin| origin.to_str().ok())
+            .and_then(|origin| Url::parse(origin).ok())
+            .is_some_and(|origin| self.is_dev_page(&origin));
         let secret = request.uri().query().is_some_and(|query| {
             query
                 .split('&')
                 .any(|pair| pair.strip_prefix("secret=") == Some(self.secret.as_str()))
         });
         origin && secret
+    }
+
+    /// The dev URL's origin, or another `*.localhost` on its port: browsers resolve those to this
+    /// machine, so the page came from the same dev server, under the name a tab chose.
+    fn is_dev_page(&self, origin: &Url) -> bool {
+        let dev = &self.dev_url;
+        origin.origin() == dev.origin()
+            || (origin.scheme() == dev.scheme()
+                && origin.port_or_known_default() == dev.port_or_known_default()
+                && origin
+                    .host_str()
+                    .is_some_and(|host| host.ends_with(".localhost")))
     }
 }
 
@@ -278,6 +303,8 @@ mod tests {
         let good = format!("/platform?secret={secret}");
 
         assert!(upgrade(port, &good, page).await.contains("101"));
+        let named = Some("http://alice.localhost:1420");
+        assert!(upgrade(port, &good, named).await.contains("101"));
         assert!(upgrade(port, "/platform", page).await.contains("403"));
         assert!(
             upgrade(port, "/platform?secret=wrong", page)
@@ -294,6 +321,23 @@ mod tests {
                 .await
                 .contains("403")
         );
+        for origin in [
+            "http://alice.localhost:1421",
+            "https://alice.localhost:1420",
+            "http://alice.localhost.evil.example:1420",
+            "http://localhost.evil.example:1420",
+        ] {
+            assert!(upgrade(port, &good, Some(origin)).await.contains("403"));
+        }
         assert!(upgrade(port, &good, None).await.contains("403"));
+    }
+
+    #[test]
+    fn apps_on_one_dev_server_hand_off_apart() {
+        let alice = handoff_file("alice.localhost", 1420);
+        assert_ne!(alice, handoff_file("bob.localhost", 1420));
+        assert_ne!(alice, handoff_file("alice.localhost", 1421));
+        assert!(alice.ends_with("1420/alice.localhost.json"));
+        assert!(handoff_file("[::1]", 1420).ends_with("1420/___1_.json"));
     }
 }
