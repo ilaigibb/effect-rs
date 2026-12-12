@@ -8,3 +8,4 @@ export {
   type ExportJson,
 } from "./document.ts";
 export { loadModule, type LoadOptions } from "./load.ts";
+export { generate, packageName, watch } from "./rust.ts";

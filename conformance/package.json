@@ -10,6 +10,7 @@
     "@effect/sql-sqlite-node": "4.2.0",
     "@rsfx/codegen": "workspace:*",
     "@rsfx/vitest": "workspace:*",
-    "effect": "4.2.0"
+    "effect": "4.2.0",
+    "typescript": "7.0.2"
   }
 }

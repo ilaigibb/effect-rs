@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Build-time half of `rsfx::import!`: generates and caches Rust for TypeScript contracts."
+description = "Build-time half of `rsfx::import!`, which generates Rust for TypeScript contracts, and the Rust half of TypeScript importing a crate."
 # src/lib.rs includes rsfx-macros' scanner, which moves to a shared crate when rsfx is published.
 publish = false
 # Reaches into rsfx-macros' source, which the package does not carry.
@@ -17,3 +17,13 @@ exclude = ["tests/module_names.rs"]
 rsfx = { workspace = true, features = ["codegen"] }
 serde.workspace = true
 serde_json.workspace = true
+# Reads a crate's source for the types TypeScript imports. Only `@rsfx/codegen`'s program for a
+# crate turns it on, in its own target folder, so an app's build never compiles it.
+syn = { version = "3", optional = true, default-features = false, features = ["full", "parsing"] }
+
+[features]
+typescript = ["dep:syn"]
+
+[[test]]
+name = "typescript"
+required-features = ["typescript"]

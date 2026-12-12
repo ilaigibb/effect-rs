@@ -1,14 +1,14 @@
 // One engine served by two hosts, as Amberite's App and Core serve one engine. Each host's group
 // merges the engine's RPCs with its own and adds middleware and annotations of its own, so the
 // engine's RPCs are shared and only their middleware and annotations differ. The engine also
-// answers with types whose home is Rust, from two crates (`./presence.ts`, `./catalog.ts`), as
+// answers with types whose home is Rust, from two crates (`presence`, `catalog`), as
 // Amberite's engine answers with Modrinth's.
 import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
-import { GameVersion } from "./catalog.ts";
+import { GameVersion } from "catalog";
 import { TodoId } from "./ids.ts";
 import { UserId, UserStatus } from "./presence.ts";
 import { TodoLocked, Unauthorized } from "./rpc.ts";

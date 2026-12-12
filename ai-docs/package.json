@@ -8,7 +8,7 @@
     "./hosts": "./src/20_rpc-server/03_hosts.ts"
   },
   "scripts": {
-    "check": "tsc -p ."
+    "check": "rsfx-codegen rust && tsc -p ."
   },
   "dependencies": {
     "@effect/platform-node": "4.2.0",
@@ -19,6 +19,7 @@
     "effect": "4.2.0"
   },
   "devDependencies": {
+    "@rsfx/codegen": "workspace:*",
     "@types/node": "26.6.11",
     "typescript": "7.0.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",

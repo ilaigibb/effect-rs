@@ -11,10 +11,12 @@ const source = join(root, "ai-docs", "src");
 const guideFileName = "LLMS.md";
 const check = process.argv.includes("--check");
 
-// Each `.rs` example is an `[[example]]` of one of these crates, so `cargo check --all-targets`
-// compiles it. The Tauri guide's examples build in the Tauri workspace, which has Tauri.
+// Each `.rs` example is an `[[example]]`, a test or the library of one of these crates, so
+// `cargo check --all-targets` compiles it. The Tauri guide's examples build in the Tauri
+// workspace, which has Tauri.
 const exampleManifests = [
   "ai-docs/Cargo.toml",
+  "ai-docs/src/11_schema/fixtures/presence/Cargo.toml",
   "packages/platform/tauri/sample/src-tauri/Cargo.toml",
 ];
 

@@ -8,5 +8,3 @@ publish.workspace = true
 rsfx.workspace = true
 serde.workspace = true
 
-[dev-dependencies]
-rsfx = { workspace = true, features = ["typescript"] }

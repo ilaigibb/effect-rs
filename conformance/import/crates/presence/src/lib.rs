@@ -1,20 +1,12 @@
 //! Types whose home is Rust, as a crate kept close to its upstream holds them. TypeScript imports
-//! them from `contracts/src/presence.ts`, which `tests/typescript.rs` writes.
+//! the crate as the package `presence`, which `rsfx-codegen rust` writes.
 
-use rsfx::schema::{DateTimeUtc, Schema};
+pub mod status;
+
+use rsfx::schema::Schema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Schema, Serialize, Deserialize)]
-#[serde(transparent)]
-#[schema(check(is_pattern("^[0-9A-Za-z]{8}$")))]
-pub struct UserId(pub String);
-
-#[derive(Clone, Debug, PartialEq, Schema, Serialize, Deserialize)]
-pub struct UserStatus {
-    pub user_id: UserId,
-    pub profile_name: Option<String>,
-    pub last_update: DateTimeUtc,
-}
+pub use status::{UserId, UserStatus};
 
 #[derive(Clone, Debug, PartialEq, Schema, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

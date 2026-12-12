@@ -3,12 +3,12 @@
 //
 //   rsfx-codegen import <package dir ...>       describe contract packages for `rsfx::import!`
 //   rsfx-codegen roundtrip                      Effect's half of `rsfx::testing::roundtrip`, stdin to stdout
-//   rsfx-codegen typescript [crate]             TypeScript for a Rust schema export, stdin to stdout
+//   rsfx-codegen rust [--watch]                 a package for each Rust crate this project imports
 
 import { readFileSync } from "node:fs";
-import { toTypeScript, type ExportJson } from "./document.ts";
 import { importPackages } from "./import.ts";
 import { roundtrip, type Request } from "./roundtrip.ts";
+import { generate, watch } from "./rust.ts";
 
 const [command, ...args] = process.argv.slice(2);
 
@@ -25,13 +25,14 @@ async function main(): Promise<void> {
       process.stdout.write(JSON.stringify(await roundtrip(request)));
       return;
     }
-    case "typescript": {
-      const json = JSON.parse(readFileSync(0, "utf8")) as ExportJson;
-      process.stdout.write(toTypeScript(json, args[0]));
+    case "rust": {
+      if (args.includes("--watch")) return watch(process.cwd(), (line) => console.error(line));
+      const names = await generate(process.cwd());
+      console.error(`rsfx: ${names.length === 0 ? "no crates imported" : names.join(", ")}`);
       return;
     }
     default:
-      throw new Error("usage: rsfx-codegen <import|roundtrip|typescript> ...");
+      throw new Error("usage: rsfx-codegen <import|roundtrip|rust> ...");
   }
 }
 
