@@ -55,7 +55,9 @@ pub fn scan(root: &Path, features: HashSet<String>) -> Result<Exports, String> {
 fn main_rs(exports: &Exports, krate: &str) -> String {
     let mut code = String::from("fn main() {\n    let export = ::rsfx::schema::Export::new()");
     for (name, path) in &exports.types {
-        code.push_str(&format!("\n        .schema::<::{krate}::{path}>({name:?})"));
+        code.push_str(&format!(
+            "\n        .schema_at::<::{krate}::{path}>({name:?}, {path:?})"
+        ));
     }
     let modules = serde_json::to_string(&exports.modules).expect("names serialize");
     let files = serde_json::to_string(&exports.files).expect("paths serialize");

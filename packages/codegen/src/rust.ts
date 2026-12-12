@@ -468,7 +468,7 @@ function sourceHash(workspace: Workspace, crate: Crate, outside: ReadonlyArray<s
 }
 
 /** Changes whenever the program or the package it writes changes shape. */
-const GENERATOR_VERSION = "2";
+const GENERATOR_VERSION = "3";
 
 function rustFiles(directory: string): Array<string> {
   return readdirSync(directory, { withFileTypes: true })

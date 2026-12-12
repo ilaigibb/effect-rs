@@ -280,6 +280,8 @@ pub struct Export {
     builder: DocumentBuilder,
     names: Vec<String>,
     representations: Vec<Representation>,
+    /// Each type's path where it is defined, as `type_name` gives it, and the public one.
+    public_paths: HashMap<&'static str, String>,
 }
 
 impl Export {
@@ -296,12 +298,43 @@ impl Export {
         self
     }
 
+    /// [`Export::schema`] for a type that code names at `path` in its crate, such as `Plan` for a
+    /// type defined in a private module and re-exported from the root. Its mark, wherever it is
+    /// held, is that path, not the one `type_name` gives.
+    pub fn schema_at<T: Schema + ?Sized>(mut self, name: &str, path: &str) -> Self {
+        let defined = std::any::type_name::<T>();
+        let krate = defined.split("::").next().unwrap_or(defined);
+        let public = format!("{krate}::{path}");
+        if defined != public {
+            let shortest = self
+                .public_paths
+                .entry(defined)
+                .or_insert_with(|| public.clone());
+            if public.len() < shortest.len() {
+                *shortest = public;
+            }
+        }
+        self.schema::<T>(name)
+    }
+
     /// `{ names, representations, references }`: an Effect `MultiDocument` with root names.
     pub fn to_json(&self) -> Value {
+        let mut references = self.builder.references.clone();
+        for node in references.values_mut() {
+            let mark = node
+                .annotations_mut()
+                .and_then(Option::as_mut)
+                .and_then(|annotations| annotations.get_mut(representation::RUST_TYPE));
+            if let Some(mark) = mark
+                && let Some(public) = mark.as_str().and_then(|path| self.public_paths.get(path))
+            {
+                *mark = public.as_str().into();
+            }
+        }
         serde_json::json!({
             "names": self.names,
             "representations": self.representations,
-            "references": self.builder.references,
+            "references": references,
         })
     }
 
