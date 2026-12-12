@@ -477,7 +477,7 @@ describe("a typo or a missing dependency fails at the import line", () => {
     ["unknown_name", "`Todos` is not exported by `@acme/contracts/todos`; its exports are"],
     [
       "unknown_subpath",
-      "`@acme/contracts` has no export `./users`; its exports are ., ./hosts, ./ids, ./presence, ./todos. Fix:",
+      "`@acme/contracts` has no export `./users`; its exports are ., ./hosts, ./ids, ./presence, ./strict, ./todos. Fix:",
     ],
     [
       "no_typescript",
