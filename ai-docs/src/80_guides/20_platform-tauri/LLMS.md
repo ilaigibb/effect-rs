@@ -55,9 +55,10 @@ These guide examples use the sample app's contract, `SampleRpcs`.
 use std::time::Duration;
 
 use futures_util::stream;
-use rsfx::import;
-use rsfx::persistence::BackingPersistence;
+use rsfx::persistence::{BackingPersistence, Persistable, Persistence, PrimaryKey};
+use rsfx::request_resolver::persisted;
 use rsfx::rpc::{RpcContext, RpcServer};
+use rsfx::{Exit, import};
 use rsfx_platform_tauri::{CallerWindow, SocketRequest};
 
 import!({ SampleRpcs } from "@rsfx/platform-tauri-sample/contract");
@@ -89,21 +90,49 @@ fn server() -> RpcServer {
         .expect("a handler for each of SampleRpcs")
 }
 
-/// The app's own Rust filling the page's cache: the entry `TauriPersistence` reads for
-/// `new GetProject({ id })`, the `Exit` as Effect stores it.
-fn remember_title(cache: &BackingPersistence, id: &str, title: &str) {
-    let found = rsfx::Exit::<String, String>::succeed(title.to_owned());
-    let projects = cache.make("projects");
-    let ttl = Some(Duration::from_secs(300));
+/// The page's `GetProject`, keyed as its `Persistable.Class` is, so both sides share entries.
+#[derive(Clone)]
+struct GetProject {
+    id: String,
+}
+
+impl PrimaryKey for GetProject {
+    fn primary_key(&self) -> String {
+        format!("GetProject:{}", self.id)
+    }
+}
+
+impl Persistable for GetProject {
+    // The project's title. Any serde type whose JSON matches the page's schema works.
+    type Success = String;
+    type Error = String;
+}
+
+/// The app's own Rust looking up projects through the page's cache: what either side fetched in
+/// the last 5 minutes answers without asking again.
+async fn project_titles(cache: &BackingPersistence, ids: Vec<String>) -> Vec<Exit<String, String>> {
+    let projects = persisted(
+        // Asks Modrinth, in a real app: one call for every request the store can't answer.
+        |batch: Vec<GetProject>| async move {
+            let titles = batch
+                .into_iter()
+                .map(|GetProject { id }| format!("Project {id}"));
+            titles.map(Exit::succeed).collect()
+        },
+        &Persistence::new(cache.clone()),
+        "projects",
+        // Per result: zero would keep it out of the store, such as a network error.
+        |_, _| Some(Duration::from_secs(300)),
+    );
     projects
-        .set_exit(format!("GetProject:{id}"), &found, ttl)
-        .expect("a String encodes");
+        .run_all(ids.into_iter().map(|id| GetProject { id }).collect())
+        .await
 }
 
 fn main() {
     // The stores behind the page's `TauriPersistence`. Keep a clone for the app's own Rust.
     let cache = BackingPersistence::memory();
-    remember_title(&cache, "AANobbMI", "Sodium");
+    tauri::async_runtime::block_on(project_titles(&cache, vec!["AANobbMI".into()]));
     // `rsfx_platform_tauri::init(server())` with the defaults, or the `Builder` to change them.
     let rsfx = rsfx_platform_tauri::Builder::new(server())
         .persistence(cache)
@@ -220,7 +249,8 @@ export const exampleCom = TauriSocket.layerNet({ host: "example.com", port: 443 
 `TauriPersistence.layerMemory` is Effect's `Persistence` with its stores in the app's Rust
 memory, not the page's. `RequestResolver.persisted` works on it unchanged, the cache outlives
 the webview (an app that destroys it on minimize finds its answers when it opens again), and
-the app's Rust reads and writes the same entries by store id and primary key. Entries expire on
+the app's Rust reads and writes the same entries by store id and primary key, through
+`rsfx::persistence::Persistence` and `rsfx::request_resolver::persisted`. Entries expire on
 the page's `Clock`. Nothing is written to disk.
 
 ```ts
@@ -229,7 +259,7 @@ import { Effect, RequestResolver, Schema } from "effect";
 import { Persistable } from "effect/persistence";
 
 class GetProject extends Persistable.Class<{ payload: { id: string } }>()("GetProject", {
-  // The key Rust uses too: `store.get_exit("GetProject:AANobbMI")` in the store "projects".
+  // The key Rust's `PrimaryKey` for its `GetProject` gives too.
   primaryKey: ({ id }) => `GetProject:${id}`,
   // The project's title.
   success: Schema.String,

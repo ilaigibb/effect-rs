@@ -4,7 +4,8 @@
  * `TauriPersistence.layerMemory` is Effect's `Persistence` with its stores in the app's Rust
  * memory, not the page's. `RequestResolver.persisted` works on it unchanged, the cache outlives
  * the webview (an app that destroys it on minimize finds its answers when it opens again), and
- * the app's Rust reads and writes the same entries by store id and primary key. Entries expire on
+ * the app's Rust reads and writes the same entries by store id and primary key, through
+ * `rsfx::persistence::Persistence` and `rsfx::request_resolver::persisted`. Entries expire on
  * the page's `Clock`. Nothing is written to disk.
  */
 import { TauriPersistence } from "@rsfx/platform-tauri";
@@ -12,7 +13,7 @@ import { Effect, RequestResolver, Schema } from "effect";
 import { Persistable } from "effect/persistence";
 
 class GetProject extends Persistable.Class<{ payload: { id: string } }>()("GetProject", {
-  // The key Rust uses too: `store.get_exit("GetProject:AANobbMI")` in the store "projects".
+  // The key Rust's `PrimaryKey` for its `GetProject` gives too.
   primaryKey: ({ id }) => `GetProject:${id}`,
   // The project's title.
   success: Schema.String,

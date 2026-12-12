@@ -4,7 +4,7 @@
 //! Mirrors the `effect` package. The root holds [`Exit`] and [`Cause`] with Effect's wire
 //! encoding, [`Redacted`], [`Scope`], fibers that wait for their cleanup when interrupted,
 //! [`schema`] with Effect's JSON rules, [`json`] written as JavaScript writes it, and [`tracer`]
-//! spans, [`persistence`]'s stores, [`reactivity`]'s invalidation, and [`SubscriptionRef`] and
+//! spans, [`persistence`]'s stores and [`request_resolver::persisted`], [`reactivity`]'s invalidation, and [`SubscriptionRef`] and
 //! [`LiveMap`], which publish their changes. Each subpath that needs more crates is a module behind
 //! a feature: `rpc`, `socket`, `http`, `http_api`, `sql`.
 
@@ -37,6 +37,7 @@ mod live_map;
 pub mod persistence;
 pub mod reactivity;
 mod redacted;
+pub mod request_resolver;
 mod runtime;
 pub mod schema;
 mod scope;

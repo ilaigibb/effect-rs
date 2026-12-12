@@ -9,9 +9,9 @@
 //!   `{"callback":C,"index":I,"message":..}` per message the plugin sends on a channel, which is
 //!   what Tauri evaluates in the webview, or `"raw":[..]` for raw bytes.
 //!
-//! `{"id":N,"persistence":{"op":"getExit"|"setExit","store":..,"key":..,"value"|"error":..,"ttl":ms}}`
-//! reads or writes an `Exit` in the plugin's `BackingPersistence` from Rust, as the app's own code
-//! would.
+//! `{"id":N,"persistence":{"op":"getExit"|"setExit","store":..,"key":id,"value"|"error":..,"ttl":ms}}`
+//! reads or writes the `Exit` of `GetProject` `id` through `rsfx::persistence::Persistence`, over
+//! the plugin's `BackingPersistence`, as the app's own code would.
 //!
 //! `TauriSocket.make("conformance/rpc")` reaches the same server over ndjson, and `makeNet`
 //! reaches the one `host:port` in `RSFX_NET`.
@@ -30,7 +30,7 @@ use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rsfx::persistence::BackingPersistence;
+use rsfx::persistence::{BackingPersistence, Persistable, Persistence, PrimaryKey};
 use rsfx::rpc::{RpcSerialization, RpcServerOptions, serve_socket};
 use rsfx::socket::Socket;
 use rsfx::{Exit, Reason};
@@ -44,6 +44,20 @@ use tauri::utils::acl::resolved::Resolved;
 use tauri::utils::platform::Target;
 use tauri::webview::InvokeRequest;
 use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+/// The test's request, keyed as its `Persistable.Class` is: `GetProject:<id>`.
+struct GetProject(String);
+
+impl PrimaryKey for GetProject {
+    fn primary_key(&self) -> String {
+        format!("GetProject:{}", self.0)
+    }
+}
+
+impl Persistable for GetProject {
+    type Success = Value;
+    type Error = Value;
+}
 
 fn print(line: Value) {
     let mut out = std::io::stdout().lock();
@@ -170,29 +184,32 @@ fn main() {
         }
         let id = request["id"].clone();
         if let Some(command) = request.get("persistence") {
-            let store = persistence.make(command["store"].as_str().unwrap_or_default());
-            let key = command["key"].as_str().unwrap_or_default();
-            // Through Rust's own `Exit` codecs, so the test sees what Rust encodes and decodes.
+            let ttl = command["ttl"].as_u64().map(Duration::from_millis);
+            let store = Persistence::new(persistence.clone()).make(
+                command["store"].as_str().unwrap_or_default(),
+                move |_, _| ttl,
+            );
+            let key = GetProject(command["key"].as_str().unwrap_or_default().to_owned());
+            // Through Rust's own `Persistence`, so the test sees the keys and `Exit`s Rust writes
+            // and reads.
             let ok = match command["op"].as_str() {
                 Some("setExit") => {
-                    let exit: Exit<Value, Value> = match command.get("error") {
+                    let exit = match command.get("error") {
                         Some(error) => Exit::fail(error.clone()),
                         None => Exit::succeed(command["value"].clone()),
                     };
-                    let ttl = command["ttl"].as_u64().map(Duration::from_millis);
-                    store.set_exit(key, &exit, ttl).expect("JSON encodes");
+                    store.set(&key, &exit).expect("JSON encodes");
                     Value::Null
                 }
-                _ => match store.get_exit::<Value, Value>(key) {
-                    Ok(Some(exit)) => match exit.into_result() {
+                _ => match store.get(&key) {
+                    Some(exit) => match exit.into_result() {
                         Ok(value) => json!({ "value": value }),
                         Err(cause) => match cause.squash() {
                             Reason::Fail { error } => json!({ "error": error }),
                             other => json!({ "other": format!("{other:?}") }),
                         },
                     },
-                    Ok(None) => Value::Null,
-                    Err(error) => json!({ "undecodable": error.to_string() }),
+                    None => Value::Null,
                 },
             };
             print(json!({ "id": id, "ok": ok }));
