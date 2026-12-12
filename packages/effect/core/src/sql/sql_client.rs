@@ -1,7 +1,8 @@
-//! `effect/sql/SqlClient` on a sqlx pool: every statement is a span in the caller's trace, and a
-//! transaction that is interrupted has rolled back by the time the interrupt completes.
+//! `effect/sql/SqlClient` on a sqlx pool: every statement is a span in the caller's trace, a
+//! transaction that is interrupted has rolled back by the time the interrupt completes, and
+//! reactive queries run again when a write invalidates their keys.
 
-use std::fmt;
+use std::fmt::{self, Display};
 use std::sync::Arc;
 
 use futures_core::future::BoxFuture;
@@ -12,6 +13,7 @@ use sqlx_core::sql_str::{SqlSafeStr, SqlStr};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tracing::Instrument;
 
+use crate::reactivity::{Reactive, Reactivity};
 use crate::sql::SqlError;
 use crate::sql::statement::{self, Dialect, Step};
 
@@ -23,6 +25,7 @@ use crate::sql::statement::{self, Dialect, Step};
 pub struct SqlClient<DB: Dialect> {
     pool: Pool<DB>,
     begin: SqlStr,
+    reactivity: Reactivity,
     /// Shared by clones, so a clone is the same client.
     identity: Arc<()>,
 }
@@ -38,6 +41,7 @@ impl<DB: Dialect> SqlClient<DB> {
         Self {
             pool,
             begin: "BEGIN".into_sql_str(),
+            reactivity: Reactivity::new(),
             identity: Arc::new(()),
         }
     }
@@ -66,6 +70,41 @@ impl<DB: Dialect> SqlClient<DB> {
     /// The pool underneath. Queries run on it directly have no spans.
     pub fn pool(&self) -> &Pool<DB> {
         &self.pool
+    }
+
+    /// Shares `reactivity` with the rest of the app, as Effect's client takes the app's
+    /// `Reactivity` layer. Each client otherwise has its own.
+    pub fn with_reactivity(mut self, reactivity: Reactivity) -> Self {
+        self.reactivity = reactivity;
+        self
+    }
+
+    /// The [`Reactivity`] writes invalidate keys on. Inside [`with_transaction`], invalidations
+    /// wait for the commit and are dropped on rollback.
+    ///
+    /// [`with_transaction`]: SqlClient::with_transaction
+    pub fn reactivity(&self) -> &Reactivity {
+        &self.reactivity
+    }
+
+    /// Runs `query` now and again after each invalidation of any of `keys`, streaming every
+    /// result, as Effect's `sql.reactive`. Serve it from a stream RPC and the caller gets the
+    /// result now, then every new one. See [`Reactivity::stream`].
+    ///
+    /// ```ignore
+    /// let todos = sql.clone();
+    /// sql.reactive(["todos"], move || list_todos(todos.clone()))
+    /// ```
+    pub fn reactive<F, Fut, A, E>(
+        &self,
+        keys: impl IntoIterator<Item: Display>,
+        query: F,
+    ) -> Reactive<F, Fut>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<A, E>>,
+    {
+        self.reactivity.stream(keys, query)
     }
 
     /// Runs `body` in a transaction, as Effect's `withTransaction`: it commits when `body` returns
@@ -113,9 +152,11 @@ impl<DB: Dialect> SqlClient<DB> {
                 }
             };
             let id = self.id();
+            let reactivity = self.reactivity.clone();
             let body = async move {
                 let mut transaction = Transaction { connection };
-                let exit = IN_TRANSACTION.scope(id, body(&mut transaction)).await;
+                let body = IN_TRANSACTION.scope(id, body(&mut transaction));
+                let (exit, invalidated) = reactivity.defer(body).await;
                 let inner = transaction
                     .connection
                     .take()
@@ -124,6 +165,7 @@ impl<DB: Dialect> SqlClient<DB> {
                     match exit {
                         Ok(value) => {
                             control::<DB, _>("COMMIT", inner.commit()).await?;
+                            reactivity.invalidate(invalidated);
                             Ok(value)
                         }
                         Err(error) => {
@@ -184,6 +226,7 @@ impl<DB: Dialect> Clone for SqlClient<DB> {
         Self {
             pool: self.pool.clone(),
             begin: self.begin.clone(),
+            reactivity: self.reactivity.clone(),
             identity: Arc::clone(&self.identity),
         }
     }
