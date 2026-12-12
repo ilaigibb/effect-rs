@@ -38,10 +38,22 @@ export interface MockApp {
     args: unknown,
     headers?: Record<string, string>,
   ) => Promise<unknown>;
+  /** Reads or writes the plugin's `BackingPersistence` from the app's Rust. */
+  readonly persistence: (command: PersistenceCommand) => Promise<unknown>;
   /** Ends every stream the app's `conformance` socket opener opened, from the app's side. */
   readonly cut: () => void;
   readonly stop: () => void;
 }
+
+export type PersistenceCommand =
+  | { readonly op: "get"; readonly store: string; readonly key: string }
+  | {
+      readonly op: "set";
+      readonly store: string;
+      readonly key: string;
+      readonly value: unknown;
+      readonly ttl?: number;
+    };
 
 /**
  * Starts the mock app. With `ipc`, this process's Tauri IPC (`invoke`, `Channel`) reaches the
@@ -88,13 +100,19 @@ export const startTauri = async (options: {
       else call?.reject(line.err);
     });
   });
-  const invoke = (webview: Webview, cmd: string, args: unknown, headers?: Record<string, string>) =>
+  const request = (line: object) =>
     new Promise((resolve, reject) => {
       const id = nextId++;
       pending.set(id, { resolve, reject });
-      // JSON turns a `Channel` into its `__CHANNEL__:<id>` reference, as Tauri's IPC does.
-      const body = args instanceof Uint8Array ? { raw: Array.from(args) } : { args };
-      child.stdin.write(`${JSON.stringify({ id, webview, cmd, headers, ...body })}\n`);
+      child.stdin.write(`${JSON.stringify({ id, ...line })}\n`);
+    });
+  const invoke = (webview: Webview, cmd: string, args: unknown, headers?: Record<string, string>) =>
+    // JSON turns a `Channel` into its `__CHANNEL__:<id>` reference, as Tauri's IPC does.
+    request({
+      webview,
+      cmd,
+      headers,
+      ...(args instanceof Uint8Array ? { raw: Array.from(args) } : { args }),
     });
   if (options.ipc) {
     Object.assign(globalThis, { window: globalThis });
@@ -108,6 +126,7 @@ export const startTauri = async (options: {
   await ready;
   return {
     invoke,
+    persistence: (command) => request({ persistence: command }),
     cut: () => child.stdin.write(`${JSON.stringify({ cut: true })}\n`),
     stop: () => child.kill(),
   };

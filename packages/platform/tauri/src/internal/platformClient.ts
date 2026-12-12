@@ -1,6 +1,6 @@
 import { Context, Effect, Layer, Predicate } from "effect";
 import { RpcClient, type RpcClientError } from "effect/rpc";
-import { type CurrentCarrier, layerProtocol } from "../TauriRpcClient.ts";
+import { carrier, CurrentCarrier, layerProtocol } from "../TauriRpcClient.ts";
 import { TauriRpcs } from "./tauriRpcs.ts";
 
 /** The client of the plugin's platform server, which every service of this package calls. */
@@ -13,6 +13,14 @@ export const layer: Layer.Layer<PlatformClient, RpcClientError.RpcClientError, C
   Layer.effect(PlatformClient)(RpcClient.make(TauriRpcs)).pipe(
     Layer.provide(layerProtocol("platform")),
   );
+
+/** The page's carrier, chosen once. One object, so layers built together share it. */
+export const layerCarrier = Layer.effect(CurrentCarrier)(carrier);
+
+/** The client over the page's carrier, for a layer that stands outside `TauriServices.layer`. */
+export const layerLive: Layer.Layer<PlatformClient, RpcClientError.RpcClientError> = layer.pipe(
+  Layer.provide(layerCarrier),
+);
 
 const isTransportError = (error: unknown): error is RpcClientError.RpcClientError =>
   Predicate.isTagged(error, "RpcClientError");

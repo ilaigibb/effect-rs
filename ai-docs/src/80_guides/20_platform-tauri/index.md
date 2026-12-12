@@ -40,5 +40,10 @@ Tauri's official plugins. The page never calls a Tauri plugin's JavaScript.
 target. It reaches byte streams the app's Rust opens, so the page can talk to a
 server only Rust can reach with a plain `RpcClient`.
 
+`TauriPersistence` is not in the layer either: as with Effect's `Persistence`,
+the app picks where its stores live. `TauriPersistence.layerMemory` keeps them
+in the app's Rust memory, so a cache outlives the webview and the app's Rust
+shares it through the `BackingPersistence` it passes to `Builder::persistence`.
+
 Not yet: mobile, and file watching. Files and HTTP bodies cross as base64 inside
 JSON; only sockets carry raw bytes.

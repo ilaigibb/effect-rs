@@ -318,10 +318,35 @@ const AppRpcs = RpcGroup.make(
   Rpc.make("App.fileUrlBase", { success: Schema.String }),
 );
 
+const Store = { storeId: Schema.String };
+
+// Times are milliseconds on the page's `Clock`, which decides expiry, as Effect's stores do.
+const PersistenceRpcs = RpcGroup.make(
+  Rpc.make("Persistence.getMany", {
+    payload: { ...Store, keys: Schema.Array(Schema.String), now: Schema.Number },
+    success: Schema.Array(Schema.Unknown),
+  }),
+  Rpc.make("Persistence.setMany", {
+    payload: {
+      ...Store,
+      entries: Schema.Array(
+        Schema.Struct({
+          key: Schema.String,
+          value: Schema.Unknown,
+          expires: Schema.NullOr(Schema.Number),
+        }),
+      ),
+    },
+  }),
+  Rpc.make("Persistence.remove", { payload: { ...Store, key: Schema.String } }),
+  Rpc.make("Persistence.clear", { payload: Store }),
+);
+
 export const TauriRpcs = FileSystemRpcs.merge(
   HttpClientRpcs,
   DialogRpcs,
   OpenerRpcs,
   WindowRpcs,
   AppRpcs,
+  PersistenceRpcs,
 );

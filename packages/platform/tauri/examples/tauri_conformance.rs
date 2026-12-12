@@ -9,6 +9,9 @@
 //!   `{"callback":C,"index":I,"message":..}` per message the plugin sends on a channel, which is
 //!   what Tauri evaluates in the webview, or `"raw":[..]` for raw bytes.
 //!
+//! `{"id":N,"persistence":{"op":"get"|"set","store":..,"key":..,"value":..,"ttl":ms}}` reads or
+//! writes the plugin's `BackingPersistence` from Rust, as the app's own code would.
+//!
 //! `TauriSocket.make("conformance/rpc")` reaches the same server over ndjson, and `makeNet`
 //! reaches the one `host:port` in `RSFX_NET`.
 //!
@@ -24,7 +27,9 @@ mod handlers;
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use rsfx::persistence::BackingPersistence;
 use rsfx::rpc::{RpcSerialization, RpcServerOptions, serve_socket};
 use rsfx::socket::Socket;
 use rsfx_platform_tauri::{CallerWindow, SocketRequest};
@@ -117,7 +122,9 @@ fn main() {
             }
         }
     };
+    let persistence = BackingPersistence::memory();
     let plugin = rsfx_platform_tauri::Builder::new(server)
+        .persistence(persistence.clone())
         .socket("conformance", opener)
         .net(std::env::var("RSFX_NET").ok())
         .dev_port(0)
@@ -160,6 +167,20 @@ fn main() {
             continue;
         }
         let id = request["id"].clone();
+        if let Some(command) = request.get("persistence") {
+            let store = persistence.make(command["store"].as_str().unwrap_or_default());
+            let key = command["key"].as_str().unwrap_or_default();
+            let ok = match command["op"].as_str() {
+                Some("set") => {
+                    let ttl = command["ttl"].as_u64().map(Duration::from_millis);
+                    store.set(key, command["value"].clone(), ttl);
+                    Value::Null
+                }
+                _ => store.get(key).unwrap_or(Value::Null),
+            };
+            print(json!({ "id": id, "ok": ok }));
+            continue;
+        }
         let body = match request.get("raw") {
             Some(raw) => InvokeBody::Raw(serde_json::from_value(raw.clone()).expect("bytes")),
             None => InvokeBody::Json(request["args"].clone()),

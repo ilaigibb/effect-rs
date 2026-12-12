@@ -37,6 +37,11 @@ Tauri's official plugins. The page never calls a Tauri plugin's JavaScript.
 target. It reaches byte streams the app's Rust opens, so the page can talk to a
 server only Rust can reach with a plain `RpcClient`.
 
+`TauriPersistence` is not in the layer either: as with Effect's `Persistence`,
+the app picks where its stores live. `TauriPersistence.layerMemory` keeps them
+in the app's Rust memory, so a cache outlives the webview and the app's Rust
+shares it through the `BackingPersistence` it passes to `Builder::persistence`.
+
 Not yet: mobile, and file watching. Files and HTTP bodies cross as base64 inside
 JSON; only sockets carry raw bytes.
 
@@ -51,6 +56,7 @@ use std::time::Duration;
 
 use futures_util::stream;
 use rsfx::import;
+use rsfx::persistence::BackingPersistence;
 use rsfx::rpc::{RpcContext, RpcServer};
 use rsfx_platform_tauri::{CallerWindow, SocketRequest};
 
@@ -83,9 +89,22 @@ fn server() -> RpcServer {
         .expect("a handler for each of SampleRpcs")
 }
 
+/// The app's own Rust filling the page's cache: the entry `TauriPersistence` reads for
+/// `new GetProject({ id })`, the `Exit` as Effect stores it.
+fn remember_title(cache: &BackingPersistence, id: &str, title: &str) {
+    let found = rsfx::Exit::<String, String>::succeed(title.to_owned());
+    let projects = cache.make("projects");
+    let ttl = Some(Duration::from_secs(300));
+    projects.set_exit(format!("GetProject:{id}"), &found, ttl).expect("a String encodes");
+}
+
 fn main() {
+    // The stores behind the page's `TauriPersistence`. Keep a clone for the app's own Rust.
+    let cache = BackingPersistence::memory();
+    remember_title(&cache, "AANobbMI", "Sodium");
     // `rsfx_platform_tauri::init(server())` with the defaults, or the `Builder` to change them.
     let rsfx = rsfx_platform_tauri::Builder::new(server())
+        .persistence(cache)
         // The localhost port that serves a dev browser tab, in debug builds only. 0 picks a free
         // one, which apps sharing one dev server each need.
         .dev_port(1430)
@@ -192,6 +211,36 @@ export const greetCore = Effect.gen(function* () {
 
 // TCP from Rust, as `NodeSocket.layerNet`, to a `host:port` the app lists with `Builder::net`.
 export const exampleCom = TauriSocket.layerNet({ host: "example.com", port: 443 });
+```
+
+## A cache in the app's Rust
+
+`TauriPersistence.layerMemory` is Effect's `Persistence` with its stores in the app's Rust
+memory, not the page's. `RequestResolver.persisted` works on it unchanged, the cache outlives
+the webview (an app that destroys it on minimize finds its answers when it opens again), and
+the app's Rust reads and writes the same entries by store id and primary key. Entries expire on
+the page's `Clock`. Nothing is written to disk.
+
+```ts
+import { TauriPersistence } from "@rsfx/platform-tauri";
+import { Effect, RequestResolver, Schema } from "effect";
+import { Persistable } from "effect/persistence";
+
+class GetProject extends Persistable.Class<{ payload: { id: string } }>()("GetProject", {
+  // The key Rust uses too: `store.get_exit("GetProject:AANobbMI")` in the store "projects".
+  primaryKey: ({ id }) => `GetProject:${id}`,
+  // The project's title.
+  success: Schema.String,
+}) {}
+
+export const getProject = (id: string) =>
+  Effect.gen(function* () {
+    // Asks Modrinth, in a real app. A fresh entry in the store answers without asking.
+    const resolver = yield* RequestResolver.fromFunction<GetProject>(
+      ({ request }) => `Project ${request.id}`,
+    ).pipe(RequestResolver.persisted({ storeId: "projects", timeToLive: () => "5 minutes" }));
+    return yield* Effect.request(new GetProject({ id }), resolver);
+  }).pipe(Effect.scoped, Effect.provide(TauriPersistence.layerMemory));
 ```
 
 ## More examples
