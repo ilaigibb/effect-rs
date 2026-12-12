@@ -1,7 +1,7 @@
 // `TauriPersistence.layerMemory` under real Effect, against the plugin in a mock Tauri app: the
 // stores live in the app's Rust, so a page that connects again finds its entries, the app's Rust
 // shares them, and entries expire on the page's `Clock`.
-import { Effect, Exit, Layer, Schema } from "effect";
+import { Duration, Effect, Exit, Layer, Schema } from "effect";
 import { Persistable, Persistence } from "effect/persistence";
 import { TestClock } from "effect/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -23,10 +23,10 @@ class GetProject extends Persistable.Class<{ payload: { id: string } }>()("GetPr
 }) {}
 
 /** Runs `program` on a connection of its own, closed when it ends, as a page's would be. */
-const page = <A, E>(
-  program: Effect.Effect<A, E, Persistence.Persistence>,
-  layer: Layer.Layer<Persistence.Persistence, unknown> = TauriPersistence.layerMemory,
-) => Effect.runPromise(Effect.provide(program, layer));
+const page = <A, E, R>(program: Effect.Effect<A, E, R>, layer: Layer.Layer<R, unknown>) =>
+  Effect.runPromise(Effect.provide(program, layer));
+
+const memory = TauriPersistence.layerMemory;
 
 const store = (storeId: string) =>
   Effect.flatMap(Persistence.Persistence, (persistence) => persistence.make({ storeId }));
@@ -38,19 +38,21 @@ describe("TauriPersistence", () => {
       Effect.scoped(
         Effect.flatMap(store("reconnect"), (s) => s.set(new GetProject({ id: "a" }), sodium)),
       ),
+      memory,
     );
     const found = await page(
       Effect.scoped(Effect.flatMap(store("reconnect"), (s) => s.get(new GetProject({ id: "a" })))),
+      memory,
     );
     expect(found).toEqual(sodium);
   });
 
-  it("shares entries with the app's Rust, both ways", async () => {
+  it("shares entries with the app's Rust, both ways, through Rust's Exit codecs", async () => {
     await tauri!.persistence({
-      op: "set",
+      op: "setExit",
       store: "shared",
       key: "GetProject:rust",
-      value: { _tag: "Success", value: { title: "From Rust" } },
+      value: { title: "From Rust" },
     });
     const [fromRust, missing] = await page(
       Effect.scoped(
@@ -58,6 +60,7 @@ describe("TauriPersistence", () => {
           Effect.all([s.get(new GetProject({ id: "rust" })), s.get(new GetProject({ id: "no" }))]),
         ),
       ),
+      memory,
     );
     expect(fromRust).toEqual(Exit.succeed({ title: "From Rust" }));
     expect(missing).toBeUndefined();
@@ -65,20 +68,58 @@ describe("TauriPersistence", () => {
     await page(
       Effect.scoped(
         Effect.flatMap(store("shared"), (s) =>
-          s.set(new GetProject({ id: "page" }), Exit.fail("NotFound")),
+          Effect.all([
+            s.set(new GetProject({ id: "found" }), Exit.succeed({ title: "From the page" })),
+            s.set(new GetProject({ id: "failed" }), Exit.fail("NotFound")),
+          ]),
         ),
       ),
+      memory,
     );
-    const fromPage = await tauri!.persistence({
-      op: "get",
-      store: "shared",
-      key: "GetProject:page",
+    const read = (key: string) => tauri!.persistence({ op: "getExit", store: "shared", key });
+    expect(await read("GetProject:found")).toEqual({ value: { title: "From the page" } });
+    expect(await read("GetProject:failed")).toEqual({ error: "NotFound" });
+  });
+
+  it("starts a time to live when the write runs, and checks it when the read runs", async () => {
+    const seen = await page(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const backing = yield* (yield* Persistence.BackingPersistence).make("deferred");
+          const write = backing.set("k", { a: 1 }, Duration.minutes(1));
+          const read = backing.get("k");
+          yield* TestClock.adjust("1 minute");
+          yield* write;
+          const fresh = yield* read;
+          yield* TestClock.adjust("1 minute");
+          return { fresh, expired: yield* read };
+        }),
+      ),
+      Layer.merge(TauriPersistence.layerBackingMemory, TestClock.layer()),
+    );
+    expect(seen).toEqual({ fresh: { a: 1 }, expired: undefined });
+  });
+
+  it("keeps arrays, times before the epoch, and times too far to represent", async () => {
+    const seen = await page(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const backing = yield* (yield* Persistence.BackingPersistence).make("edges");
+          yield* backing.set("array", [1, 2], undefined);
+          yield* backing.set("far", { far: true }, Duration.millis(1e300));
+          yield* TestClock.setTime(-10_000);
+          yield* backing.set("early", { early: true }, Duration.seconds(5));
+          const before = yield* backing.getMany(["array", "far", "early"]);
+          yield* TestClock.setTime(-5_000);
+          return { before, after: yield* backing.get("early") };
+        }),
+      ),
+      Layer.merge(TauriPersistence.layerBackingMemory, TestClock.layer()),
+    );
+    expect(seen).toEqual({
+      before: [[1, 2], { far: true }, { early: true }],
+      after: undefined,
     });
-    // Rust reads it as the `Exit` Effect wrote, failure and all.
-    const decoded = Schema.decodeUnknownSync(
-      Schema.toCodecJson(Persistable.exitSchema(new GetProject({ id: "page" }))),
-    )(fromPage);
-    expect(decoded).toEqual(Exit.fail("NotFound"));
   });
 
   it("expires an entry after its time to live, on the page's clock", async () => {
@@ -119,6 +160,7 @@ describe("TauriPersistence", () => {
           return [afterRemove, yield* a.get(one), yield* b.get(one)];
         }),
       ),
+      memory,
     );
     expect(left).toEqual([
       [Exit.succeed({ title: "a1" }), undefined],

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -56,17 +56,19 @@ pub struct BackingPersistenceStore {
 
 struct Entry {
     value: Value,
-    expires: Option<SystemTime>,
+    /// Milliseconds since the epoch, as Effect's stores keep it: any `f64` compares, so a caller's
+    /// clock before 1970 or a time no `SystemTime` holds needs no conversion.
+    expires: Option<f64>,
 }
 
 impl BackingPersistenceStore {
     pub fn get(&self, key: &str) -> Option<Value> {
-        self.get_at(key, clock::now())
+        self.get_at(key, millis(clock::now()))
     }
 
-    /// The value of `key` at `now`. A caller that keeps its own clock, as a page does, reads with
-    /// it, as Effect's stores read with the caller's `Clock`.
-    pub fn get_at(&self, key: &str, now: SystemTime) -> Option<Value> {
+    /// The value of `key` at `now`, in milliseconds since the epoch. A caller that keeps its own
+    /// clock, as a page does, reads with it, as Effect's stores read with the caller's `Clock`.
+    pub fn get_at(&self, key: &str, now: f64) -> Option<Value> {
         let mut entries = lock(&self.entries);
         let entry = entries.get(key)?;
         if entry.expires.is_some_and(|expires| expires <= now) {
@@ -78,11 +80,13 @@ impl BackingPersistenceStore {
 
     /// Sets `key` for `ttl` from now, or until removed with `None`.
     pub fn set(&self, key: impl Into<String>, value: Value, ttl: Option<Duration>) {
-        self.set_until(key, value, ttl.map(|ttl| clock::now() + ttl));
+        let now = millis(clock::now());
+        self.set_until(key, value, ttl.map(|ttl| now + ttl.as_secs_f64() * 1000.0));
     }
 
-    /// Sets `key` until `expires`, a time on the caller's clock (see [`get_at`](Self::get_at)).
-    pub fn set_until(&self, key: impl Into<String>, value: Value, expires: Option<SystemTime>) {
+    /// Sets `key` until `expires`, in milliseconds on the caller's clock (see
+    /// [`get_at`](Self::get_at)).
+    pub fn set_until(&self, key: impl Into<String>, value: Value, expires: Option<f64>) {
         lock(&self.entries).insert(key.into(), Entry { value, expires });
     }
 
@@ -119,6 +123,13 @@ impl BackingPersistenceStore {
     }
 }
 
+fn millis(time: SystemTime) -> f64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(after) => after.as_secs_f64() * 1000.0,
+        Err(before) => -before.duration().as_secs_f64() * 1000.0,
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
@@ -140,17 +151,17 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_expires_at_its_time() {
+    fn an_entry_expires_at_its_time_on_any_clock() {
         let store = BackingPersistence::memory().make("a");
-        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
-        store.set_until("k", json!("v"), Some(start + Duration::from_secs(5)));
-        assert_eq!(
-            store.get_at("k", start + Duration::from_secs(4)),
-            Some(json!("v"))
-        );
-        assert_eq!(store.get_at("k", start + Duration::from_secs(5)), None);
+        store.set_until("k", json!("v"), Some(1005.0));
+        store.set_until("early", json!("v"), Some(-5000.0));
+        store.set_until("far", json!("v"), Some(1e300));
+        assert_eq!(store.get_at("k", 1004.0), Some(json!("v")));
+        assert_eq!(store.get_at("early", -10_000.0), Some(json!("v")));
+        assert_eq!(store.get_at("far", 1e299), Some(json!("v")));
+        assert_eq!(store.get_at("k", 1005.0), None);
         // Gone, not hidden: an earlier clock no longer sees it.
-        assert_eq!(store.get_at("k", start), None);
+        assert_eq!(store.get_at("k", 0.0), None);
     }
 
     #[test]

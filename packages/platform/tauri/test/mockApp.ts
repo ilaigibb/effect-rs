@@ -38,7 +38,10 @@ export interface MockApp {
     args: unknown,
     headers?: Record<string, string>,
   ) => Promise<unknown>;
-  /** Reads or writes the plugin's `BackingPersistence` from the app's Rust. */
+  /**
+   * Reads or writes an `Exit` in the plugin's `BackingPersistence` with the app's Rust codecs.
+   * `getExit` answers `{ value }`, `{ error }` or null, as Rust decoded it.
+   */
   readonly persistence: (command: PersistenceCommand) => Promise<unknown>;
   /** Ends every stream the app's `conformance` socket opener opened, from the app's side. */
   readonly cut: () => void;
@@ -46,12 +49,13 @@ export interface MockApp {
 }
 
 export type PersistenceCommand =
-  | { readonly op: "get"; readonly store: string; readonly key: string }
+  | { readonly op: "getExit"; readonly store: string; readonly key: string }
   | {
-      readonly op: "set";
+      readonly op: "setExit";
       readonly store: string;
       readonly key: string;
-      readonly value: unknown;
+      readonly value?: unknown;
+      readonly error?: unknown;
       readonly ttl?: number;
     };
 

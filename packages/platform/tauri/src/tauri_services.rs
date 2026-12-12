@@ -4,7 +4,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{Stream, StreamExt, stream};
 use rsfx::persistence::BackingPersistence;
@@ -25,11 +24,6 @@ use crate::services::file_system::{self as fs, OpenFiles};
 use crate::services::{file_server, http_client};
 use crate::tauri_rpc_server::{CallerWindow, is_app_page};
 use crate::tauri_rpcs::*;
-
-/// A time on the page's clock, in milliseconds since the epoch.
-fn page_time(millis: f64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs_f64(millis.max(0.0) / 1000.0)
-}
 
 /// The custom protocol serving files: `rsfx://localhost/<path>`, or `http://rsfx.localhost/<path>`
 /// where the webview needs http (Windows).
@@ -598,8 +592,11 @@ pub(crate) fn platform_server<R: Runtime>(
             let persistence = persistence.clone();
             move |get: PersistenceGetMany, _| {
                 let store = persistence.make(&get.store_id);
-                let now = page_time(get.now);
-                let values = get.keys.iter().map(|key| store.get_at(key, now)).collect();
+                let values = get
+                    .keys
+                    .iter()
+                    .map(|key| store.get_at(key, get.now))
+                    .collect();
                 std::future::ready(Ok(values))
             }
         })
@@ -608,7 +605,7 @@ pub(crate) fn platform_server<R: Runtime>(
             move |set: PersistenceSetMany, _| {
                 let store = persistence.make(&set.store_id);
                 for entry in set.entries {
-                    store.set_until(entry.key, entry.value, entry.expires.map(page_time));
+                    store.set_until(entry.key, entry.value, entry.expires);
                 }
                 std::future::ready(Ok(()))
             }
