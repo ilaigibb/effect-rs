@@ -1,0 +1,25 @@
+{
+  "name": "@rsfx/effect",
+  "version": "0.1.0",
+  "description": "The TypeScript half of the rsfx crate: schemas and helpers for what Rust's rsfx serves, such as LiveMap.Change.",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ilaigibb/effect-rs.git",
+    "directory": "packages/effect"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "test": "vp test run"
+  },
+  "devDependencies": {
+    "effect": "4.2.0"
+  },
+  "peerDependencies": {
+    "effect": "~4.2.0"
+  }
+}

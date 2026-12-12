@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use rsfx::codegen::{self, capitalize, words};
-use rsfx::schema::representation::RUST_TYPE;
+use rsfx::schema::representation::{RUST_PARAMETERS, RUST_TYPE};
 use rsfx::schema::{MultiDocument, Representation};
 use serde_json::Value;
 
@@ -1950,16 +1950,38 @@ fn dependency_order(
     order
 }
 
-/// The Rust type a JSON node is: [`RUST_TYPE`] on it, or on the reference it names.
+/// The annotations a JSON node's mark would be in: its own, or those of the reference it names.
+fn mark_of<'a>(
+    node: &'a serde_json::Map<String, Value>,
+    references: &'a serde_json::Map<String, Value>,
+) -> Option<&'a serde_json::Map<String, Value>> {
+    let annotations = |node: &'a Value| node.get("annotations")?.as_object();
+    match node.get("$ref").and_then(Value::as_str) {
+        Some(reference) => annotations(references.get(reference)?),
+        None => node.get("annotations")?.as_object(),
+    }
+}
+
+/// The Rust type a JSON node is: [`RUST_TYPE`] on it, or on the reference it names. A generic one
+/// ([`RUST_PARAMETERS`]) is not, since its parameters are generated: see [`generic_crate_of`].
 fn rust_type_of<'a>(
     node: &'a serde_json::Map<String, Value>,
     references: &'a serde_json::Map<String, Value>,
 ) -> Option<&'a str> {
-    let own = |node: &'a Value| node.get("annotations")?.get(RUST_TYPE)?.as_str();
-    node.get("annotations")
-        .and_then(|annotations| annotations.get(RUST_TYPE)?.as_str())
-        .or_else(|| own(references.get(node.get("$ref")?.as_str()?)?))
-        .filter(|path| path.contains("::"))
+    let mark = mark_of(node, references)?;
+    let path = mark.get(RUST_TYPE)?.as_str()?;
+    (path.contains("::") && !mark.contains_key(RUST_PARAMETERS)).then_some(path)
+}
+
+/// The crate of the generic Rust type a JSON node is, unless it is `rsfx`'s, which code anywhere
+/// can name.
+fn generic_crate_of<'a>(
+    node: &'a serde_json::Map<String, Value>,
+    references: &'a serde_json::Map<String, Value>,
+) -> Option<&'a str> {
+    let mark = mark_of(node, references)?;
+    let (krate, _) = mark.get(RUST_TYPE)?.as_str()?.split_once("::")?;
+    (mark.contains_key(RUST_PARAMETERS) && krate != "rsfx").then_some(krate)
 }
 
 /// Whether a representation names a Rust type, following references.
@@ -1968,7 +1990,12 @@ fn names_rust_type(root: &Value, references: &serde_json::Map<String, Value>) ->
     let mut stack = vec![root];
     while let Some(value) = stack.pop() {
         match value {
-            Value::Object(map) if rust_type_of(map, references).is_some() => return true,
+            Value::Object(map)
+                if rust_type_of(map, references).is_some()
+                    || generic_crate_of(map, references).is_some() =>
+            {
+                return true;
+            }
             Value::Object(map) => match map.get("$ref").and_then(Value::as_str) {
                 Some(reference) => {
                     if seen.insert(reference)
@@ -1997,6 +2024,9 @@ fn layer(
     while let Some(value) = stack.pop() {
         match value {
             Value::Object(map) => {
+                if let Some(krate) = generic_crate_of(map, references) {
+                    crates.insert(krate.to_string());
+                }
                 if let Some(path) = rust_type_of(map, references) {
                     crates.insert(path.split("::").next().unwrap_or(path).to_string());
                 } else if let Some(reference) = map.get("$ref").and_then(Value::as_str) {

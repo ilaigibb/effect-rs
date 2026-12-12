@@ -13,8 +13,8 @@ use serde_json::Value;
 
 use crate::schema::parser::{Parser, SUPPORTED_CHECKS};
 use crate::schema::representation::{
-    Check, Decoding, LiteralValue, MultiDocument, PropertySignature, RUST_TYPE, References,
-    Representation,
+    Check, Decoding, LiteralValue, MultiDocument, PropertySignature, RUST_PARAMETERS, RUST_TYPE,
+    References, Representation,
 };
 
 /// A schema the generator could not translate, with where it was found.
@@ -132,7 +132,8 @@ pub fn generate_types(
                 ..
             } => true,
             other => needs_own_schema(other, &document.references),
-        } && rust_type(representation, &document.references).is_none();
+        } && rust_type(representation, &document.references).is_none()
+            && generic_rust_type(representation, &document.references).is_none();
         let start = generator.allocated.len();
         let result = match named {
             true => generator.root(&item, name, representation).map(|()| item),
@@ -161,14 +162,60 @@ pub fn generate_types(
 }
 
 /// The path of the Rust type a node is ([`RUST_TYPE`]), marked on it or on the reference it names.
-/// A mark that is no crate's path (`bool`) is ignored.
+/// A mark that is no crate's path (`bool`) is ignored, and so is a generic one
+/// ([`generic_rust_type`]), whose node is generated through.
 pub fn rust_type<'a>(node: &'a Representation, references: &'a References) -> Option<&'a str> {
-    let node = match node {
-        Representation::Reference { reference } => references.get(reference)?,
-        node => node,
-    };
-    let path = node.annotations()?.get(RUST_TYPE)?.as_str()?;
-    path.contains("::").then_some(path)
+    let node = marked(node, references)?;
+    let annotations = node.annotations()?;
+    let path = annotations.get(RUST_TYPE)?.as_str()?;
+    (path.contains("::") && !annotations.contains_key(RUST_PARAMETERS)).then_some(path)
+}
+
+/// A node marked as a generic Rust type ([`RUST_PARAMETERS`]), on it or on the reference it names:
+/// the type's path, and the node at each parameter's place, or `None` where nothing is.
+pub fn generic_rust_type<'a>(
+    node: &'a Representation,
+    references: &'a References,
+) -> Option<(&'a str, Vec<Option<&'a Representation>>)> {
+    let node = marked(node, references)?;
+    let annotations = node.annotations()?;
+    let path = annotations.get(RUST_TYPE)?.as_str()?;
+    let places = annotations.get(RUST_PARAMETERS)?.as_array()?;
+    let parameters = places
+        .iter()
+        .map(|place| {
+            place.as_array()?.iter().try_fold(node, |node, step| {
+                match (resolve(node, references), step) {
+                    (Representation::Union { types, .. }, Value::Number(index)) => {
+                        types.get(usize::try_from(index.as_u64()?).ok()?)
+                    }
+                    (Representation::Arrays { elements, .. }, Value::Number(index)) => elements
+                        .get(usize::try_from(index.as_u64()?).ok()?)
+                        .map(|element| &element.ty),
+                    (
+                        Representation::Objects {
+                            property_signatures,
+                            ..
+                        },
+                        Value::String(name),
+                    ) => property_signatures
+                        .iter()
+                        .find(|property| property.name.as_json_key() == name.as_str())
+                        .map(|property| &property.ty),
+                    _ => None,
+                }
+            })
+        })
+        .collect();
+    path.contains("::").then_some((path, parameters))
+}
+
+/// The node a mark is on: `node`, or the definition it names.
+fn marked<'a>(node: &'a Representation, references: &'a References) -> Option<&'a Representation> {
+    match node {
+        Representation::Reference { reference } => references.get(reference),
+        node => Some(node),
+    }
 }
 
 /// Whether a node, not counting the named types it references, holds a check, a number or a `oneOf`
@@ -506,6 +553,14 @@ impl<'a> Generator<'a> {
             }
             return Ok(());
         }
+        if generic_rust_type(representation, self.references).is_some() {
+            let target = self.map(representation, item, false, name)?;
+            self.items.push(format!(
+                "pub type {item} = {target};
+"
+            ));
+            return Ok(());
+        }
         self.define(item, representation, None, name)
     }
 
@@ -526,6 +581,10 @@ impl<'a> Generator<'a> {
         let Some(target) = self.references.get(reference) else {
             return fail(path, format!("missing reference `{reference}`"));
         };
+        // A generic Rust type has no item of its own: each use names it with its parameters.
+        if generic_rust_type(target, self.references).is_some() {
+            return self.map(target, &item_name(reference, target), false, path);
+        }
         let name = match reserved {
             Some(name) => name.to_string(),
             None => self.allocate(&item_name(reference, target)),
@@ -972,6 +1031,21 @@ impl<'a> Generator<'a> {
                 Representation::Reference { reference } => self.rust_path(reference, rust),
                 _ => format!("::{rust}"),
             });
+        }
+        if let Some((rust, parameters)) = generic_rust_type(representation, self.references) {
+            let mut types = Vec::new();
+            for (index, parameter) in parameters.into_iter().enumerate() {
+                let Some(parameter) = parameter else {
+                    return fail(
+                        path,
+                        format!(
+                            "type parameter {index} of `{rust}` is not where its mark places it"
+                        ),
+                    );
+                };
+                types.push(self.map(parameter, &format!("{hint}{index}"), false, path)?);
+            }
+            return Ok(format!("::{rust}<{}>", types.join(", ")));
         }
         match representation.decoding() {
             None => {}
@@ -1716,6 +1790,78 @@ mod tests {
         assert!(module.contains("pub struct CountSuccess(pub f64);"));
         assert!(module.contains("impl ::rsfx::schema::JsonCodec for CountSuccess"));
         assert!(!module.contains("ListSuccess"));
+    }
+
+    /// `LiveMap.Change(Row, Id)` from `@rsfx/effect`, as its document carries it.
+    fn map_change(row: Value, id: Value, places: Value) -> Value {
+        let member = |tag: &str, key: &str, ty: Value| {
+            serde_json::json!({ "_tag": "Objects", "checks": [], "indexSignatures": [], "propertySignatures": [
+                { "name": { "type": "string", "value": "_tag" }, "isOptional": false, "isMutable": false,
+                  "type": { "_tag": "Literal", "literal": { "type": "string", "value": tag } } },
+                { "name": { "type": "string", "value": key }, "isOptional": false, "isMutable": false, "type": ty }
+            ] })
+        };
+        let rows = serde_json::json!({ "_tag": "Arrays", "checks": [], "elements": [], "rest": [row.clone()] });
+        serde_json::json!({ "_tag": "Union", "checks": [],
+            "annotations": { "rsfx/rust": "rsfx::MapChange", "rsfx/rustParameters": places },
+            "types": [member("Snapshot", "rows", rows), member("Upsert", "row", row), member("Remove", "id", id)] })
+    }
+
+    /// A generic mark names the Rust type with its parameters, which generate as usual.
+    #[test]
+    fn a_node_marked_with_a_generic_rust_type_is_that_type_of_its_parameters() {
+        let todo = serde_json::json!({ "_tag": "Objects", "checks": [], "indexSignatures": [], "propertySignatures": [
+            { "name": { "type": "string", "value": "title" }, "isOptional": false, "isMutable": false,
+              "type": { "_tag": "String", "checks": [] } }
+        ] });
+        let places = serde_json::json!([[1, "row"], [2, "id"]]);
+        let document = document(serde_json::json!({
+            "representations": [
+                { "_tag": "Reference", "$ref": "TodoChange" },
+                map_change(serde_json::json!({ "_tag": "Reference", "$ref": "Todo" }),
+                           serde_json::json!({ "_tag": "String", "checks": [] }), places),
+            ],
+            "references": {
+                "Todo": todo,
+                "TodoChange": map_change(serde_json::json!({ "_tag": "Reference", "$ref": "Todo" }),
+                                         serde_json::json!({ "_tag": "String", "checks": [] }),
+                                         serde_json::json!([[1, "row"], [2, "id"]])),
+            }
+        }));
+        let names = ["WatchSuccess".into(), "Inline".into()];
+        let Types { module, types, .. } =
+            generate_types(&document, &names, &HashMap::new(), &[]).unwrap();
+        assert_eq!(types, ["::rsfx::MapChange<Todo, String>"; 2]);
+        assert!(module.contains("pub struct Todo {"), "{module}");
+        assert!(!module.contains("enum"), "{module}");
+
+        let module = generate(&document, &names).unwrap();
+        assert!(
+            module.contains("pub type WatchSuccess = ::rsfx::MapChange<Todo, String>;"),
+            "{module}"
+        );
+        assert!(
+            module.contains("pub type Inline = ::rsfx::MapChange<Todo, String>;"),
+            "{module}"
+        );
+    }
+
+    #[test]
+    fn a_generic_mark_whose_place_holds_nothing_fails() {
+        let change = map_change(
+            serde_json::json!({ "_tag": "String", "checks": [] }),
+            serde_json::json!({ "_tag": "String", "checks": [] }),
+            serde_json::json!([[1, "row"], [2, "key"]]),
+        );
+        let document =
+            document(serde_json::json!({ "representations": [change], "references": {} }));
+        let errors = generate(&document, &["Change".into()]).unwrap_err();
+        assert!(
+            errors[0]
+                .message
+                .contains("type parameter 1 of `rsfx::MapChange`"),
+            "{errors:?}"
+        );
     }
 
     /// A checked string marked with a Rust type is that type too, not a newtype around it.

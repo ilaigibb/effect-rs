@@ -77,3 +77,7 @@ path = "src/80_guides/10_sql/01_repository.rs"
 [[example]]
 name = "sql-reactive"
 path = "src/80_guides/10_sql/02_reactive.rs"
+
+[[example]]
+name = "streams-live-list"
+path = "src/23_streams/03_live-list.rs"

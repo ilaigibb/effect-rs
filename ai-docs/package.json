@@ -5,7 +5,8 @@
   "exports": {
     "./todos": "./src/10_contracts/01_todos.ts",
     "./admin": "./src/22_errors/01_admin.ts",
-    "./hosts": "./src/20_rpc-server/03_hosts.ts"
+    "./hosts": "./src/20_rpc-server/03_hosts.ts",
+    "./mods": "./src/23_streams/02_mods.ts"
   },
   "scripts": {
     "check": "rsfx-codegen rust && tsc -p ."
@@ -13,6 +14,7 @@
   "dependencies": {
     "@effect/platform-node": "4.2.0",
     "@effect/vitest": "4.2.0",
+    "@rsfx/effect": "workspace:*",
     "@rsfx/platform-tauri": "workspace:*",
     "@rsfx/platform-tauri-sample": "workspace:*",
     "@rsfx/vitest": "workspace:*",
