@@ -1699,10 +1699,29 @@ fn group_source(
             }
             Ok(None) => {}
         }
-        members.push(match defined.failures.get(&at) {
+        let mut entry = match defined.failures.get(&at) {
             Some(failure) => format!("{}::{own} => {failure}", group.module),
             None => format!("{}::{own}", group.module),
-        });
+        };
+        if !member.middleware.is_empty() || !member.annotations.is_empty() {
+            let middleware: Vec<String> = member
+                .middleware
+                .iter()
+                .map(|key| format!("{key:?}"))
+                .collect();
+            let annotations: Vec<String> = member
+                .annotations
+                .iter()
+                .map(|(key, value)| format!("{key:?}: {:?}", value.to_string()))
+                .collect();
+            let _ = write!(
+                entry,
+                " [{}] {{ {} }}",
+                middleware.join(", "),
+                annotations.join(", ")
+            );
+        }
+        members.push(entry);
     }
     // The generator's `#![allow]` opens the module.
     let body = indent(&body);

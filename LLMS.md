@@ -386,6 +386,14 @@ Rust types, whatever middleware each group adds, and implements
 middleware added there runs for the merged group's RPCs only, as Effect's
 `group.middleware(...)` does.
 
+A handler or middleware reads the RPC as the served group holds it from its
+`RpcContext`, as an Effect handler reads `options.rpc`:
+`context.annotation_as::<bool>("acme/Remote")` gives what `Rpc.annotate` or
+`group.annotateRpcs(...)` set under that key, and `context.rpc().middleware`
+lists the keys of its middleware there. Only annotations whose values are JSON
+cross; a `Context.Reference` the RPC does not set is `None`, so apply its
+default in Rust.
+
 ### Serving an RPC group over a websocket
 
 Keep the logic in a plain struct, as an Effect app keeps it in a service, and route each RPC

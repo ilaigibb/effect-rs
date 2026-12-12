@@ -1,8 +1,9 @@
 // One engine served by two hosts, as Amberite's App and Core serve one engine. Each host's group
-// merges the engine's RPCs with its own and adds middleware of its own, so the engine's RPCs are
-// shared and only their middleware errors differ. The engine also answers with types whose home
-// is Rust, from two crates (`./presence.ts`, `./catalog.ts`), as Amberite's engine answers with
-// Modrinth's.
+// merges the engine's RPCs with its own and adds middleware and annotations of its own, so the
+// engine's RPCs are shared and only their middleware and annotations differ. The engine also
+// answers with types whose home is Rust, from two crates (`./presence.ts`, `./catalog.ts`), as
+// Amberite's engine answers with Modrinth's.
+import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -25,6 +26,19 @@ export const PresenceCard = Schema.Struct({
   status: UserStatus,
   note: Schema.String,
   playing: GameVersion,
+});
+
+/** Whether an RPC may be called from another machine, as Amberite marks its engine's RPCs. */
+export const Remote = Context.Reference<boolean>("acme/Remote", { defaultValue: () => false });
+
+/** Which host serves a group's copy of an RPC. */
+export class Surface extends Context.Service<Surface, string>()("acme/Surface") {}
+
+/** What a server sees of the RPC it answers: its annotations and middleware keys there. */
+export const RpcView = Schema.Struct({
+  remote: Schema.Boolean,
+  surface: Schema.NullOr(Schema.String),
+  middleware: Schema.Array(Schema.String),
 });
 
 export class CoreAuth extends RpcMiddleware.Service<CoreAuth>()("acme/CoreAuth", {
@@ -53,12 +67,16 @@ export const EngineRpcs = RpcGroup.make(
     success: PresenceCard,
   }),
   Rpc.make("engine.whois", { payload: UserId, success: UserId }),
+  Rpc.make("engine.remote", { success: RpcView }).annotate(Remote, true),
+  Rpc.make("engine.local", { success: RpcView }),
 );
 
 export const CoreRpcs = EngineRpcs.merge(
   RpcGroup.make(Rpc.make("core.status", { success: Schema.String })),
-).middleware(CoreAuth);
+)
+  .middleware(CoreAuth)
+  .annotateRpcs(Surface, "core");
 
-export const DesktopRpcs = EngineRpcs.merge(RpcGroup.make(Rpc.make("desktop.focus"))).middleware(
-  DesktopSession,
-);
+export const DesktopRpcs = EngineRpcs.merge(RpcGroup.make(Rpc.make("desktop.focus")))
+  .middleware(DesktopSession)
+  .annotateRpcs(Surface, "desktop");

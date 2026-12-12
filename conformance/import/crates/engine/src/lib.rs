@@ -2,13 +2,15 @@
 //! and know nothing of the hosts or their middleware.
 
 use futures_util::stream;
-use rsfx::rpc::RpcServerBuilder;
+use rsfx::rpc::{RpcContext, RpcServerBuilder};
 use rsfx::schema::DateTimeUtc;
 
-rsfx::import!({ EngineRpcs, PresenceCard } from "@acme/contracts/hosts");
+rsfx::import!({ EngineRpcs, PresenceCard, RpcView } from "@acme/contracts/hosts");
 rsfx::import!({ TodoLocked, TodoNotFound } from "@acme/contracts");
 
-use engine_rpcs::{EngineInstall, EnginePresence, EngineProgress, EngineWhois};
+use engine_rpcs::{
+    EngineInstall, EngineLocal, EnginePresence, EngineProgress, EngineRemote, EngineWhois,
+};
 
 pub const SEEDED: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
 pub const LOCKED: &str = "11111111-1111-4111-8111-111111111111";
@@ -52,6 +54,8 @@ pub fn serve(builder: RpcServerBuilder<EngineRpcs>) -> RpcServerBuilder<EngineRp
                 _ => Ok(user),
             }
         })
+        .handle(|EngineRemote, context| async move { Ok(view(&context)) })
+        .handle(|EngineLocal, context| async move { Ok(view(&context)) })
 }
 
 /// The contract's `UserStatus` is `presence`'s own Rust type: no conversion, no copy.
@@ -61,5 +65,14 @@ fn status(user_id: presence::UserId) -> presence::UserStatus {
         profile_name: Some("Ann".into()),
         last_update: DateTimeUtc::from_timestamp_millis(1_796_983_200_000)
             .expect("a valid instant"),
+    }
+}
+
+/// What the RPC is in the group that serves it, as Effect's handler reads `options.rpc`.
+fn view(context: &RpcContext) -> RpcView {
+    RpcView {
+        remote: context.annotation_as("acme/Remote").unwrap_or(false),
+        surface: context.annotation_as("acme/Surface"),
+        middleware: context.rpc().middleware.iter().map(|key| key.to_string()).collect(),
     }
 }

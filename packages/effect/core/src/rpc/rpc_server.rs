@@ -62,6 +62,8 @@ type Decode = dyn Fn(Value) -> Result<Prepared, String> + Send + Sync;
 struct Handler {
     stream: bool,
     decode: Arc<Decode>,
+    /// The RPC's info in the group it was registered for, until `build` sets the serving group's.
+    info: &'static RpcInfo,
 }
 
 /// Options matching `RpcServer.make`'s.
@@ -147,6 +149,14 @@ impl std::error::Error for MissingHandlers {}
 
 /// `R`'s success as JSON. Effect encodes a unary success as the `value` of its exit, so its issues
 /// are reported at `["value"]`.
+/// `tag`'s info in `G`. `Member<G>` holds only for RPCs `rpc_group!` lists in `G::RPCS`.
+fn info_of<G: RpcGroup>(tag: &str) -> &'static RpcInfo {
+    G::RPCS
+        .iter()
+        .find(|info| info.tag == tag)
+        .expect("a member of a group is among its RPCS")
+}
+
 fn encode_success<R: Rpc>(value: &R::Success) -> Result<Value, Failure> {
     R::encode_success(value).map_err(|error| {
         let error = match R::Kind::STREAM {
@@ -206,6 +216,7 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
             Handler {
                 stream: false,
                 decode: Arc::new(decode),
+                info: info_of::<G>(R::TAG),
             },
         );
         self
@@ -236,6 +247,7 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
             Handler {
                 stream: true,
                 decode: Arc::new(decode),
+                info: info_of::<G>(R::TAG),
             },
         );
         self
@@ -297,13 +309,19 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
                 unusable: G::UNUSABLE.to_vec(),
             });
         }
+        let mut handlers = self.handlers;
+        for info in G::RPCS {
+            if let Some(handler) = handlers.get_mut(info.tag) {
+                handler.info = info;
+            }
+        }
         let semaphore = self
             .options
             .concurrency
             .map(|permits| Arc::new(Semaphore::new(permits)));
         Ok(RpcServer {
             inner: Arc::new(Inner {
-                handlers: self.handlers,
+                handlers,
                 middlewares: self.middlewares,
                 options: self.options,
                 semaphore,
@@ -700,6 +718,7 @@ impl Connection {
             client: conn.client.clone(),
             request_id: request_id.clone(),
             tag,
+            info: handler.info,
             headers: headers.clone().unwrap_or_default(),
             span,
             payload: if middlewares.is_empty() {
@@ -1005,6 +1024,7 @@ pub struct RpcContext {
     client: ServerClient,
     request_id: RequestId,
     tag: &'static str,
+    info: &'static RpcInfo,
     headers: Headers,
     span: Option<Span>,
     payload: Value,
@@ -1023,6 +1043,23 @@ impl RpcContext {
 
     pub fn tag(&self) -> &'static str {
         self.tag
+    }
+
+    /// The RPC as the served group holds it, as Effect's `options.rpc`: its middleware keys and
+    /// annotations there.
+    pub fn rpc(&self) -> &'static RpcInfo {
+        self.info
+    }
+
+    /// The RPC's annotation under `key` in the served group, as Effect reads `rpc.annotations`.
+    /// See [`RpcInfo::annotation`].
+    pub fn annotation(&self, key: &str) -> Option<Value> {
+        self.info.annotation(key)
+    }
+
+    /// [`annotation`](Self::annotation) as a `T`: `None` when absent or not a `T`.
+    pub fn annotation_as<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
+        self.info.annotation_as(key)
     }
 
     pub fn headers(&self) -> &Headers {

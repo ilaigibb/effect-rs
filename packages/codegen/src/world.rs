@@ -103,6 +103,8 @@ pub struct RpcItem {
 
 /// An RPC in one group. `failure` is every failure its `Exit` carries there, when the group's
 /// middleware adds to the RPC's `error`. A `problem` is why this group's copy cannot cross.
+/// `middleware` and `annotations` are what a server reads of it: its middleware keys, and its
+/// annotations with JSON values.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MemberItem {
     pub rpc: usize,
@@ -110,4 +112,8 @@ pub struct MemberItem {
     pub failure: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub middleware: Vec<String>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub annotations: serde_json::Map<String, serde_json::Value>,
 }

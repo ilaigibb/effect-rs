@@ -81,12 +81,15 @@ export interface RpcItem {
 /**
  * An RPC in one group. `failure` is every failure its `Exit` carries there, as `Rpc.exitSchema`
  * builds it, when the group's middleware adds to `error`. A `problem` is why this group's copy
- * cannot cross, such as a middleware every client must run.
+ * cannot cross, such as a middleware every client must run. `middleware` holds the keys of its
+ * middleware there, and `annotations` the annotations whose values are JSON, by key.
  */
 export interface MemberItem {
   readonly rpc: number;
   readonly failure?: number;
   readonly problem?: string;
+  readonly middleware?: ReadonlyArray<string>;
+  readonly annotations?: Readonly<Record<string, unknown>>;
 }
 
 const SOURCE = /\.(?:ts|tsx|mts|cts)$/;
@@ -230,7 +233,10 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
           if (typeof own === "string") return { rpc: index };
           const added = describeMiddleware(rpc, own.failures, exported, problemOf);
           if (typeof added === "string") return { rpc: index, problem: added };
-          return added === undefined ? { rpc: index } : { rpc: index, failure: part(added) };
+          const contract = contractOf(rpc);
+          return added === undefined
+            ? { rpc: index, ...contract }
+            : { rpc: index, failure: part(added), ...contract };
         },
       );
       itemOf.set(group, items.length);
@@ -321,6 +327,21 @@ function describeRpc(
     if (problem) return `the ${part} of RPC ${tag} ${problem}`;
   }
   return { payload: parts.payload, success: parts.success, failures };
+}
+
+/**
+ * What a server reads of a group's copy of an RPC besides its schemas: its middleware keys, and
+ * its annotations whose values have a JSON form. Others, such as functions, cannot cross.
+ */
+function contractOf(rpc: Rpc.AnyWithProps): Pick<MemberItem, "middleware" | "annotations"> {
+  const middleware = [...rpc.middlewares].map((middleware) => middleware.key);
+  const annotations = Object.fromEntries(
+    [...rpc.annotations.mapUnsafe].filter(([, value]) => isConstant(value)),
+  );
+  return {
+    ...(middleware.length > 0 && { middleware }),
+    ...(Object.keys(annotations).length > 0 && { annotations }),
+  };
 }
 
 /**
