@@ -25,6 +25,12 @@ pub const DECODING_DEFAULT: &str = "rsfx/decodingDefault";
 /// contract that holds it imports back into Rust as that type, not a copy.
 pub const RUST_TYPE: &str = "rsfx/rust";
 
+/// Beside [`RUST_TYPE`], marks the node as a generic Rust type: where in the node each type
+/// parameter sits, in order. A place is a list of steps, a member or element index or a property
+/// name, so `[[1, "row"], [2, "id"]]` is `MapChange<Row, Id>` for a union whose second member's
+/// `row` is the row and third member's `id` the id.
+pub const RUST_PARAMETERS: &str = "rsfx/rustParameters";
+
 /// A decoding step Effect runs in JavaScript, as rsfx recorded it on a node.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Decoding<'a> {

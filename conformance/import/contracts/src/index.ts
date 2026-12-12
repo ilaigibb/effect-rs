@@ -5,4 +5,5 @@ export * from "./ticker.ts";
 export * from "./state.ts";
 export * from "./live.ts";
 export * from "./settings.ts";
+export * from "./mods.ts";
 export * from "./badge.ts";

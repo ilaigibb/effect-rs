@@ -9,7 +9,7 @@ pnpm install
 cargo build
 ```
 
-`pnpm install` also links the repo's own npm packages (`@rsfx/codegen`, `@rsfx/vitest`) into `node_modules`, so `import!` finds its codegen here exactly as it does in a user's repo, running the TypeScript source instead of a build.
+`pnpm install` also links the repo's own npm packages (`@rsfx/codegen`, `@rsfx/vitest`, `@rsfx/effect`) into `node_modules`, so `import!` finds its codegen here exactly as it does in a user's repo, running the TypeScript source instead of a build.
 
 ## The green set
 

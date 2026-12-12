@@ -10,6 +10,11 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.url);
+// Run from a checkout of rsfx, the codegen reads rsfx's own packages from source, as its bin does.
+// Installed, they ship only their build, so the condition would name files that are not there.
+const conditions = import.meta.filename.split(/[\\/]/).includes("node_modules")
+  ? ["source", "bun", "import", "module", "default"]
+  : ["rsfx-source", "source", "bun", "import", "module", "default"];
 
 export interface LoadOptions {
   /** Packages that cannot be resolved are replaced by inert stubs instead of failing the load. */
@@ -81,7 +86,7 @@ function buildOptions(options: LoadOptions, stubbed: Set<string>) {
     platform: "node",
     target: "node22",
     logLevel: "silent",
-    conditions: ["source", "bun", "import", "module", "default"],
+    conditions,
     nodePaths: [...(options.nodePaths ?? [])],
     plugins: [
       {
