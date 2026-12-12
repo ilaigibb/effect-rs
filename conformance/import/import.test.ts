@@ -712,6 +712,24 @@ describe("code held by a crate that is not a library", () => {
       },
     );
   }, 600_000);
+
+  it("a library that lists itself as a dev-dependency runs unit tests on the code it holds", () => {
+    const tests = `#[cfg(test)]\nmod tests {\n    #[test]\n    fn holds_its_own_code() {\n        assert!(cfg!(feature = "testing"));\n        let mark = super::Mark { own: super::Grade("x".into()) };\n        assert_eq!(rsfx::schema::encode(&mark).unwrap().to_string(), r#"{"own":"x"}"#);\n    }\n}\n`;
+    withPackages(
+      {
+        // Its unit tests turn on its own `testing` feature, as Amberite's `sharing-client` does.
+        "self-dev/Cargo.toml": `${manifest("self-dev")}\n[features]\ntesting = []\n\n[dev-dependencies]\nself-dev = { path = ".", features = ["testing"] }\n`,
+        "self-dev/package.json": packageJson("self-dev"),
+        "self-dev/contract.ts": contract("self_dev", "Grade", { Mark: "own: Grade" }),
+        "self-dev/src/lib.rs": `rsfx::import!({ Mark } from "./contract.ts");\n\n${ownType("Grade")}\n${tests}`,
+      },
+      () => {
+        const result = build(["test", "-p", "self-dev", "--lib"]);
+        expect(result.stderr).not.toContain("error");
+        expect(result.status).toBe(0);
+      },
+    );
+  }, 600_000);
 });
 
 describe("a user crate depends on rsfx alone", () => {
