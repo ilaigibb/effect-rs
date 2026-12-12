@@ -73,3 +73,7 @@ path = "src/11_schema/01_derive.rs"
 [[example]]
 name = "sql-repository"
 path = "src/80_guides/10_sql/01_repository.rs"
+
+[[example]]
+name = "sql-reactive"
+path = "src/80_guides/10_sql/02_reactive.rs"

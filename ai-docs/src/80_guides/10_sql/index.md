@@ -45,3 +45,16 @@ The migrations table is `effect_sql_migrations`, not sqlx's
 `_sqlx_migrations`: a database `sqlx::migrate!` migrated runs its migrations
 again. `from_file_system(dir)` reads `<id>_<name>.sql` files at run time instead
 of `from_record`.
+
+Watch a query with `sql.reactive(keys, query)`, Effect's `Reactivity` on the
+client. A write marks the keys it touched, with
+`sql.reactivity().mutation(keys, write)` or `.invalidate(keys)`, and every
+reactive query on any of those keys runs again. Inside `with_transaction`, the
+keys wait for the commit and a rollback drops them, as in Effect. The stream
+yields the result now, then a new result after each invalidation. Writes that
+land before the reader takes the next result are coalesced into one run, so a
+slow reader skips stale results but always gets the last. Served from a stream
+RPC, it reaches a TypeScript screen as any stream does: the current value, then
+each change, and a fresh one on reconnect. Keys are strings: Effect's
+`{ users: [1] }` is `["users", "users:1"]`. Share one `Reactivity` between
+clients, or with code that writes outside SQL, with `with_reactivity`.
