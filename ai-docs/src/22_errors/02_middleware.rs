@@ -1,7 +1,9 @@
 //! @title Serving a group with middleware
 //!
-//! Implement each middleware of the group with `RpcMiddleware`. It runs before the handler, can
-//! reject the call with its typed error, and can `provide` a value the handler reads.
+//! `import!` of an `RpcMiddleware.Service` gives its key. Implement the middleware with
+//! `RpcMiddleware` and register it with `provide::<Key>`; its error must be the key's. It runs
+//! before each handler of an RPC that lists the key, can reject the call with that error, and can
+//! hand the handler a value through `context.provide`.
 use std::future::ready;
 
 use rsfx::http::http::Method;
@@ -10,21 +12,21 @@ use rsfx::rpc::{RpcContext, RpcMiddleware, RpcSerialization, RpcServer};
 
 use rsfx::{SubscriptionRef, import};
 
-import!({ AdminRpcs, Unauthorized } from "@acme/contracts/admin");
+import!({ AdminAuth, AdminRpcs, Unauthorized } from "@acme/contracts/admin");
 import!({ Todo, TodoNotFound } from "@acme/contracts/todos");
 
 use admin_rpcs::*;
 
-/// Who `AdminAuth` let in, for handlers to read.
+/// Who `RequireToken` let in, for handlers to read.
 #[derive(Clone)]
 struct Admin(String);
 
 /// The Rust side of the contract's `AdminAuth`.
-struct AdminAuth {
+struct RequireToken {
     token: String,
 }
 
-impl RpcMiddleware for AdminAuth {
+impl RpcMiddleware for RequireToken {
     type Error = Unauthorized;
 
     async fn call(&self, context: &mut RpcContext) -> Result<(), Unauthorized> {
@@ -42,13 +44,14 @@ impl RpcMiddleware for AdminAuth {
 
 fn server(token: String, todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
     RpcServer::builder::<AdminRpcs>()
-        .middleware(AdminAuth { token })
+        // `build` fails if an RPC lists a middleware nothing provides.
+        .provide::<AdminAuth>(RequireToken { token })
         .handle({
             let todos = todos.clone();
             move |DeleteTodo { id }, context: RpcContext| {
                 // The middleware ran first, so a handler can count on what it provides.
                 let Some(Admin(admin)) = context.get::<Admin>() else {
-                    unreachable!("AdminAuth provides Admin");
+                    unreachable!("RequireToken provides Admin");
                 };
                 let removed = todos.update(|list| {
                     let before = list.len();

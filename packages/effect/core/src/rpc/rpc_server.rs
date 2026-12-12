@@ -29,7 +29,8 @@ use crate::rpc::json::js_display;
 use crate::rpc::rpc_message::{RequestId, headers_from_value};
 use crate::rpc::rpc_middleware::{BoxFuture, ErasedMiddleware};
 use crate::rpc::{
-    Includes, Member, Rpc, RpcGroup, RpcInfo, RpcKind, RpcMiddleware, Streaming, Unary,
+    Includes, Member, MiddlewareKey, Rpc, RpcGroup, RpcInfo, RpcKind, RpcMiddleware, Streaming,
+    Unary,
 };
 use crate::schema;
 
@@ -103,17 +104,20 @@ impl Only {
 pub struct RpcServerBuilder<G: RpcGroup> {
     handlers: HashMap<&'static str, Handler>,
     middlewares: Vec<(Only, Arc<dyn ErasedMiddleware>)>,
+    provided: HashMap<&'static str, Arc<dyn ErasedMiddleware>>,
     options: RpcServerOptions,
     group: PhantomData<G>,
 }
 
-/// Group RPCs a server would not serve: ones without a handler, and ones Rust cannot make.
-/// Either is a bug Effect's callers would meet at runtime, so it is reported before anything is
-/// served.
+/// Group RPCs a server would not serve: ones without a handler, ones Rust cannot make, and
+/// ones whose middleware has no implementation. Each is a bug Effect's callers would meet at
+/// runtime, so it is reported before anything is served.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MissingHandlers {
     pub group: &'static str,
     pub missing: Vec<&'static str>,
+    /// Keys of middleware the group's RPCs list and nothing [`provide`](RpcServerBuilder::provide)s.
+    pub middleware: Vec<&'static str>,
     /// [`RpcGroup::UNUSABLE`]: each tag, with why Rust cannot make it.
     pub unusable: Vec<(&'static str, &'static str)>,
 }
@@ -140,6 +144,17 @@ impl std::fmt::Display for MissingHandlers {
                 ", and"
             };
             write!(f, "{and} has no handler for {}", self.missing.join(", "))?;
+        }
+        if !self.middleware.is_empty() {
+            let and = match self.unusable.is_empty() && self.missing.is_empty() {
+                true => "",
+                false => ", and",
+            };
+            write!(
+                f,
+                "{and} has no implementation of the middleware {}. Fix: `provide` each",
+                self.middleware.join(", ")
+            )?;
         }
         Ok(())
     }
@@ -185,6 +200,7 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
         Self {
             handlers: HashMap::new(),
             middlewares: Vec::new(),
+            provided: HashMap::new(),
             options: RpcServerOptions::default(),
             group: PhantomData,
         }
@@ -253,6 +269,18 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
         self
     }
 
+    /// Provides the implementation of the middleware `K`, as Effect's `Layer.succeed(K)(...)`. It
+    /// runs on the RPCs whose contract lists `K`, after this builder's plain
+    /// [`middleware`](Self::middleware), in Effect's order: the key an RPC lists last runs first,
+    /// so a group's middleware runs before an RPC's own.
+    pub fn provide<K: MiddlewareKey>(
+        mut self,
+        middleware: impl RpcMiddleware<Error = K::Error>,
+    ) -> Self {
+        self.provided.insert(K::KEY, Arc::new(middleware));
+        self
+    }
+
     /// Runs `middleware` before every handler of the group.
     pub fn middleware(mut self, middleware: impl RpcMiddleware) -> Self {
         self.middlewares.push((Only::Every, Arc::new(middleware)));
@@ -280,6 +308,7 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
         // Sound because `Includes` promises the shared RPCs are the same Rust types.
         let included = serve(RpcServerBuilder::new());
         self.handlers.extend(included.handlers);
+        self.provided.extend(included.provided);
         self.middlewares
             .extend(included.middlewares.into_iter().map(|(only, middleware)| {
                 let only = match only {
@@ -302,10 +331,18 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
             .map(|rpc| rpc.tag)
             .filter(|tag| !self.handlers.contains_key(tag))
             .collect();
-        if !missing.is_empty() || !G::UNUSABLE.is_empty() {
+        let mut middleware: Vec<&'static str> = G::RPCS
+            .iter()
+            .flat_map(|rpc| rpc.middleware.iter().copied())
+            .filter(|key| !self.provided.contains_key(key))
+            .collect();
+        middleware.sort_unstable();
+        middleware.dedup();
+        if !missing.is_empty() || !G::UNUSABLE.is_empty() || !middleware.is_empty() {
             return Err(MissingHandlers {
                 group: G::NAME,
                 missing,
+                middleware,
                 unusable: G::UNUSABLE.to_vec(),
             });
         }
@@ -323,6 +360,7 @@ impl<G: RpcGroup> RpcServerBuilder<G> {
             inner: Arc::new(Inner {
                 handlers,
                 middlewares: self.middlewares,
+                provided: self.provided,
                 options: self.options,
                 semaphore,
                 next_client: AtomicU64::new(0),
@@ -349,6 +387,7 @@ pub struct RpcServer {
 struct Inner {
     handlers: HashMap<&'static str, Handler>,
     middlewares: Vec<(Only, Arc<dyn ErasedMiddleware>)>,
+    provided: HashMap<&'static str, Arc<dyn ErasedMiddleware>>,
     options: RpcServerOptions,
     semaphore: Option<Arc<Semaphore>>,
     next_client: AtomicU64,
@@ -707,11 +746,16 @@ impl Connection {
         let Some(payload) = message.get("payload").cloned() else {
             return reject("Expected a payload, got undefined".into());
         };
+        // Effect wraps the handler in each of `rpc.middlewares` in turn, so the last runs first.
+        // `build` saw that each is provided.
+        let keyed = handler.info.middleware.iter().rev();
         let middlewares: Vec<_> = inner
             .middlewares
             .iter()
             .filter(|(only, _)| only.covers(tag))
-            .map(|(_, middleware)| Arc::clone(middleware))
+            .map(|(_, middleware)| middleware)
+            .chain(keyed.filter_map(|key| inner.provided.get(key)))
+            .map(Arc::clone)
             .collect();
         let scope = Scope::new();
         let context = RpcContext {

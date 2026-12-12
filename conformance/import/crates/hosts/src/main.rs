@@ -1,5 +1,5 @@
 //! Two hosts of one engine, as Amberite's Core and App: each serves its own group, which merges
-//! `EngineRpcs` and adds its own middleware, and includes the engine's handlers. Its Effect twin
+//! `EngineRpcs` and provides its own middleware, and includes the engine's handlers. Its Effect twin
 //! is conformance/import/rpc/hosts.ts.
 //!
 //!   hosts serve          prints `{"port":N}`; CoreRpcs at /core, DesktopRpcs at /desktop
@@ -17,12 +17,12 @@ use rsfx::rpc::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-rsfx::import!({ CoreRpcs, DesktopRpcs, SessionExpired } from "@acme/contracts/hosts");
+rsfx::import!({ AuditDenied, Audited, CoreAuth, CoreRpcs, DesktopRpcs, DesktopSession, SessionExpired } from "@acme/contracts/hosts");
 rsfx::import!({ TodoId, Unauthorized } from "@acme/contracts");
 
-struct CoreAuth;
+struct RequireUser;
 
-impl RpcMiddleware for CoreAuth {
+impl RpcMiddleware for RequireUser {
     type Error = Unauthorized;
 
     async fn call(&self, context: &mut RpcContext) -> Result<(), Unauthorized> {
@@ -35,9 +35,9 @@ impl RpcMiddleware for CoreAuth {
     }
 }
 
-struct DesktopSession;
+struct RequireSession;
 
-impl RpcMiddleware for DesktopSession {
+impl RpcMiddleware for RequireSession {
     type Error = SessionExpired;
 
     async fn call(&self, context: &mut RpcContext) -> Result<(), SessionExpired> {
@@ -50,18 +50,35 @@ impl RpcMiddleware for DesktopSession {
     }
 }
 
+struct RequireAudit;
+
+impl RpcMiddleware for RequireAudit {
+    type Error = AuditDenied;
+
+    async fn call(&self, context: &mut RpcContext) -> Result<(), AuditDenied> {
+        match context.headers().get("x-audit") {
+            Some(_) => Ok(()),
+            None => Err(AuditDenied {
+                reason: "no audit".into(),
+            }),
+        }
+    }
+}
+
 fn core() -> RpcServer {
     RpcServer::builder::<CoreRpcs>()
-        .middleware(CoreAuth)
+        .provide::<CoreAuth>(RequireUser)
+        .provide::<Audited>(RequireAudit)
         .include(engine::serve)
         .handle(|_: core_rpcs::CoreStatus, _| async { Ok("serving".to_string()) })
+        .handle(|_: core_rpcs::CoreAudit, context| async move { Ok(engine::view(&context)) })
         .build()
         .expect("every RPC has a handler")
 }
 
 fn desktop() -> RpcServer {
     RpcServer::builder::<DesktopRpcs>()
-        .middleware(DesktopSession)
+        .provide::<DesktopSession>(RequireSession)
         .include(engine::serve)
         .handle(|_: desktop_rpcs::DesktopFocus, _| async { Ok(()) })
         .build()
@@ -158,6 +175,19 @@ async fn call(port: u16) {
         line(
             "core-status",
             core.call_with(core_rpcs::CoreStatus, signed_in()).await,
+        ),
+        line(
+            "core-audit-anonymous",
+            core.call(core_rpcs::CoreAudit).await,
+        ),
+        line(
+            "core-audit-unaudited",
+            core.call_with(core_rpcs::CoreAudit, signed_in()).await,
+        ),
+        line(
+            "core-audit",
+            core.call_with(core_rpcs::CoreAudit, signed_in().header("x-audit", "1"))
+                .await,
         ),
         line(
             "desktop-install",

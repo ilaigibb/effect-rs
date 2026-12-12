@@ -11,6 +11,8 @@ import { type Rpc, RpcClient, RpcSerialization, RpcServer } from "effect/rpc";
 import { Socket } from "effect/socket";
 import { createServer } from "node:http";
 import {
+  AuditDenied,
+  Audited,
   CoreAuth,
   CoreRpcs,
   DesktopRpcs,
@@ -62,12 +64,23 @@ const engine = {
 } satisfies Parameters<typeof EngineRpcs.toLayer>[0];
 
 const Handlers = Layer.mergeAll(
-  CoreRpcs.toLayer({ ...engine, "core.status": () => Effect.succeed("serving") }),
+  CoreRpcs.toLayer({
+    ...engine,
+    "core.status": () => Effect.succeed("serving"),
+    "core.audit": (_, { rpc }) => view(rpc),
+  }),
   DesktopRpcs.toLayer({ ...engine, "desktop.focus": () => Effect.void }),
   Layer.succeed(CoreAuth)(
     CoreAuth.of((effect, { headers }) =>
       headers["x-user"] === undefined
         ? Effect.fail(new Unauthorized({ reason: "no user" }))
+        : effect,
+    ),
+  ),
+  Layer.succeed(Audited)(
+    Audited.of((effect, { headers }) =>
+      headers["x-audit"] === undefined
+        ? Effect.fail(new AuditDenied({ reason: "no audit" }))
         : effect,
     ),
   ),
@@ -81,7 +94,7 @@ const Handlers = Layer.mergeAll(
 );
 
 const Failure = Schema.toCodecJson(
-  Schema.Union([TodoNotFound, TodoLocked, Unauthorized, SessionExpired]),
+  Schema.Union([TodoNotFound, TodoLocked, Unauthorized, SessionExpired, AuditDenied]),
 );
 
 const failureOf = (cause: Cause.Cause<unknown>) => {
@@ -139,6 +152,13 @@ export const runHostCalls = (port: number): Promise<Array<Line>> =>
         unary("core-install-unknown", signedIn(core["engine.install"]({ id: id(UNKNOWN) }))),
         unary("core-install-anonymous", core["engine.install"]({ id: id(SEEDED) })),
         unary("core-status", signedIn(core["core.status"]())),
+        // Its group's middleware runs before its own, as Effect runs a set's last first.
+        unary("core-audit-anonymous", core["core.audit"]()),
+        unary("core-audit-unaudited", signedIn(core["core.audit"]())),
+        unary(
+          "core-audit",
+          RpcClient.withHeaders(signedIn(core["core.audit"]()), { "x-audit": "1" }),
+        ),
         unary("desktop-install", signedIn(desktop["engine.install"]({ id: id(SEEDED) }))),
         unary("desktop-install-locked", signedIn(desktop["engine.install"]({ id: id(LOCKED) }))),
         unary("desktop-install-anonymous", desktop["engine.install"]({ id: id(SEEDED) })),

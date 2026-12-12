@@ -18,6 +18,10 @@ export class SessionExpired extends Schema.TaggedError<SessionExpired>()("Sessio
   since: Schema.String,
 }) {}
 
+export class AuditDenied extends Schema.TaggedError<AuditDenied>()("AuditDenied", {
+  reason: Schema.String,
+}) {}
+
 /**
  * A contract that holds Rust types of two crates: Rust uses `presence::UserStatus` and
  * `catalog::GameVersion` in it, not copies.
@@ -50,6 +54,11 @@ export class DesktopSession extends RpcMiddleware.Service<DesktopSession>()(
   { error: SessionExpired },
 ) {}
 
+/** A middleware of one RPC, which runs inside its group's middleware. */
+export class Audited extends RpcMiddleware.Service<Audited>()("acme/Audited", {
+  error: AuditDenied,
+}) {}
+
 export const EngineRpcs = RpcGroup.make(
   Rpc.make("engine.install", {
     payload: { id: TodoId },
@@ -72,7 +81,10 @@ export const EngineRpcs = RpcGroup.make(
 );
 
 export const CoreRpcs = EngineRpcs.merge(
-  RpcGroup.make(Rpc.make("core.status", { success: Schema.String })),
+  RpcGroup.make(
+    Rpc.make("core.status", { success: Schema.String }),
+    Rpc.make("core.audit", { success: RpcView }).middleware(Audited),
+  ),
 )
   .middleware(CoreAuth)
   .annotateRpcs(Surface, "core");

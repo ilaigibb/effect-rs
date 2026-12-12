@@ -27,7 +27,7 @@ pub use rpc_client::{CallOptions, RpcClient, RpcError, RpcStream};
 pub use rpc_client_error::RpcClientError;
 pub use rpc_group::{Includes, Member, RpcGroup, RpcInfo};
 pub use rpc_message::RequestId;
-pub use rpc_middleware::RpcMiddleware;
+pub use rpc_middleware::{MiddlewareKey, RpcMiddleware};
 pub use rpc_serialization::RpcSerialization;
 pub use rpc_server::{
     Connection, ConnectionOptions, MissingHandlers, Outgoing, RpcContext, RpcServer,

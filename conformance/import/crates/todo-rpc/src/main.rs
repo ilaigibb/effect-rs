@@ -21,7 +21,7 @@ use rsfx::rpc::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-import!({ Code, MixedRpcs, TodoRpcGroup, Todo, TodoEvent, TodoFilter, TodoId, TodoLocked, TodoNotFound, TodoPriority, TodoRef, Unauthorized } from "@acme/contracts");
+import!({ Code, MixedRpcs, TodoRpcGroup, Todo, TodoEvent, TodoFilter, TodoId, TodoLocked, TodoNotFound, TodoAuth, TodoPriority, TodoRef, Unauthorized } from "@acme/contracts");
 
 use todo_rpc_group::*;
 
@@ -81,7 +81,7 @@ impl RpcMiddleware for Auth {
 
 fn server() -> RpcServer {
     RpcServer::builder::<TodoRpcGroup>()
-        .middleware(Auth)
+        .provide::<TodoAuth>(Auth)
         .handle(|TodosGet(TodoRef { id }), _| async move {
             match id.0.to_string() == SEEDED {
                 true => Ok(seeded()),

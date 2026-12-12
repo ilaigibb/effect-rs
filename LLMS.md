@@ -382,9 +382,16 @@ a websocket, HTTP, and any byte stream (see
 A group built with Effect's `merge` holds the merged group's RPCs as the same
 Rust types, whatever middleware each group adds, and implements
 `Includes<MergedGroup>`. Write the shared handlers once, on a
-`RpcServerBuilder<MergedGroup>`, and `include` them in each group's server. A
-middleware added there runs for the merged group's RPCs only, as Effect's
-`group.middleware(...)` does.
+`RpcServerBuilder<MergedGroup>`, and `include` them in each group's server.
+
+Middleware is keyed, as in Effect. `import!` of an `RpcMiddleware.Service` gives
+its key, a type with the middleware's `KEY` and `Error`. Register an
+implementation with `provide::<Key>(middleware)`; its error must be the key's,
+or it does not compile. It runs on each RPC whose contract lists the key, through
+`Rpc.middleware` or `group.middleware(...)`, in Effect's order: a group's
+middleware before an RPC's own. `build` fails when an RPC lists a key nothing
+provides. Plain `middleware(m)` has no key and runs on every RPC, before keyed
+middleware.
 
 A handler or middleware reads the RPC as the served group holds it from its
 `RpcContext`, as an Effect handler reads `options.rpc`:
@@ -583,7 +590,7 @@ use std::future::ready;
 use rsfx::rpc::{RpcClient, RpcContext, RpcError, RpcMiddleware, RpcServer};
 use rsfx::{SubscriptionRef, import};
 
-import!({ DesktopRpcs, ServerRpcs, SessionExpired } from "@acme/contracts/hosts");
+import!({ DesktopRpcs, DesktopSession, ServerAuth, ServerRpcs, SessionExpired } from "@acme/contracts/hosts");
 import!({ Unauthorized } from "@acme/contracts/admin");
 import!({ Todo } from "@acme/contracts/todos");
 
@@ -615,9 +622,9 @@ mod engine {
     }
 }
 
-struct ServerAuth;
+struct RequireSignIn;
 
-impl RpcMiddleware for ServerAuth {
+impl RpcMiddleware for RequireSignIn {
     type Error = Unauthorized;
 
     async fn call(&self, context: &mut RpcContext) -> Result<(), Unauthorized> {
@@ -630,9 +637,9 @@ impl RpcMiddleware for ServerAuth {
     }
 }
 
-struct DesktopSession;
+struct AcceptSession;
 
-impl RpcMiddleware for DesktopSession {
+impl RpcMiddleware for AcceptSession {
     type Error = SessionExpired;
 
     async fn call(&self, _: &mut RpcContext) -> Result<(), SessionExpired> {
@@ -642,7 +649,7 @@ impl RpcMiddleware for DesktopSession {
 
 fn server(todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
     RpcServer::builder::<ServerRpcs>()
-        .middleware(ServerAuth)
+        .provide::<ServerAuth>(RequireSignIn)
         // `ServerRpcs` includes `EngineRpcs`, so the engine's handlers serve it.
         .include(|builder| engine::serve(builder, todos))
         .handle(|_: server_rpcs::ServerStatus, _| ready(Ok("up".to_string())))
@@ -652,7 +659,7 @@ fn server(todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
 
 fn desktop(todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
     RpcServer::builder::<DesktopRpcs>()
-        .middleware(DesktopSession)
+        .provide::<DesktopSession>(AcceptSession)
         .include(|builder| engine::serve(builder, todos))
         .handle(|_: desktop_rpcs::OpenWindow, _| ready(Ok(())))
         .build()
@@ -679,7 +686,7 @@ async fn archive(
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let todos = SubscriptionRef::new(Vec::new());
     let (server, _desktop) = (server(todos.clone()), desktop(todos));
-    // No `authorization` header, so `ServerAuth` answers with `Unauthorized`.
+    // No `authorization` header, so `RequireSignIn` answers with `Unauthorized`.
     let client = RpcClient::<ServerRpcs>::memory(&server);
     println!("{:?}", archive(&client, "1").await);
     Ok(())
@@ -802,8 +809,10 @@ export const AdminRpcs = RpcGroup.make(
 
 ### Serving a group with middleware
 
-Implement each middleware of the group with `RpcMiddleware`. It runs before the handler, can
-reject the call with its typed error, and can `provide` a value the handler reads.
+`import!` of an `RpcMiddleware.Service` gives its key. Implement the middleware with
+`RpcMiddleware` and register it with `provide::<Key>`; its error must be the key's. It runs
+before each handler of an RPC that lists the key, can reject the call with that error, and can
+hand the handler a value through `context.provide`.
 
 ```rust
 use std::future::ready;
@@ -814,21 +823,21 @@ use rsfx::rpc::{RpcContext, RpcMiddleware, RpcSerialization, RpcServer};
 
 use rsfx::{SubscriptionRef, import};
 
-import!({ AdminRpcs, Unauthorized } from "@acme/contracts/admin");
+import!({ AdminAuth, AdminRpcs, Unauthorized } from "@acme/contracts/admin");
 import!({ Todo, TodoNotFound } from "@acme/contracts/todos");
 
 use admin_rpcs::*;
 
-/// Who `AdminAuth` let in, for handlers to read.
+/// Who `RequireToken` let in, for handlers to read.
 #[derive(Clone)]
 struct Admin(String);
 
 /// The Rust side of the contract's `AdminAuth`.
-struct AdminAuth {
+struct RequireToken {
     token: String,
 }
 
-impl RpcMiddleware for AdminAuth {
+impl RpcMiddleware for RequireToken {
     type Error = Unauthorized;
 
     async fn call(&self, context: &mut RpcContext) -> Result<(), Unauthorized> {
@@ -846,13 +855,14 @@ impl RpcMiddleware for AdminAuth {
 
 fn server(token: String, todos: SubscriptionRef<Vec<Todo>>) -> RpcServer {
     RpcServer::builder::<AdminRpcs>()
-        .middleware(AdminAuth { token })
+        // `build` fails if an RPC lists a middleware nothing provides.
+        .provide::<AdminAuth>(RequireToken { token })
         .handle({
             let todos = todos.clone();
             move |DeleteTodo { id }, context: RpcContext| {
                 // The middleware ran first, so a handler can count on what it provides.
                 let Some(Admin(admin)) = context.get::<Admin>() else {
-                    unreachable!("AdminAuth provides Admin");
+                    unreachable!("RequireToken provides Admin");
                 };
                 let removed = todos.update(|list| {
                     let before = list.len();

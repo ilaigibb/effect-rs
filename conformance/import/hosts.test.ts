@@ -63,6 +63,15 @@ describe("an engine's handlers, served once for two merged groups", () => {
     expect(failure("core-install-anonymous")).toMatchObject({ _tag: "Unauthorized" });
     expect(failure("desktop-install-anonymous")).toMatchObject({ _tag: "SessionExpired" });
     expect(failure("core-install-locked")).toMatchObject({ _tag: "TodoLocked" });
+    // The group's middleware runs first, then the RPC's own; neither runs where it isn't listed.
+    expect(failure("core-audit-anonymous")).toMatchObject({ _tag: "Unauthorized" });
+    expect(failure("core-audit-unaudited")).toMatchObject({ _tag: "AuditDenied" });
+    expect(expected.find((line) => line.call === "core-audit")?.ok).toEqual({
+      remote: false,
+      surface: "core",
+      middleware: ["acme/Audited", "acme/CoreAuth"],
+    });
+    expect(expected.find((line) => line.call === "core-status")?.ok).toBe("serving");
     expect(expected.find((line) => line.call === "core-presence")?.ok).toMatchObject({
       status: { user_id: "a1B2c3D4", last_update: "2026-12-11T10:00:00.000Z" },
       playing: { id: "1.21.4", stable: true },

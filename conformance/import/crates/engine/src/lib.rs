@@ -69,10 +69,15 @@ fn status(user_id: presence::UserId) -> presence::UserStatus {
 }
 
 /// What the RPC is in the group that serves it, as Effect's handler reads `options.rpc`.
-fn view(context: &RpcContext) -> RpcView {
+pub fn view(context: &RpcContext) -> RpcView {
     RpcView {
         remote: context.annotation_as("acme/Remote").unwrap_or(false),
         surface: context.annotation_as("acme/Surface"),
-        middleware: context.rpc().middleware.iter().map(|key| key.to_string()).collect(),
+        middleware: context
+            .rpc()
+            .middleware
+            .iter()
+            .map(|key| key.to_string())
+            .collect(),
     }
 }

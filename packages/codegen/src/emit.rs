@@ -148,7 +148,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         ItemKind::Schema { representation } => world.representations[*representation]["$ref"]
             .as_str()
             .map(str::to_string),
-        ItemKind::Constant { .. } | ItemKind::RpcGroup { .. } => None,
+        ItemKind::Constant { .. } | ItemKind::RpcGroup { .. } | ItemKind::Middleware { .. } => None,
     };
 
     // A schema whose home is Rust is that type.
@@ -188,7 +188,15 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     .map(drop)
                     .map_err(|errors| join_errors(&errors))
             }
-            ItemKind::RpcGroup { .. } => Ok(()),
+            ItemKind::RpcGroup { .. } | ItemKind::Middleware { error: None, .. } => Ok(()),
+            ItemKind::Middleware {
+                error: Some(error), ..
+            } => {
+                document.representations = vec![representations[*error].clone()];
+                codegen::generate(&document, &[format!("{}Error", item.name)])
+                    .map(drop)
+                    .map_err(|errors| format!("its error {}", join_errors(&errors)))
+            }
             ItemKind::Constant { value } => constant(&item.name, value).map(drop),
         };
         if let Err(reason) = result {
@@ -777,6 +785,14 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                             )
                         })
                     }
+                    ItemKind::Middleware { key, error } => middleware(
+                        name,
+                        key,
+                        *error,
+                        &representations,
+                        &mut document,
+                        &paths_from(at),
+                    ),
                     ItemKind::Schema { .. } => Ok(String::new()),
                 };
                 if let (Ok(_), ItemKind::Schema { .. }, None) = (&code, &entry.kind, at) {
@@ -1383,7 +1399,9 @@ fn indent(code: &str) -> String {
 /// The Rust name of an item: types in PascalCase, constants in SCREAMING_SNAKE_CASE.
 fn rust_item_name(name: &str, kind: &ItemKind) -> String {
     match kind {
-        ItemKind::Schema { .. } | ItemKind::RpcGroup { .. } => codegen::pascal_case(name),
+        ItemKind::Schema { .. } | ItemKind::RpcGroup { .. } | ItemKind::Middleware { .. } => {
+            codegen::pascal_case(name)
+        }
         ItemKind::Constant { .. } => words(name).join("_").to_ascii_uppercase(),
     }
 }
@@ -1395,6 +1413,7 @@ fn item_representations<'a>(
 ) -> impl Iterator<Item = usize> + 'a {
     let (schema, members) = match kind {
         ItemKind::Schema { representation } => (Some(*representation), &[][..]),
+        ItemKind::Middleware { error, .. } => (*error, &[][..]),
         ItemKind::RpcGroup { members } => (None, members.as_slice()),
         ItemKind::Constant { .. } => (None, &[][..]),
     };
@@ -1746,6 +1765,49 @@ fn group_source(
     out
 }
 
+/// An `RpcMiddleware.Service` as Rust: a unit struct implementing `MiddlewareKey`, which a server
+/// provides an implementation for. Its error is the Rust type of its error schema; one that
+/// needs an item of its own gets it in a module named after the middleware.
+fn middleware(
+    name: &str,
+    key: &str,
+    error: Option<usize>,
+    representations: &[Representation],
+    document: &mut MultiDocument,
+    paths: &HashMap<String, String>,
+) -> Result<String, String> {
+    let own = codegen::pascal_case(name);
+    let mut code = String::new();
+    let error = match error {
+        None => "::rsfx::Never".to_string(),
+        Some(error) => {
+            document.representations = vec![representations[error].clone()];
+            let reserved = ["Error".to_string()];
+            let codegen::Types {
+                module,
+                types,
+                items,
+            } = codegen::generate_types(document, &[format!("{own}Error")], paths, &reserved)
+                .map_err(|errors| join_errors(&errors))?;
+            match items[0].is_empty() {
+                true => types[0].clone(),
+                false => {
+                    let module_name = module_name(name);
+                    let body = module.split_once('\n').map_or("", |(_, rest)| rest);
+                    let body = format!("{body}\npub type Error = {};\n", types[0]);
+                    let _ = write!(code, "pub mod {module_name} {{\n{}}}\n\n", indent(&body));
+                    format!("{module_name}::Error")
+                }
+            }
+        }
+    };
+    let _ = write!(
+        code,
+        "/// The key of the middleware `{key}`. A server provides it with `RpcServerBuilder::provide`.\npub struct {own};\n\nimpl ::rsfx::rpc::MiddlewareKey for {own} {{\n    const KEY: &'static str = {key:?};\n    type Error = {error};\n}}\n"
+    );
+    Ok(code)
+}
+
 /// serde as `rsfx` re-exports it, so a crate that holds generated code needs no serde of its own.
 const SERDE: &str = "::rsfx::schema::codec::serde";
 
@@ -1940,6 +2002,9 @@ fn plan(
                             used.insert(Node::Item(home));
                         }
                     }
+                }
+                ItemKind::Middleware { error, .. } => {
+                    roots.extend(error.map(|error| &world.representations[error]));
                 }
                 ItemKind::Constant { .. } => {}
             },

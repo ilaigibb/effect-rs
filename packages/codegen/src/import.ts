@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { build } from "esbuild";
 import { Predicate, Schema, SchemaAST, SchemaRepresentation } from "effect";
-import { RpcSchema, type Rpc, type RpcGroup } from "effect/rpc";
+import { RpcMiddleware, RpcSchema, type Rpc, type RpcGroup } from "effect/rpc";
 import { isConstant, wireForm } from "./document.ts";
 import { loadModules } from "./load.ts";
 
@@ -58,6 +58,8 @@ export type Item = { readonly name: string; readonly home: number } & (
   | { readonly kind: "schema"; readonly representation: number }
   | { readonly kind: "constant"; readonly value: unknown }
   | { readonly kind: "rpc-group"; readonly members: ReadonlyArray<MemberItem> }
+  /** An `RpcMiddleware.Service`: the key RPCs list it by, and its error, or null for none. */
+  | { readonly kind: "middleware"; readonly key: string; readonly error: number | null }
 );
 
 /**
@@ -150,15 +152,18 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
   const itemOf = new Map<Group, number>();
   const unsupported = new Map<Group, Unsupported & { readonly home: number }>();
   const schemas: Array<{ readonly name: string; readonly schema: Schema.Top }> = [];
-  // RPC parts follow the schemas in the document, unnamed so inline ones stay inline, so RPC
-  // groups come last.
+  // RPC and middleware parts follow the schemas in the document, unnamed so inline ones stay
+  // inline, so RPC groups and middleware come last.
   const parts: Array<SchemaAST.AST> = [];
+  const part = (ast: SchemaAST.AST) => {
+    parts.push(ast);
+    return schemas.length + parts.length - 1;
+  };
   const exported = new Set<SchemaAST.AST>();
   for (const group of groups.values())
     if (Schema.isSchema(group.value)) exported.add(group.value.ast);
-  const ordered = [...groups.values()].sort(
-    (a, b) => Number(isRpcGroup(a.value)) - Number(isRpcGroup(b.value)),
-  );
+  const last = (value: unknown) => Number(isRpcGroup(value) || isMiddleware(value));
+  const ordered = [...groups.values()].sort((a, b) => last(a.value) - last(b.value));
   const homeOf = (group: Group) =>
     group.holders.find(
       (holder) =>
@@ -204,11 +209,23 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
         representation: schemas.length,
       });
       schemas.push({ name: home.name, schema: group.value });
+    } else if (isMiddleware(group.value)) {
+      const error = group.value.error;
+      const problem = SchemaAST.isNever(error.ast) ? undefined : problemOf(error, true);
+      if (problem !== undefined) {
+        const detail = `has an error that ${problem}`;
+        unsupported.set(group, { unsupported: "schema", detail, home: home.file });
+        continue;
+      }
+      itemOf.set(group, items.length);
+      items.push({
+        name: home.name,
+        home: home.file,
+        kind: "middleware",
+        key: group.value.key,
+        error: SchemaAST.isNever(error.ast) ? null : part(error.ast),
+      });
     } else if (isRpcGroup(group.value)) {
-      const part = (ast: SchemaAST.AST) => {
-        parts.push(ast);
-        return schemas.length + parts.length - 1;
-      };
       const members = [...(group.value.requests.values() as Iterable<Rpc.AnyWithProps>)].map(
         (rpc): MemberItem => {
           const own = describeRpc(rpc, exported, problemOf);
@@ -275,7 +292,7 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
 
 /** Exports Rust never generates, with what they are. Schemas and plain constants return nothing. */
 function classify(value: unknown): Unsupported | undefined {
-  if (Schema.isSchema(value) || isRpcGroup(value)) return undefined;
+  if (Schema.isSchema(value) || isRpcGroup(value) || isMiddleware(value)) return undefined;
   // The ids `isHttpApi` and `isHttpApiGroup` check; importing them loads `effect/http-api` each run.
   if (
     Predicate.hasProperty(value, "~effect/http-api/HttpApi") ||
@@ -285,6 +302,10 @@ function classify(value: unknown): Unsupported | undefined {
   if (typeof value === "function") return { unsupported: "function", detail: "a function" };
   if (isConstant(value)) return undefined;
   return { unsupported: "value", detail: describe(value) };
+}
+
+function isMiddleware(value: unknown): value is RpcMiddleware.AnyService {
+  return typeof value === "function" && Predicate.hasProperty(value, RpcMiddleware.TypeId);
 }
 
 // `RpcGroup`'s type id exists only in its type: at runtime a group is a bare function with

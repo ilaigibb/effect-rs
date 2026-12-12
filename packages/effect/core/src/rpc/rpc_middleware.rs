@@ -2,6 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::rpc::RpcContext;
@@ -18,6 +19,14 @@ pub trait RpcMiddleware: Send + Sync + 'static {
         &self,
         context: &mut RpcContext,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+}
+
+/// A middleware's key, as Effect's `RpcMiddleware.Service`: the contract's RPCs list it, and a
+/// server [`provide`](crate::rpc::RpcServerBuilder::provide)s one implementation for it, which
+/// runs on those RPCs only. `import!` generates one for each imported `RpcMiddleware.Service`.
+pub trait MiddlewareKey: 'static {
+    const KEY: &'static str;
+    type Error: Serialize + DeserializeOwned + Send + 'static;
 }
 
 pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

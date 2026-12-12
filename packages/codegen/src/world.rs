@@ -70,7 +70,8 @@ pub enum Unsupported {
     Value,
 }
 
-/// A schema, constant or RPC group, defined once in its home file and re-exported by the others.
+/// A schema, constant, RPC group or RPC middleware, defined once in its home file and re-exported
+/// by the others.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Item {
     pub name: String,
@@ -82,9 +83,20 @@ pub struct Item {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum ItemKind {
-    Schema { representation: usize },
-    Constant { value: Value },
-    RpcGroup { members: Vec<MemberItem> },
+    Schema {
+        representation: usize,
+    },
+    Constant {
+        value: Value,
+    },
+    RpcGroup {
+        members: Vec<MemberItem>,
+    },
+    /// An `RpcMiddleware.Service`: the key RPCs list it by, and its error, if it can fail.
+    Middleware {
+        key: String,
+        error: Option<usize>,
+    },
 }
 
 /// One RPC. Each part is a representation, or `None` for a void payload or success and for an
