@@ -23,6 +23,8 @@ pub struct Exports {
     pub modules: BTreeMap<String, BTreeMap<String, String>>,
     /// Types with `#[derive(Schema)]` that TypeScript cannot have, each with the reason.
     pub skipped: Vec<String>,
+    /// Every module file read, so a `#[path]` outside the crate's folder is watched too.
+    pub files: Vec<String>,
 }
 
 /// The build script of the program `@rsfx/codegen` writes for a crate: reads the crate whose root
@@ -56,8 +58,9 @@ fn main_rs(exports: &Exports, krate: &str) -> String {
         code.push_str(&format!("\n        .schema::<::{krate}::{path}>({name:?})"));
     }
     let modules = serde_json::to_string(&exports.modules).expect("names serialize");
+    let files = serde_json::to_string(&exports.files).expect("paths serialize");
     code.push_str(&format!(
-        ";\n    println!(\"{{}}\", export.to_json());\n    println!(\"{{}}\", {modules:?});\n}}\n"
+        ";\n    println!(\"{{}}\", export.to_json());\n    println!(\"{{}}\", {modules:?});\n    println!(\"{{}}\", {files:?});\n}}\n"
     ));
     code
 }
@@ -67,6 +70,7 @@ struct Crate {
     modules: Vec<Module>,
     types: Vec<Type>,
     features: HashSet<String>,
+    files: Vec<String>,
 }
 
 struct Module {
@@ -105,6 +109,7 @@ impl Crate {
         let syntax = syn::parse_file(&text)
             .map_err(|error| format!("cannot parse {}: {error}", file.display()))?;
         println!("cargo:rerun-if-changed={}", file.display());
+        self.files.push(file.display().to_string());
         let id = self.new_module(parent);
         self.load_items(
             id,
@@ -369,10 +374,13 @@ impl Crate {
 
     /// The names `module` exports, with what each one is. A name the module binds itself, even
     /// privately, shadows a glob's, and one two globs bring in as different items is ambiguous.
-    fn public_names(&self, module: usize, seen: &mut HashSet<usize>) -> Vec<(String, Target)> {
-        if !seen.insert(module) {
+    /// `within` holds the modules whose globs led here, so only a cycle stops the walk: a module
+    /// two globs reach is read for each.
+    fn public_names(&self, module: usize, within: &mut Vec<usize>) -> Vec<(String, Target)> {
+        if within.contains(&module) {
             return Vec::new();
         }
+        within.push(module);
         let mut names = Vec::new();
         for (name, entry) in &self.modules[module].names {
             let target = match entry {
@@ -387,7 +395,7 @@ impl Crate {
         for (public, path) in &self.modules[module].globs {
             let resolved = self.resolve(module, path, &mut Vec::new());
             if let (true, Some(Target::Module(id))) = (public, resolved) {
-                for (name, target) in self.public_names(id, seen) {
+                for (name, target) in self.public_names(id, within) {
                     let entry = globbed.entry(name).or_insert(Some(target));
                     if *entry != Some(target) {
                         *entry = None;
@@ -406,18 +414,22 @@ impl Crate {
                 names.push((name, target));
             }
         }
+        within.pop();
         names
     }
 
     /// Walks the public modules from the root, shortest paths first. A module reached again
     /// under another name (`pub use a as b`) is a subpath again, but never inside itself.
     fn exports(&self) -> Exports {
-        let mut exports = Exports::default();
+        let mut exports = Exports {
+            files: self.files.clone(),
+            ..Exports::default()
+        };
         let mut paths: BTreeMap<usize, String> = BTreeMap::new();
         let mut queue = VecDeque::from([(0, Vec::<String>::new(), vec![0])]);
         let mut found: Vec<(Vec<String>, String, usize)> = Vec::new();
         while let Some((module, path, within)) = queue.pop_front() {
-            for (name, target) in self.public_names(module, &mut HashSet::new()) {
+            for (name, target) in self.public_names(module, &mut Vec::new()) {
                 match target {
                     Target::Module(id) if !within.contains(&id) => {
                         let mut child = path.clone();
@@ -457,11 +469,12 @@ impl Crate {
                 .filter(|other| other.schema && other.name == type_.name)
                 .count()
                 > 1;
-            // Each key is already a TypeScript identifier, so no two can become the same one.
-            let base = match shared {
+            // Each key is already the TypeScript identifier `toTypeScript` makes of it, so no two
+            // can become the same one there.
+            let base = identifier(&match shared {
                 true => path.replace("::", "_"),
                 false => type_.name.clone(),
-            };
+            });
             let key = (1..)
                 .map(|n| match n {
                     1 => base.clone(),
@@ -483,6 +496,29 @@ impl Crate {
             }
         }
         exports
+    }
+}
+
+/// `identifier` in document.ts: the TypeScript name `toTypeScript` gives a schema's key.
+fn identifier(name: &str) -> String {
+    let words = name
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        .filter(|word| !word.is_empty());
+    let mut joined = String::new();
+    for (index, word) in words.enumerate() {
+        let mut chars = word.chars();
+        match (index, chars.next()) {
+            (0, _) => joined.push_str(word),
+            (_, Some(first)) => {
+                joined.push(first.to_ascii_uppercase());
+                joined.push_str(chars.as_str());
+            }
+            (_, None) => {}
+        }
+    }
+    match joined.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '$') {
+        true => joined,
+        false => format!("_{joined}"),
     }
 }
 

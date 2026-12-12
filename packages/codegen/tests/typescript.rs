@@ -23,6 +23,8 @@ fn exports_follow_public_paths() {
     assert_eq!(
         exports.types,
         names(&[
+            ("Caf", "Café"),
+            ("Caf_2", "Caf"),
             ("Change", "Change"),
             ("ContentType", "ContentType"),
             ("Custom", "Custom"),
@@ -38,6 +40,8 @@ fn exports_follow_public_paths() {
         ])
     );
     let root = names(&[
+        ("Caf", "Caf_2"),
+        ("Café", "Caf"),
         ("Change", "Change"),
         ("ContentType", "ContentType"),
         ("Custom", "Custom"),

@@ -65,6 +65,33 @@ pub mod both {
     struct Hidden;
 }
 
+// `first` binds `X` privately, so its glob of `lone` brings none, while `X` in `second` is
+// ambiguous: neither exports `X`, though both read `lone`.
+mod lone {
+    #[derive(Schema)]
+    pub struct X;
+}
+mod also {
+    #[derive(Schema)]
+    pub struct X;
+}
+pub mod first {
+    use super::also::X;
+    pub use super::lone::*;
+}
+pub mod second {
+    pub use super::lone::*;
+    pub use super::also::*;
+}
+pub use first::*;
+pub use second::*;
+
+// TypeScript keys keep only ASCII, so both would be `Caf` if keys were not checked there.
+#[derive(Schema)]
+pub struct Café;
+#[derive(Schema)]
+pub struct Caf;
+
 // Its key would be `left_Twin`'s if keys were not checked.
 #[allow(non_camel_case_types)]
 #[derive(Schema)]

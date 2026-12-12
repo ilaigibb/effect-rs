@@ -48,10 +48,14 @@ interface Workspace {
   readonly crates: ReadonlyArray<Crate>;
 }
 
-/** What the crate's program prints: its schemas, and the names each public module exports. */
+/**
+ * What the crate's program prints: its schemas, the names each public module exports, and the
+ * module files its scan read.
+ */
 interface Printed {
   readonly export: ExportJson;
   readonly modules: Record<string, Record<string, string>>;
+  readonly files: ReadonlyArray<string>;
 }
 
 /**
@@ -96,7 +100,12 @@ export async function watch(directory: string, log: (line: string) => void): Pro
         const workspace = cargoWorkspace(project);
         manifests = workspace.root;
         const crates = importedCrates(project, workspace.crates);
-        folders = new Set(crates.flatMap((crate) => crate.sources));
+        folders = new Set(
+          crates.flatMap((crate) => [
+            ...crate.sources,
+            ...outsideFiles(workspace, crate).map((file) => dirname(file)),
+          ]),
+        );
         for (const crate of crates) await writePackage(project, workspace, crate);
         log(`rsfx: ${crates.length === 0 ? "no crates imported" : names(crates)}`);
       } catch (error) {
@@ -238,7 +247,8 @@ function sourceFiles(directory: string): Array<string> {
 /** Builds and runs the crate's program unless its sources are unchanged, then writes its package. */
 async function writePackage(project: string, workspace: Workspace, crate: Crate): Promise<void> {
   const cache = join(workspace.target, "rsfx-typescript", crate.name);
-  const hash = sourceHash(workspace, crate);
+  const outside = outsideFiles(workspace, crate);
+  const hash = sourceHash(workspace, crate, outside);
   const printedFile = join(cache, "printed.json");
   const stamp = join(cache, "hash");
   let printed: Printed;
@@ -247,7 +257,10 @@ async function writePackage(project: string, workspace: Workspace, crate: Crate)
   } else {
     printed = await runProgram(workspace, crate, cache);
     writeIfChanged(printedFile, JSON.stringify(printed));
-    writeIfChanged(stamp, hash);
+    // A module file that moved outside the hashed folders was not hashed: build again next time.
+    const same = JSON.stringify(outsideFiles(workspace, crate)) === JSON.stringify(outside);
+    if (same) writeIfChanged(stamp, hash);
+    else rmSync(stamp, { force: true });
   }
   const folder = join(project, ".rsfx", ...crate.packageName.split("/"));
   for (const [file, content] of packageFiles(crate, printed)) {
@@ -384,10 +397,11 @@ rsfx-build = { ${dependency(build)}, features = ["typescript"] }
           ),
     );
   });
-  const [exportLine, modulesLine] = stdout.trim().split(/\r?\n/);
+  const [exportLine, modulesLine, filesLine] = stdout.trim().split(/\r?\n/);
   return {
     export: JSON.parse(exportLine!) as ExportJson,
     modules: JSON.parse(modulesLine!) as Printed["modules"],
+    files: JSON.parse(filesLine!) as Printed["files"],
   };
 }
 
@@ -420,8 +434,21 @@ function toml(text: string): string {
   return JSON.stringify(text.split(sep).join("/"));
 }
 
+/**
+ * The module files the crate's last scan read outside its folders, through `#[path]`. A new one
+ * appears only when a file already hashed changes to name it.
+ */
+function outsideFiles(workspace: Workspace, crate: Crate): Array<string> {
+  const printed = read(join(workspace.target, "rsfx-typescript", crate.name, "printed.json"));
+  if (printed === undefined) return [];
+  const { files = [] } = JSON.parse(printed) as Partial<Printed>;
+  return files
+    .filter((file) => !crate.sources.some((folder) => isInside(file, folder)))
+    .sort();
+}
+
 /** A hash of every file the crate's schemas come from, and of this generator. */
-function sourceHash(workspace: Workspace, crate: Crate): string {
+function sourceHash(workspace: Workspace, crate: Crate, outside: ReadonlyArray<string>): string {
   const hash = createHash("sha256");
   hash.update(GENERATOR_VERSION);
   hash.update(JSON.stringify(crate.features));
@@ -431,13 +458,17 @@ function sourceHash(workspace: Workspace, crate: Crate): string {
       hash.update(readFileSync(file));
     }
   }
+  for (const file of outside) {
+    hash.update(file);
+    hash.update(read(file) ?? "");
+  }
   const lock = join(workspace.root, "Cargo.lock");
   if (existsSync(lock)) hash.update(readFileSync(lock));
   return hash.digest("hex");
 }
 
 /** Changes whenever the program or the package it writes changes shape. */
-const GENERATOR_VERSION = "1";
+const GENERATOR_VERSION = "2";
 
 function rustFiles(directory: string): Array<string> {
   return readdirSync(directory, { withFileTypes: true })

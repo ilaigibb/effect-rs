@@ -93,6 +93,7 @@ describe("a crate's package follows its source", () => {
     const name = `edited_${Date.now()}`;
     const crate = join(workspace, "crates", name);
     const project = join(crate, "ts");
+    const outside = join(workspace, "crates", `${name}_extra.rs`);
     const lock = readFileSync(join(workspace, "Cargo.lock"), "utf8");
     const write = (body: string) => writeFileSync(join(crate, "src", "lib.rs"), body);
     const schemas = () => readFileSync(join(project, ".rsfx", name, "schemas.ts"), "utf8");
@@ -114,12 +115,29 @@ describe("a crate's package follows its source", () => {
       await generate(project);
       expect(schemas()).toContain('"pinned": Schema.Boolean');
 
+      // A module outside the crate's folder, through `#[path]`, is a source too. The second
+      // generation records it, so the edit below is the only change the third one sees.
+      const extra = (fields: string) =>
+        writeFileSync(
+          outside,
+          `use rsfx::schema::Schema;\nuse serde::{Deserialize, Serialize};\n\n#[derive(Schema, Serialize, Deserialize)]\npub struct Extra {\n${fields}}\n`,
+        );
+      extra("    pub a: String,\n");
+      write(`${note("    pub text: String,\n")}\n#[path = "../../${name}_extra.rs"]\npub mod extra;\n`);
+      await generate(project);
+      await generate(project);
+      expect(schemas()).not.toContain('"b"');
+      extra("    pub a: String,\n    pub b: bool,\n");
+      await generate(project);
+      expect(schemas()).toContain('"b": Schema.Boolean');
+
       write(note("    pub text: Missing,\n"));
       await expect(generate(project)).rejects.toThrow(
         `cannot build the schemas of the crate \`${name}\``,
       );
     } finally {
       rmSync(crate, { recursive: true, force: true });
+      rmSync(outside, { force: true });
       rmSync(join(workspace, "target", "rsfx-typescript", name), { recursive: true, force: true });
       writeFileSync(join(workspace, "Cargo.lock"), lock);
     }

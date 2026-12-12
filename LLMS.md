@@ -236,7 +236,10 @@ committed. Run it before tsc, tests or a build
 (`"check": "rsfx-codegen rust && tsc -p ."`), and `rsfx-codegen rust --watch`
 beside the dev server. It builds a small program per crate the first time,
 then again only when the crate's Rust changes. A generic type gets no schema,
-and a name two modules share is left out of the root; generating says so.
+and a name two modules share is left out of the root; generating says so. The
+crate must build before its package exists, so it cannot `import!` a contract
+that imports it back: keep the types such a contract holds in a crate of their
+own.
 
 Rust that imports a contract holding such a type uses the Rust type itself,
 never a copy: `import!({ UserStatus } from ...)` is the crate's own
