@@ -52,13 +52,14 @@ impl Drop for TempDb {
 }
 
 async fn client(path: &std::path::Path) -> SqlClient<Sqlite> {
-    // As `rsfx::sql_sqlite` opens one: WAL, so readers never block the writer.
+    // As `rsfx::sql_sqlite` opens one: WAL, on one connection.
     let options = SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal);
     SqlClient::new(
         SqlitePoolOptions::new()
+            .max_connections(1)
             .connect_with(options)
             .await
             .unwrap(),
