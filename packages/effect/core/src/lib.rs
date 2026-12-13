@@ -39,6 +39,7 @@ pub mod reactivity;
 mod redacted;
 pub mod request_resolver;
 mod runtime;
+pub mod schedule;
 pub mod schema;
 mod scope;
 mod subscription_ref;
@@ -107,6 +108,36 @@ macro_rules! __workflow {
 macro_rules! __workflow {
     ($($workflow:tt)*) => {};
 }
+
+/// `import!`'s `HttpApi`: its module and struct, when `http-api` is on.
+#[doc(hidden)]
+#[cfg(feature = "http-api")]
+#[macro_export]
+macro_rules! __http_api {
+    ($name:ident $module:ident { $($item:item)* }) => { $($item)* };
+}
+
+#[doc(hidden)]
+#[cfg(not(feature = "http-api"))]
+#[macro_export]
+macro_rules! __http_api {
+    ($name:ident $module:ident { $($item:item)* }) => {
+        #[allow(non_camel_case_types)]
+        pub struct $name(pub ())
+        where
+            for<'a> &'a (): $crate::HttpApiFeature;
+        pub mod $module {}
+    };
+}
+
+/// Holds only with `http-api`, so an imported `HttpApi` without it fails where it is used.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "an imported HttpApi needs rsfx's `http-api` feature",
+    label = "used here",
+    note = "fix: turn on the `http-api` feature of `rsfx`"
+)]
+pub trait HttpApiFeature {}
 
 pub use cause::{Cause, Reason};
 pub use defect::{Defect, die};

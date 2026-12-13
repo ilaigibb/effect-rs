@@ -276,7 +276,7 @@ impl<const STATUS: u16> Success for Binary<STATUS> {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Form<T>(pub T);
 
-impl<T: Serialize + DeserializeOwned + Send + 'static> Payload for Form<T> {
+impl<T: rsfx::schema::Schema + Serialize + DeserializeOwned + Send + 'static> Payload for Form<T> {
     fn content_types() -> &'static [&'static str] {
         &[FORM_URLENCODED]
     }

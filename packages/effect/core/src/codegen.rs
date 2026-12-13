@@ -1119,13 +1119,27 @@ impl<'a> Generator<'a> {
                     false => inner,
                 }
             }
-            Representation::String { content, .. } => {
-                if content.is_some() {
+            Representation::String {
+                content: Some(content),
+                ..
+            } => {
+                let schema = (content["mediaType"] == "application/json")
+                    .then(|| {
+                        serde_json::from_value::<Representation>(content["schema"].clone()).ok()
+                    })
+                    .flatten();
+                let Some(schema) = schema else {
                     return fail(
                         path,
-                        "strings with encoded content (Schema.fromJsonString and friends) have no Rust form yet",
+                        "strings with encoded content other than JSON have no Rust form yet",
                     );
-                }
+                };
+                format!(
+                    "::rsfx::schema::JsonString<{}>",
+                    self.map(&schema, hint, false, path)?
+                )
+            }
+            Representation::String { .. } => {
                 // Effect's UUID, `Schema.String.check(Schema.isUUID())`, versioned or not. Any other
                 // check might care about the case `Uuid` loses, so it keeps the string.
                 match !checks.is_empty() && checks.iter().all(is_uuid) {

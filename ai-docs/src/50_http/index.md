@@ -5,9 +5,11 @@ Effect's path syntax, `HttpClient`, and trace headers. `rsfx::socket` is
 `effect/socket`: a `Socket` over a websocket or any byte stream, such as a TCP
 or QUIC stream. An `RpcServer` serves over all of them at once.
 
-`rsfx::http_api` is `effect/http-api`: declare an `HttpApi` in Rust and serve it
-so Effect's `HttpApiClient` cannot tell it from `HttpApiBuilder`. `import!`
-cannot bring an `HttpApi` from TypeScript yet, so for now an RPC group is the
-contract to share. See the
-[conformance `HttpApi`](./packages/effect/core/examples/http_api_conformance/api.rs)
-for every feature it supports.
+`rsfx::http_api` is `effect/http-api`. Import an `HttpApi` from TypeScript and
+Rust serves it so Effect's `HttpApiClient` cannot tell it from `HttpApiBuilder`,
+and calls it, Effect's server included, as `HttpApiClient.make` does. An
+endpoint Rust cannot make yet (a stream, several successes, a response that is
+not JSON, a payload that is neither JSON nor a URL-encoded form, middleware)
+fails where it is named, and so does serving its API. To declare an
+`HttpApi` in Rust instead, see the
+[conformance `HttpApi`](./packages/effect/core/examples/http_api_conformance/api.rs).

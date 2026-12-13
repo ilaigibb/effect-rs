@@ -20,6 +20,9 @@ rpc_defect = []
 rpc_handler = []
 rpc_call = []
 group_rpc = []
+http_endpoint = []
+http_serve = []
+http_clash = []
 
 [dependencies]
-rsfx.workspace = true
+rsfx = { workspace = true, features = ["http-api"] }

@@ -10,6 +10,7 @@ use std::convert::Infallible;
 
 use crate::http::Body;
 use http::StatusCode;
+use rsfx::schema::Schema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -128,4 +129,66 @@ builtin! {
     InternalServerError, InternalServerErrorNoContent, 500;
     NotImplemented, NotImplementedNoContent, 501;
     ServiceUnavailable, ServiceUnavailableNoContent, 503;
+}
+
+/// One error an imported endpoint declares: its status, its `_tag` when it has one, and, for one
+/// sent with no body (`HttpApiSchema.asNoContent`), the value it decodes to, as JSON text.
+#[derive(Debug, Clone, Copy)]
+pub struct ErrorCase {
+    pub status: u16,
+    pub tag: Option<&'static str>,
+    pub empty: Option<&'static str>,
+}
+
+/// [`HttpApiEndpoint::error_response`](crate::http_api::HttpApiEndpoint::error_response) of an
+/// imported endpoint: the error through its schema, with the status of the case it matches.
+pub fn error_response<E: Schema + Serialize + 'static>(cases: &[ErrorCase], error: &E) -> Response {
+    let Ok(json) = rsfx::schema::encode(error) else {
+        return response(500, None, Body::empty());
+    };
+    let tag = json.get("_tag").and_then(|tag| tag.as_str());
+    match cases
+        .iter()
+        .find(|case| case.tag.is_none() || case.tag == tag)
+    {
+        Some(ErrorCase {
+            status,
+            empty: Some(_),
+            ..
+        }) => empty_response(*status),
+        Some(case) => match rsfx::json::to_vec(&json) {
+            Ok(body) => response(case.status, Some(APPLICATION_JSON), body),
+            Err(_) => response(500, None, Body::empty()),
+        },
+        None => response(500, None, Body::empty()),
+    }
+}
+
+/// [`HttpApiEndpoint::error_from_response`](crate::http_api::HttpApiEndpoint::error_from_response)
+/// of an imported endpoint: among the cases with this status, an empty body is the one sent
+/// empty, and a body decodes through the error's schema into one whose tag the status declares.
+pub fn error_from_response<E: Schema + DeserializeOwned + 'static>(
+    cases: &[ErrorCase],
+    status: StatusCode,
+    body: &[u8],
+) -> Option<E> {
+    let mut cases = cases
+        .iter()
+        .filter(|case| case.status == status.as_u16())
+        .peekable();
+    cases.peek()?;
+    let cases: Vec<&ErrorCase> = cases.collect();
+    let empty = cases.iter().find_map(|case| case.empty);
+    let has_body = cases.iter().any(|case| case.empty.is_none());
+    if let Some(empty) = empty
+        && (body.is_empty() || !has_body)
+    {
+        return rsfx::schema::decode_str(empty).ok();
+    }
+    let json: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let tag = json.get("_tag").and_then(|tag| tag.as_str());
+    let declared = cases
+        .iter()
+        .any(|case| case.empty.is_none() && (case.tag.is_none() || case.tag == tag));
+    declared.then(|| rsfx::schema::decode(json).ok()).flatten()
 }

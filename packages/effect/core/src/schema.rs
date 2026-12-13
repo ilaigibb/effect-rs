@@ -45,8 +45,8 @@ pub use representation::{
 #[cfg(feature = "derive")]
 pub use rsfx_macros::Schema;
 pub use types::{
-    BigInt, BoolLiteral, IntLiteral, Json, NonEmptyArray, Null, StringInt, TaggedOption,
-    Uint8Array, double_option, number,
+    BigInt, BoolLiteral, IntLiteral, Json, JsonString, NonEmptyArray, Null, StringInt,
+    TaggedOption, Uint8Array, double_option, number,
 };
 pub use uuid::Uuid;
 

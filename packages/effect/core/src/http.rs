@@ -27,7 +27,7 @@ pub use bytes::Bytes;
 pub use headers::Headers;
 pub use http;
 #[cfg(feature = "http")]
-pub use http_client::HttpClient;
+pub use http_client::{HttpClient, RetryTransient, WithRateLimiter, is_transient_response};
 #[cfg(feature = "http")]
 pub use http_router::HttpRouter;
 #[cfg(feature = "http")]

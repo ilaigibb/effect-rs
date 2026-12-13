@@ -9,6 +9,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { build } from "esbuild";
 import { Predicate, Schema, SchemaAST, SchemaRepresentation } from "effect";
+import type { HttpApi, HttpApiEndpoint } from "effect/http-api";
 import { RpcMiddleware, RpcSchema, type Rpc, type RpcGroup } from "effect/rpc";
 import type { Workflow } from "effect/workflow";
 import { isConstant, wireForm } from "./document.ts";
@@ -55,14 +56,52 @@ interface Unsupported {
   readonly detail: string;
 }
 
-export type Item = { readonly name: string; readonly home: number } & (
+export type Item = { readonly name: string; readonly home: number } &
   /** A schema, or a `Workflow.make`'s payload, named after the workflow. */
-  | { readonly kind: "schema"; readonly representation: number; readonly workflow?: WorkflowItem }
-  | { readonly kind: "constant"; readonly value: unknown }
-  | { readonly kind: "rpc-group"; readonly members: ReadonlyArray<MemberItem> }
-  /** An `RpcMiddleware.Service`: the key RPCs list it by, and its error, or null for none. */
-  | { readonly kind: "middleware"; readonly key: string; readonly error: number | null }
-);
+  (
+    | { readonly kind: "schema"; readonly representation: number; readonly workflow?: WorkflowItem }
+    | { readonly kind: "constant"; readonly value: unknown }
+    | { readonly kind: "rpc-group"; readonly members: ReadonlyArray<MemberItem> }
+    /** An `RpcMiddleware.Service`: the key RPCs list it by, and its error, or null for none. */
+    | { readonly kind: "middleware"; readonly key: string; readonly error: number | null }
+    | {
+        readonly kind: "http-api";
+        readonly identifier: string;
+        readonly groups: ReadonlyArray<GroupItem>;
+      }
+  );
+
+export interface GroupItem {
+  readonly identifier: string;
+  readonly topLevel: boolean;
+  readonly endpoints: ReadonlyArray<EndpointItem>;
+}
+
+/**
+ * One endpoint, as Effect's client and server encode it. Each part is the representation of the
+ * schema it was declared with, before Effect wraps it for the string tree or JSON, or null for none.
+ * `errors` holds each declared error's status, `_tag` and, for one the server sends as an empty
+ * body, the JSON it decodes from that body. An endpoint Rust cannot make has only its `problem`.
+ */
+export interface EndpointItem {
+  readonly name: string;
+  readonly method: string;
+  readonly path: string;
+  readonly params: number | null;
+  readonly query: number | null;
+  readonly headers: number | null;
+  readonly payload: { readonly form: boolean; readonly representation: number } | null;
+  readonly success: { readonly status: number; readonly representation: number | null };
+  readonly error: number | null;
+  readonly errors: ReadonlyArray<ErrorCaseItem>;
+  readonly problem?: string;
+}
+
+export interface ErrorCaseItem {
+  readonly status: number;
+  readonly tag: string | null;
+  readonly empty: string | null;
+}
 
 /**
  * What a `Workflow.make` adds to its payload: its tag, its success and error as representations,
@@ -200,7 +239,12 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
     if (isWorkflow(group.value) && !exported.has(group.value.payloadSchema.ast))
       payloads.add(group.value.payloadSchema.ast);
   payloads.forEach((ast) => exported.add(ast));
-  const last = (value: unknown) => Number(isRpcGroup(value) || isMiddleware(value));
+  const last = (value: unknown) =>
+    Number(isRpcGroup(value) || isMiddleware(value) || isHttpApi(value));
+  // `asNoContent` wraps a schema in a new one: an export is found again by what its type side keeps.
+  const exportedByType = new Map<unknown, Schema.Top>();
+  for (const group of groups.values())
+    if (Schema.isSchema(group.value)) exportedByType.set(typeKey(group.value.ast), group.value);
   const ordered = [...groups.values()].sort((a, b) => last(a.value) - last(b.value));
   const homeOf = (group: Group) =>
     group.holders.find(
@@ -283,7 +327,12 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
       const members = [...(group.value.requests.values() as Iterable<Rpc.AnyWithProps>)].map(
         (rpc): MemberItem => {
           const own = describeRpc(rpc, exported, problemOf);
-          const identity = [rpc.payloadSchema, rpc.successSchema, rpc.errorSchema, rpc.defectSchema];
+          const identity = [
+            rpc.payloadSchema,
+            rpc.successSchema,
+            rpc.errorSchema,
+            rpc.defectSchema,
+          ];
           const key = [rpc._tag, ...identity.map(idOf)].join("\0");
           let index = rpcOf.get(key);
           if (index === undefined) {
@@ -312,6 +361,41 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
       );
       itemOf.set(group, items.length);
       items.push({ name: home.name, home: home.file, kind: "rpc-group", members });
+    } else if (isHttpApi(group.value)) {
+      const http = await import("effect/http-api");
+      const api = group.value;
+      const groupItems = Object.values(api.groups).map((apiGroup): GroupItem => ({
+        identifier: apiGroup.identifier,
+        topLevel: apiGroup.topLevel,
+        endpoints: Object.values(apiGroup.endpoints).map((endpoint) => {
+          const own = describeEndpoint(endpoint, http, exportedByType, problemOf);
+          if (typeof own === "string") return emptyEndpoint(endpoint, own);
+          const at = (ast: SchemaAST.AST | null) => (ast === null ? null : part(ast));
+          return {
+            name: endpoint.identifier,
+            method: endpoint.method,
+            path: endpoint.path,
+            params: at(own.params),
+            query: at(own.query),
+            headers: at(own.headers),
+            payload: own.payload && {
+              form: own.payload.form,
+              representation: part(own.payload.ast),
+            },
+            success: { status: own.success.status, representation: at(own.success.ast) },
+            error: own.errors.length === 0 ? null : part(unionOf(own.errors)),
+            errors: own.cases,
+          };
+        }),
+      }));
+      itemOf.set(group, items.length);
+      items.push({
+        name: home.name,
+        home: home.file,
+        kind: "http-api",
+        identifier: api.identifier,
+        groups: groupItems,
+      });
     } else {
       itemOf.set(group, items.length);
       items.push({ name: home.name, home: home.file, kind: "constant", value: group.value });
@@ -363,17 +447,222 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
 
 /** Exports Rust never generates, with what they are. Schemas and plain constants return nothing. */
 function classify(value: unknown): Unsupported | undefined {
-  if (Schema.isSchema(value) || isRpcGroup(value) || isMiddleware(value) || isWorkflow(value))
-    return undefined;
-  // The ids `isHttpApi` and `isHttpApiGroup` check; importing them loads `effect/http-api` each run.
   if (
-    Predicate.hasProperty(value, "~effect/http-api/HttpApi") ||
-    Predicate.hasProperty(value, "~effect/http-api/HttpApiGroup")
+    Schema.isSchema(value) ||
+    isRpcGroup(value) ||
+    isMiddleware(value) ||
+    isWorkflow(value) ||
+    isHttpApi(value)
   )
-    return { unsupported: "http-api", detail: "an HttpApi" };
+    return undefined;
+  // The id `isHttpApiGroup` checks; importing it loads `effect/http-api` each run.
+  if (Predicate.hasProperty(value, "~effect/http-api/HttpApiGroup"))
+    return { unsupported: "http-api", detail: "an HttpApiGroup" };
   if (typeof value === "function") return { unsupported: "function", detail: "a function" };
   if (isConstant(value)) return undefined;
   return { unsupported: "value", detail: describe(value) };
+}
+
+// The id `isHttpApi` checks; importing it loads `effect/http-api` each run.
+function isHttpApi(value: unknown): value is HttpApi.Top {
+  return Predicate.hasProperty(value, "~effect/http-api/HttpApi");
+}
+
+type HttpApiModule = typeof import("effect/http-api");
+
+// Effect 4.2.0 marks these `@internal`, so its published types leave them out.
+type HttpApiSchemaHelpers = HttpApiModule["HttpApiSchema"] & {
+  isStreamSchema(value: unknown): boolean;
+  isUpgrade(value: unknown): boolean;
+  getStatusSuccessSchema(schema: Schema.Top): number;
+  getStatusErrorSchema(schema: Schema.Top): number;
+};
+
+interface EndpointParts {
+  readonly params: SchemaAST.AST | null;
+  readonly query: SchemaAST.AST | null;
+  readonly headers: SchemaAST.AST | null;
+  readonly payload: { readonly form: boolean; readonly ast: SchemaAST.AST } | null;
+  readonly success: { readonly status: number; readonly ast: SchemaAST.AST | null };
+  /** Each declared error once, as the union the endpoint fails with. */
+  readonly errors: ReadonlyArray<SchemaAST.AST>;
+  readonly cases: ReadonlyArray<ErrorCaseItem>;
+}
+
+/** An endpoint Rust cannot make: its route, and why. */
+function emptyEndpoint(endpoint: HttpApiEndpoint.Top, problem: string): EndpointItem {
+  return {
+    name: endpoint.identifier,
+    method: endpoint.method,
+    path: endpoint.path,
+    params: null,
+    query: null,
+    headers: null,
+    payload: null,
+    success: { status: 204, representation: null },
+    error: null,
+    errors: [],
+    problem,
+  };
+}
+
+/**
+ * The schemas an endpoint was declared with, as Effect's client and server encode them, or why
+ * it cannot cross. Effect wraps each declared schema for its wire and keeps it at `.schema`.
+ */
+function describeEndpoint(
+  endpoint: HttpApiEndpoint.Top,
+  http: HttpApiModule,
+  exportedByType: ReadonlyMap<unknown, Schema.Top>,
+  problemOf: Problems,
+): EndpointParts | string {
+  const HttpApiSchema = http.HttpApiSchema as HttpApiSchemaHelpers;
+  const name = `\`${endpoint.identifier}\``;
+  const middleware = [...endpoint.middlewares][0];
+  if (middleware !== undefined)
+    return `endpoint ${name} uses the middleware \`${middleware.key}\`, and a Rust client or server cannot run TypeScript middleware. Fix: declare what it reads as headers`;
+  const mixed = endpoint.path
+    .split("/")
+    .find((segment) => /[:*]/.test(segment) && !/^(\*|:\w+\??)$/.test(segment));
+  if (mixed !== undefined)
+    return `endpoint ${name} has the path segment \`${mixed}\`, and rsfx matches a parameter or \`*\` only as a whole segment. Fix: give the parameter a segment of its own, such as \`/:id\``;
+  const special = (schema: Schema.Top) =>
+    HttpApiSchema.isStreamSchema(schema) ||
+    HttpApiSchema.isUpgrade(schema) ||
+    HttpApiSchema.isWithHeaders(schema);
+  const successes = [...endpoint.success];
+  if (successes.length > 1)
+    return `endpoint ${name} declares several successes, and rsfx imports one. Fix: declare one success`;
+  let success: EndpointParts["success"] = { status: 204, ast: null };
+  const declared = successes[0];
+  if (declared !== undefined) {
+    const schema = original(declared);
+    if (special(declared) || special(schema))
+      return `endpoint ${name} answers with a stream, an upgrade or headers, which rsfx does not import yet. Fix: answer with one JSON schema`;
+    const status = HttpApiSchema.getStatusSuccessSchema(declared);
+    const encoding = HttpApiSchema.getResponseEncodingSchema(declared)._tag;
+    if (HttpApiSchema.isNoContent(schema.ast)) success = { status, ast: null };
+    else if (encoding !== "Json")
+      return `endpoint ${name} answers as ${encoding}, and rsfx imports JSON successes only. Fix: answer with JSON`;
+    else success = { status, ast: schema.ast };
+  }
+  const payloads = [...endpoint.payload.values()];
+  const schemas = payloads.flatMap((payload) => payload.schemas);
+  if (schemas.length > 1)
+    return `endpoint ${name} takes several payloads, and rsfx imports one. Fix: declare one payload`;
+  let payload: EndpointParts["payload"] = null;
+  if (schemas[0] !== undefined) {
+    const { _tag: encoding, contentType } = payloads[0]!.encoding;
+    if (special(schemas[0]) || (encoding !== "Json" && encoding !== "FormUrlEncoded"))
+      return `endpoint ${name} takes a ${encoding} payload, and rsfx imports JSON and URL-encoded payloads only. Fix: take JSON`;
+    if (contentType !== DEFAULT_CONTENT_TYPES[encoding])
+      return `endpoint ${name} takes its payload as \`${contentType}\`, and rsfx sends and accepts \`${DEFAULT_CONTENT_TYPES[encoding]}\` only. Fix: drop the \`contentType\` option`;
+    payload = { form: encoding === "FormUrlEncoded", ast: original(schemas[0]).ast };
+  }
+  const errors: Array<SchemaAST.AST> = [];
+  const cases: Array<ErrorCaseItem> = [];
+  for (const declared of endpoint.error) {
+    const schema = original(declared);
+    if (special(declared) || special(schema))
+      return `endpoint ${name} fails with a stream or headers, which rsfx does not import. Fix: fail with a JSON schema`;
+    const status = HttpApiSchema.getStatusErrorSchema(declared);
+    let error = schema;
+    let empty: string | null = null;
+    if (HttpApiSchema.isNoContent(schema.ast)) {
+      const target = exportedByType.get(typeKey(SchemaAST.toType(schema.ast)));
+      if (target === undefined)
+        return `endpoint ${name} fails with an empty body that decodes to a schema no module exports, and Rust names the error after its export. Fix: export the schema \`asNoContent\` wraps`;
+      try {
+        const value = Schema.decodeUnknownSync(schema as Schema.Codec<unknown>)(undefined);
+        const json = Schema.toCodecJson(target as Schema.Codec<unknown>);
+        empty = JSON.stringify(Schema.encodeUnknownSync(json)(value) ?? null);
+      } catch (cause) {
+        return `endpoint ${name} fails with an empty body whose value cannot be made: ${String(cause)}. Fix: make \`asNoContent\`'s \`decode\` return a value its schema encodes`;
+      }
+      error = target;
+    } else if (HttpApiSchema.getResponseEncodingSchema(declared)._tag !== "Json") {
+      return `endpoint ${name} fails with a body that is not JSON, and rsfx imports JSON errors only. Fix: fail with JSON`;
+    }
+    if (!errors.includes(error.ast)) errors.push(error.ast);
+    cases.push({ status, tag: tagOf(error.ast), empty });
+  }
+  if (errors.length > 1 && cases.some((item) => item.tag === null))
+    return `endpoint ${name} declares several errors and one has no \`_tag\`, so a Rust server cannot tell which status to send. Fix: give each error a \`_tag\``;
+  const tags = errors.map(tagOf);
+  const shared = tags.find((tag, index) => tag !== null && tags.indexOf(tag) !== index);
+  if (shared !== undefined)
+    return `endpoint ${name} declares several errors tagged \`${shared}\`, so Rust cannot tell them apart. Fix: give each error its own \`_tag\``;
+  const parts = {
+    params: endpoint.params && keepContent(original(endpoint.params).ast),
+    query: endpoint.query && keepContent(original(endpoint.query).ast),
+    headers: endpoint.headers && keepContent(original(endpoint.headers).ast),
+    payload: payload?.ast,
+    success: success.ast,
+    error: errors.length === 0 ? undefined : unionOf(errors),
+  };
+  for (const [part, ast] of Object.entries(parts)) {
+    const problem = ast && problemOf(Schema.make(ast), true);
+    if (problem) return `the ${part} of endpoint ${name} ${problem}`;
+  }
+  return {
+    params: parts.params ?? null,
+    query: parts.query ?? null,
+    headers: parts.headers ?? null,
+    payload,
+    success,
+    errors,
+    cases,
+  };
+}
+
+/**
+ * Effect's representation of `Schema.encodeKeys` drops the content of a `Schema.fromJsonString`
+ * field, so this rebuilds such a struct from its declared fields under their wire names.
+ */
+function keepContent(ast: SchemaAST.AST): SchemaAST.AST {
+  const renamed = ast.encoding?.length === 1 ? ast.encoding[0]!.to : undefined;
+  if (!SchemaAST.isObjects(ast) || renamed === undefined || !SchemaAST.isObjects(renamed))
+    return ast;
+  const fields = ast.propertySignatures;
+  const wire = renamed.propertySignatures;
+  const same =
+    fields.length === wire.length &&
+    fields.every((field, index) => wire[index]!.type === SchemaAST.toEncoded(field.type));
+  if (!same || !fields.some((field) => field.type.encoding !== undefined)) return ast;
+  return new SchemaAST.Objects(
+    wire.map((property, index) => new SchemaAST.PropertySignature(property.name, fields[index]!.type)),
+    renamed.indexSignatures,
+    renamed.annotations,
+    renamed.checks,
+  );
+}
+
+const DEFAULT_CONTENT_TYPES = {
+  Json: "application/json",
+  FormUrlEncoded: "application/x-www-form-urlencoded",
+};
+
+/** The schema an endpoint was declared with: Effect keeps it at `.schema` of the codec it wraps. */
+function original(schema: Schema.Top): Schema.Top {
+  return Predicate.hasProperty(schema, "schema") && Schema.isSchema(schema.schema)
+    ? schema.schema
+    : schema;
+}
+
+/** What a schema's type side shares with every schema made from it, such as a class's `run`. */
+function typeKey(ast: SchemaAST.AST): unknown {
+  const type = SchemaAST.toType(ast);
+  if (type._tag === "Declaration") return type.run;
+  if (type._tag === "Objects") return type.propertySignatures;
+  return type.annotations ?? type;
+}
+
+/** The `_tag` a schema's JSON carries, if it has one. */
+function tagOf(ast: SchemaAST.AST): string | null {
+  const encoded = SchemaAST.toEncoded(ast);
+  if (encoded._tag !== "Objects") return null;
+  const tag = encoded.propertySignatures.find((property) => property.name === "_tag")?.type;
+  return tag?._tag === "Literal" && typeof tag.literal === "string" ? tag.literal : null;
 }
 
 // The id `Workflow.make` sets; importing `effect/workflow` to check it loads it each run.

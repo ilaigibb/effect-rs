@@ -17,7 +17,10 @@ use rsfx::schema::{MultiDocument, Representation};
 use serde_json::Value;
 
 use crate::resolve::ImportTarget;
-use crate::world::{Export, ItemKind, MemberItem, RpcItem, Unsupported, WorkflowItem, World};
+use crate::world::{
+    EndpointItem, Export, GroupItem, ItemKind, MemberItem, RpcItem, Unsupported, WorkflowItem,
+    World,
+};
 use crate::{Config, Crate, Import};
 
 /// The generated Rust for one TypeScript file.
@@ -148,7 +151,10 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         ItemKind::Schema { representation, .. } => world.representations[*representation]["$ref"]
             .as_str()
             .map(str::to_string),
-        ItemKind::Constant { .. } | ItemKind::RpcGroup { .. } | ItemKind::Middleware { .. } => None,
+        ItemKind::Constant { .. }
+        | ItemKind::RpcGroup { .. }
+        | ItemKind::Middleware { .. }
+        | ItemKind::HttpApi { .. } => None,
     };
 
     // A schema whose home is Rust is that type.
@@ -188,7 +194,9 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     .map(drop)
                     .map_err(|errors| join_errors(&errors))
             }
-            ItemKind::RpcGroup { .. } | ItemKind::Middleware { error: None, .. } => Ok(()),
+            ItemKind::RpcGroup { .. }
+            | ItemKind::Middleware { error: None, .. }
+            | ItemKind::HttpApi { .. } => Ok(()),
             ItemKind::Middleware {
                 error: Some(error), ..
             } => {
@@ -232,7 +240,12 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     ("success", rpc.success),
                     ("error", rpc.error),
                 ];
-                parts_problem(&rpc.tag, &parts, &representations, &mut document)
+                parts_problem(
+                    &format!("RPC `{}`", rpc.tag),
+                    &parts,
+                    &representations,
+                    &mut document,
+                )
             }
         })
         .collect();
@@ -244,7 +257,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         for (at, member) in members.iter().enumerate() {
             let tag = &world.rpcs[member.rpc].tag;
             if let Some(problem) = parts_problem(
-                tag,
+                &format!("RPC `{tag}`"),
                 &[("failure", member.failure)],
                 &representations,
                 &mut document,
@@ -350,6 +363,44 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
             .collect();
         rpc_problems.insert(index, problems);
     }
+    // Why each endpoint of each HTTP API cannot be used, if it cannot, by group.
+    let mut endpoint_problems: HashMap<usize, Vec<Vec<Option<String>>>> = HashMap::new();
+    for (index, item) in world.items.iter().enumerate() {
+        let ItemKind::HttpApi { groups, .. } = &item.kind else {
+            continue;
+        };
+        let names = endpoint_name_problems(groups);
+        let problems = groups
+            .iter()
+            .zip(names)
+            .map(|(group, names)| {
+                group
+                    .endpoints
+                    .iter()
+                    .zip(names)
+                    .map(|(endpoint, name)| {
+                        let owner = format!("endpoint `{}`", endpoint.name);
+                        let parts = endpoint_parts(endpoint);
+                        let caused = |problem: String| {
+                            parts
+                                .iter()
+                                .find_map(|(part, representation)| {
+                                    let cause = representation.and_then(&cause)?;
+                                    Some(format!("the {part} of {owner} {cause}"))
+                                })
+                                .unwrap_or(problem)
+                        };
+                        name.or_else(|| endpoint.problem.as_deref().map(with_filter_fix))
+                            .or_else(|| {
+                                parts_problem(&owner, &parts, &representations, &mut document)
+                                    .map(caused)
+                            })
+                    })
+                    .collect()
+            })
+            .collect();
+        endpoint_problems.insert(index, problems);
+    }
     let mut failed = caused;
     // Each RPC is defined once, in the module of a group that can use it: the smallest, which is
     // the one the others merge. The other groups re-export it. A group that names no Rust type
@@ -379,7 +430,14 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
     let candidates: Vec<bool> = (0..world.items.len())
         .map(|index| !failed.contains_key(&index) && rust_home[index].is_none())
         .collect();
-    let plan = plan(world, config, &candidates, &rpc_homes, &rpc_problems);
+    let plan = plan(
+        world,
+        config,
+        &candidates,
+        &rpc_homes,
+        &rpc_problems,
+        &endpoint_problems,
+    );
     let mut unplanned = HashSet::new();
     let mut misplaced = HashSet::new();
     let mut location: Vec<Option<usize>> = vec![None; world.items.len()];
@@ -450,18 +508,38 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         if !generated(index) {
             continue;
         }
-        let reached = item_representations(world, &item.kind).flat_map(|representation| {
+        // An endpoint with a problem generates nothing, so what only it reaches stays out.
+        let representations: Vec<usize> = match &item.kind {
+            ItemKind::HttpApi { groups, .. } => groups
+                .iter()
+                .zip(&endpoint_problems[&index])
+                .flat_map(|(group, problems)| group.endpoints.iter().zip(problems))
+                .filter(|(_, problem)| problem.is_none())
+                .flat_map(|(endpoint, _)| {
+                    endpoint_parts(endpoint)
+                        .into_iter()
+                        .filter_map(|(_, at)| at)
+                })
+                .collect(),
+            kind => item_representations(world, kind).collect(),
+        };
+        let reached = representations.into_iter().flat_map(|representation| {
             reachable(&world.representations[representation], &world.references)
         });
         for reference in reached.collect::<Vec<_>>() {
             if homes.contains_key(&reference) {
                 continue;
             }
-            let mut name = reference.clone();
+            // Effect's own schemas, such as `effect/HttpApiError/Conflict`, take their last segment.
+            let base = match reference.rsplit_once('/') {
+                Some((_, last)) => last.strip_suffix("Encoded").unwrap_or(last).to_string(),
+                None => reference.clone(),
+            };
+            let mut name = base.clone();
             let mut suffix = 1;
             while used[item.home].contains(&codegen::pascal_case(&name)) {
                 suffix += 1;
-                name = format!("{reference}{suffix}");
+                name = format!("{base}{suffix}");
             }
             used[item.home].insert(codegen::pascal_case(&name));
             extra[item.home].push(reference.clone());
@@ -754,6 +832,9 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     }
                 }
             }
+            if let ItemKind::HttpApi { .. } = &entry.kind {
+                groups.push(name.clone());
+            }
             // An importing crate names code a crate holds where it is defined.
             let (at_path, at_module, named, host) = match at {
                 None => (None, None, local.clone(), None),
@@ -840,6 +921,16 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                         &mut document,
                         &paths_from(at),
                     ),
+                    ItemKind::HttpApi { identifier, groups } => http_api(
+                        name,
+                        identifier,
+                        groups,
+                        &endpoint_problems[item],
+                        &representations,
+                        &mut document,
+                        &paths_from(at),
+                        &key,
+                    ),
                     ItemKind::Schema { workflow: None, .. } => Ok(String::new()),
                     ItemKind::Schema {
                         workflow: Some(workflow),
@@ -886,7 +977,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                     false => format!(" as {local}"),
                 };
                 let _ = writeln!(content, "\npub use {home}::{own}{};", alias(&own, &local));
-                if let ItemKind::RpcGroup { .. } = entry.kind {
+                if let ItemKind::RpcGroup { .. } | ItemKind::HttpApi { .. } = entry.kind {
                     let (own, local) = (module_name(&entry.name), module_name(name));
                     let _ = writeln!(content, "pub use {home}::{own}{};", alias(&own, &local));
                 }
@@ -1382,7 +1473,7 @@ fn unsupported_reason(kind: Unsupported, detail: &str) -> String {
     match kind {
         Unsupported::Schema => format!("it {}", with_filter_fix(detail)),
         Unsupported::Function => "it is a function, and functions never cross to Rust. Fix: write it in Rust, or import a schema or constant instead".into(),
-        Unsupported::HttpApi => "it is an HTTP API, and HTTP APIs are not generated yet. Fix: import its schemas instead".into(),
+        Unsupported::HttpApi => "it is an HttpApiGroup, and Rust generates the HttpApi that holds it. Fix: export the HttpApi and import that".into(),
         Unsupported::Value => format!(
             "it is {detail}; only schemas and constants (strings, numbers, booleans, and arrays and objects of them) cross to Rust"
         ),
@@ -1407,20 +1498,27 @@ fn join_errors(errors: &[codegen::CodegenError]) -> String {
 /// compiles, and every use of it fails with `reason`: its bound holds for no lifetime, and rustc
 /// checks a higher-ranked bound only where the type is used.
 fn placeholder(name: &str, from: &str, reason: &str) -> String {
+    let subject = format!("`{name}` from `{from}` cannot be used in Rust");
+    format!(
+        "{}#[allow(non_camel_case_types)]\npub struct {name}(pub ()) where for<'a> &'a (): {name}CannotCross;\n",
+        unmet(&format!("{name}CannotCross"), &subject, reason)
+    )
+}
+
+/// A trait nothing implements, so its bound fails with `subject: reason` and the fix as a note.
+fn unmet(name: &str, subject: &str, reason: &str) -> String {
     let (why, fix) = match reason.rsplit_once(". Fix: ") {
         Some((why, fix)) => (why, Some(fix)),
         None => (reason, None),
     };
     // `on_unimplemented` reads `{...}` as a parameter.
     let escape = |text: String| text.replace('{', "{{").replace('}', "}}");
-    let message = escape(format!(
-        "`{name}` from `{from}` cannot be used in Rust: {why}"
-    ));
+    let message = escape(format!("{subject}: {why}"));
     let note = fix.map_or(String::new(), |fix| {
         format!(", note = {:?}", escape(format!("fix: {fix}")))
     });
     format!(
-        "#[doc(hidden)]\n#[allow(non_camel_case_types)]\n#[diagnostic::on_unimplemented(message = {message:?}, label = \"used here\"{note})]\npub trait {name}CannotCross {{}}\n#[allow(non_camel_case_types)]\npub struct {name}(pub ()) where for<'a> &'a (): {name}CannotCross;\n"
+        "#[doc(hidden)]\n#[allow(non_camel_case_types)]\n#[diagnostic::on_unimplemented(message = {message:?}, label = \"used here\"{note})]\npub trait {name} {{}}\n"
     )
 }
 
@@ -1450,9 +1548,10 @@ fn indent(code: &str) -> String {
 /// The Rust name of an item: types in PascalCase, constants in SCREAMING_SNAKE_CASE.
 fn rust_item_name(name: &str, kind: &ItemKind) -> String {
     match kind {
-        ItemKind::Schema { .. } | ItemKind::RpcGroup { .. } | ItemKind::Middleware { .. } => {
-            codegen::pascal_case(name)
-        }
+        ItemKind::Schema { .. }
+        | ItemKind::RpcGroup { .. }
+        | ItemKind::Middleware { .. }
+        | ItemKind::HttpApi { .. } => codegen::pascal_case(name),
         ItemKind::Constant { .. } => words(name).join("_").to_ascii_uppercase(),
     }
 }
@@ -1462,19 +1561,29 @@ fn item_representations<'a>(
     world: &'a World,
     kind: &'a ItemKind,
 ) -> impl Iterator<Item = usize> + 'a {
-    let (schema, workflow, members) = match kind {
+    let (schema, workflow, members, groups) = match kind {
         ItemKind::Schema {
             representation,
             workflow,
-        } => (Some(*representation), workflow.as_ref(), &[][..]),
-        ItemKind::Middleware { error, .. } => (*error, None, &[][..]),
-        ItemKind::RpcGroup { members } => (None, None, members.as_slice()),
-        ItemKind::Constant { .. } => (None, None, &[][..]),
+        } => (Some(*representation), workflow.as_ref(), &[][..], &[][..]),
+        ItemKind::Middleware { error, .. } => (*error, None, &[][..], &[][..]),
+        ItemKind::RpcGroup { members } => (None, None, members.as_slice(), &[][..]),
+        ItemKind::HttpApi { groups, .. } => (None, None, &[][..], groups.as_slice()),
+        ItemKind::Constant { .. } => (None, None, &[][..], &[][..]),
     };
     let parts = workflow.map_or([None, None], |workflow| [workflow.success, workflow.error]);
+    let endpoints = groups
+        .iter()
+        .flat_map(|group| &group.endpoints)
+        .flat_map(|endpoint| {
+            endpoint_parts(endpoint)
+                .into_iter()
+                .filter_map(|(_, at)| at)
+        });
     schema
         .into_iter()
         .chain(parts.into_iter().flatten())
+        .chain(endpoints)
         .chain(members.iter().flat_map(|member| {
             let rpc = &world.rpcs[member.rpc];
             [rpc.payload, rpc.success, rpc.error, member.failure]
@@ -1586,7 +1695,7 @@ fn name_problems(tags: &[&str]) -> Vec<Option<String>> {
 /// Why parts of an RPC cannot cross, if they cannot. They are generated alone, with everything
 /// they reach.
 fn parts_problem(
-    tag: &str,
+    owner: &str,
     parts: &[(&str, Option<usize>)],
     representations: &[Representation],
     document: &mut MultiDocument,
@@ -1597,7 +1706,7 @@ fn parts_problem(
     for (part, representation) in parts {
         if let Some(representation) = representation {
             names.push(format!("rpc_{part}"));
-            labels.push(format!("the {part} of RPC `{tag}`"));
+            labels.push(format!("the {part} of {owner}"));
             roots.push(representations[*representation].clone());
         }
     }
@@ -1986,6 +2095,476 @@ fn workflow_impl(
     Ok(code)
 }
 
+// ---------------------------------------------------------------- HTTP APIs
+
+/// An endpoint's parts, each with the suffix of the Rust type it gets when it needs an item.
+fn endpoint_parts(endpoint: &EndpointItem) -> [(&'static str, Option<usize>); 6] {
+    [
+        ("Params", endpoint.params),
+        ("Query", endpoint.query),
+        ("Headers", endpoint.headers),
+        (
+            "Payload",
+            endpoint
+                .payload
+                .as_ref()
+                .map(|payload| payload.representation),
+        ),
+        ("Success", endpoint.success.representation),
+        ("Error", endpoint.error),
+    ]
+}
+
+/// For each group, why it has no Rust module: a name Rust cannot use, or one another group needs
+/// too. A top-level group has no module of its own.
+fn group_problems(groups: &[GroupItem]) -> Vec<Option<String>> {
+    let mut modules: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut problems: Vec<Option<String>> = groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| {
+            if group.top_level {
+                return None;
+            }
+            let module = module_name(&group.identifier);
+            modules.entry(module.clone()).or_default().push(index);
+            (module == "_").then(|| {
+                format!(
+                    "the group `{}` has no Rust module name. Fix: give the group a name with a letter in it",
+                    group.identifier
+                )
+            })
+        })
+        .collect();
+    for users in modules.values().filter(|users| users.len() > 1) {
+        let names: Vec<String> = users
+            .iter()
+            .map(|&user| format!("`{}`", groups[user].identifier))
+            .collect();
+        let problem = format!(
+            "the groups {} all need the Rust module `{}`. Fix: rename all but one of them",
+            names.join(", "),
+            module_name(&groups[users[0]].identifier)
+        );
+        for &user in users {
+            problems[user] = Some(problem.clone());
+        }
+    }
+    problems
+}
+
+/// For each endpoint of each group, why its name gives it no Rust items of its own. Each group
+/// is a module, except top-level groups, which share the API's module, as their endpoints share
+/// the root of Effect's client.
+fn endpoint_name_problems(groups: &[GroupItem]) -> Vec<Vec<Option<String>>> {
+    let mut problems: Vec<Vec<Option<String>>> = groups
+        .iter()
+        .map(|group| vec![None; group.endpoints.len()])
+        .collect();
+    for (group, problem) in group_problems(groups).into_iter().enumerate() {
+        if problem.is_some() {
+            problems[group].fill(problem);
+        }
+    }
+    // The items and methods each module's endpoints need, by module.
+    // A module (`None` for the API's own) and a name in it.
+    type Claim = (Option<usize>, String);
+    let mut needs: BTreeMap<Claim, Vec<(usize, usize)>> = BTreeMap::new();
+    for (index, group) in groups.iter().enumerate() {
+        let unit = (!group.top_level).then_some(index);
+        for (at, endpoint) in group.endpoints.iter().enumerate() {
+            let Some(name) = rpc_type(&endpoint.name).filter(|name| name != "Client") else {
+                problems[index][at].get_or_insert_with(|| {
+                    format!(
+                        "the endpoint `{}` would be the Rust type `{}`, which Rust cannot use. Fix: rename the endpoint",
+                        endpoint.name,
+                        codegen::pascal_case(&endpoint.name)
+                    )
+                });
+                continue;
+            };
+            let method = module_name(&endpoint.name);
+            if method == "new" {
+                problems[index][at].get_or_insert_with(|| {
+                    format!(
+                        "the endpoint `{}` would be the method `new`, which the client's constructor has. Fix: rename the endpoint",
+                        endpoint.name
+                    )
+                });
+                continue;
+            }
+            let mut claims = vec![format!("fn {method}")];
+            for suffix in [
+                "", "Params", "Query", "Headers", "Payload", "Success", "Error",
+            ] {
+                claims.push(format!("{name}{suffix}"));
+            }
+            for claim in claims {
+                needs.entry((unit, claim)).or_default().push((index, at));
+            }
+        }
+    }
+    for ((_, claim), users) in needs.into_iter().filter(|(_, users)| users.len() > 1) {
+        let names: Vec<String> = users
+            .iter()
+            .map(|&(group, at)| format!("`{}`", groups[group].endpoints[at].name))
+            .collect();
+        let claim = claim.strip_prefix("fn ").map_or_else(
+            || format!("the Rust name `{claim}`"),
+            |method| format!("the method `{method}`"),
+        );
+        let problem = format!(
+            "the endpoints {} all need {claim}. Fix: rename all but one of them",
+            names.join(", ")
+        );
+        for (group, at) in users {
+            problems[group][at].get_or_insert_with(|| problem.clone());
+        }
+    }
+    problems
+}
+
+/// What one module of an HTTP API defines: its types, an endpoint type for each endpoint, and the
+/// methods of its client.
+struct EndpointModule {
+    code: String,
+    methods: String,
+    /// The Rust type of each endpoint it defines.
+    endpoints: Vec<String>,
+}
+
+/// The endpoints of one module. An endpoint with a problem is a placeholder that fails where it
+/// is named. Schemas they name are already Rust types at `paths`.
+fn endpoint_module(
+    endpoints: &[(&EndpointItem, &Option<String>)],
+    transport: &str,
+    reserved: &[String],
+    representations: &[Representation],
+    document: &mut MultiDocument,
+    paths: &HashMap<String, String>,
+    from: &str,
+) -> Result<EndpointModule, String> {
+    let mut names = Vec::new();
+    let mut roots = Vec::new();
+    let reserved_before = reserved.to_vec();
+    let mut reserved = reserved.to_vec();
+    // Each usable endpoint's type, and the index among `roots` of each of its parts.
+    let mut usable = Vec::new();
+    for (endpoint, problem) in endpoints {
+        let Some(ty) = rpc_type(&endpoint.name) else {
+            continue;
+        };
+        reserved.push(ty.clone());
+        if problem.is_some() {
+            continue;
+        }
+        let parts = endpoint_parts(endpoint).map(|(suffix, representation)| {
+            representation.map(|representation| {
+                names.push(format!("{ty}{suffix}"));
+                roots.push(representations[representation].clone());
+                roots.len() - 1
+            })
+        });
+        usable.push((*endpoint, ty, parts));
+    }
+    document.representations = roots;
+    let codegen::Types { module, types, .. } =
+        codegen::generate_types(document, &names, paths, &reserved)
+            .map_err(|errors| join_errors(&errors))?;
+    let mut code = module
+        .split_once('\n')
+        .map_or("", |(_, rest)| rest)
+        .to_string();
+    // One placeholder per name: endpoints whose names meet in Rust share it, and a name the
+    // module already uses gets none.
+    let mut placed: HashSet<String> = reserved_before.into_iter().collect();
+    for (endpoint, problem) in endpoints {
+        if let (Some(problem), Some(ty)) = (problem, rpc_type(&endpoint.name))
+            && placed.insert(ty.clone())
+        {
+            let _ = write!(code, "\n{}", placeholder(&ty, from, problem));
+        }
+    }
+    let api = "::rsfx::http_api";
+    let mut methods = String::new();
+    let mut defined = Vec::new();
+    for (endpoint, ty, [params, query, headers, payload, success, error]) in usable {
+        let part = |at: Option<usize>| at.map_or("()".to_string(), |at| types[at].clone());
+        let payload_type = match (&endpoint.payload, payload) {
+            (Some(item), Some(at)) if item.form => format!("{api}::Form<{}>", types[at]),
+            (_, Some(at)) => format!("{api}::Json<{}>", types[at]),
+            _ => "()".to_string(),
+        };
+        let status = endpoint.success.status;
+        let (success_type, returned, unwrap) = match success {
+            Some(_) => (
+                format!("{api}::Json<{ty}Success, {status}>"),
+                format!("{ty}Success"),
+                format!(".map(|{api}::Json(value)| value)"),
+            ),
+            None if status == 204 => ("()".to_string(), "()".to_string(), String::new()),
+            None => (
+                format!("{api}::Empty<{status}>"),
+                "()".to_string(),
+                ".map(drop)".to_string(),
+            ),
+        };
+        let (error_type, error_fns) = match error {
+            Some(_) => {
+                let cases: Vec<String> = endpoint
+                    .errors
+                    .iter()
+                    .map(|case| {
+                        format!(
+                            "{api}::http_api_error::ErrorCase {{ status: {}, tag: {:?}, empty: {:?} }}",
+                            case.status, case.tag, case.empty
+                        )
+                    })
+                    .collect();
+                let cases = format!(
+                    "\n        const CASES: &[{api}::http_api_error::ErrorCase] = &[{}];",
+                    cases.join(", ")
+                );
+                (
+                    format!("{ty}Error"),
+                    format!(
+                        "    fn error_response(error: Self::Error) -> {api}::http_api_error::Response {{{cases}\n        {api}::http_api_error::error_response(CASES, &error)\n    }}\n\n    fn error_from_response(status: {api}::StatusCode, body: &[u8]) -> ::std::option::Option<Self::Error> {{{cases}\n        {api}::http_api_error::error_from_response(CASES, status, body)\n    }}\n"
+                    ),
+                )
+            }
+            None => (
+                "::rsfx::Never".to_string(),
+                format!(
+                    "    fn error_response(error: Self::Error) -> {api}::http_api_error::Response {{\n        match error {{}}\n    }}\n\n    fn error_from_response(_: {api}::StatusCode, _: &[u8]) -> ::std::option::Option<Self::Error> {{\n        ::std::option::Option::None\n    }}\n"
+                ),
+            ),
+        };
+        // Every success and error has a name here, though its schema may not be exported.
+        for (suffix, at) in [("Success", success), ("Error", error)] {
+            if let Some(at) = at.filter(|&at| types[at] != format!("{ty}{suffix}")) {
+                let _ = write!(code, "\npub type {ty}{suffix} = {};\n", types[at]);
+            }
+        }
+        let doc = format!(
+            "`{} {}`, the endpoint `{}`.",
+            endpoint.method, endpoint.path, endpoint.name
+        );
+        let _ = write!(
+            code,
+            "\n#[doc = {doc:?}]\n#[derive(Clone, Copy, Debug, Default)]\npub struct {ty};\n\nimpl {api}::HttpApiEndpoint for {ty} {{\n    const NAME: &'static str = {:?};\n    const METHOD: {api}::Method = {api}::Method::{};\n    const PATH: &'static str = {:?};\n    type Params = {};\n    type Query = {};\n    type Headers = {};\n    type Payload = {payload_type};\n    type Success = {success_type};\n    type Error = {error_type};\n\n{error_fns}}}\n",
+            endpoint.name,
+            endpoint.method,
+            endpoint.path,
+            part(params),
+            part(query),
+            part(headers),
+        );
+        let mut arguments = Vec::new();
+        let mut request = Vec::new();
+        for (name, at) in [("params", params), ("query", query), ("headers", headers)] {
+            match at {
+                Some(at) => {
+                    arguments.push(format!("{name}: {}", types[at]));
+                    request.push(name.to_string());
+                }
+                None => request.push("()".to_string()),
+            }
+        }
+        match payload {
+            Some(at) => {
+                arguments.push(format!("payload: {}", types[at]));
+                let wrapper = match endpoint.payload.as_ref().is_some_and(|item| item.form) {
+                    true => "Form",
+                    false => "Json",
+                };
+                request.push(format!("{api}::{wrapper}(payload)"));
+            }
+            None => request.push("()".to_string()),
+        }
+        let _ = write!(
+            methods,
+            "\n    #[doc = {doc:?}]\n    pub async fn {}(&self{}) -> ::std::result::Result<{returned}, {api}::ClientError<{error_type}>> {{\n        self.{transport}.call({ty}, {api}::Request::new({})).await{unwrap}\n    }}\n",
+            module_name(&endpoint.name),
+            arguments
+                .iter()
+                .map(|argument| format!(", {argument}"))
+                .collect::<String>(),
+            request.join(", "),
+        );
+        defined.push(ty);
+    }
+    Ok(EndpointModule {
+        code,
+        methods,
+        endpoints: defined,
+    })
+}
+
+/// An `HttpApi` as Rust: a module holding a module per group, each with its endpoint types and a
+/// client, and a struct whose `api()` a server builds from and whose `client()` calls it.
+/// Top-level groups live in the module itself, as their endpoints sit at the root of Effect's
+/// client. `api()` fails where it is used while an endpoint has a problem: a server for the API
+/// would not serve it.
+#[allow(clippy::too_many_arguments)]
+fn http_api(
+    name: &str,
+    identifier: &str,
+    groups: &[GroupItem],
+    problems: &[Vec<Option<String>>],
+    representations: &[Representation],
+    document: &mut MultiDocument,
+    paths: &HashMap<String, String>,
+    from: &str,
+) -> Result<String, String> {
+    let api = "::rsfx::http_api";
+    let own = codegen::pascal_case(name);
+    let module = module_name(name);
+    let endpoints_of = |group: usize| -> Vec<(&EndpointItem, &Option<String>)> {
+        groups[group]
+            .endpoints
+            .iter()
+            .zip(&problems[group])
+            .collect()
+    };
+    let group_problems = group_problems(groups);
+    let mut body = String::new();
+    let mut fields = Vec::new();
+    let mut declared = Vec::new();
+    for (index, group) in groups.iter().enumerate() {
+        if group.top_level || group_problems[index].is_some() {
+            continue;
+        }
+        let group_module = module_name(&group.identifier);
+        let defined = endpoint_module(
+            &endpoints_of(index),
+            "http",
+            &["Client".to_string()],
+            representations,
+            document,
+            paths,
+            from,
+        )?;
+        let doc = format!("A client of the group `{}`.", group.identifier);
+        // A group whose every endpoint is a placeholder has no method to read `http`.
+        let unread = match defined.methods.is_empty() {
+            true => "#[allow(dead_code)]\n    ",
+            false => "",
+        };
+        let inner = format!(
+            "{}\n#[doc = {doc:?}]\n#[derive(Clone)]\npub struct Client {{\n    {unread}http: {api}::HttpApiClient,\n}}\n\nimpl Client {{\n    pub fn new(http: {api}::HttpApiClient) -> Self {{\n        Self {{ http }}\n    }}\n{}}}\n",
+            defined.code, defined.methods
+        );
+        let _ = write!(body, "\npub mod {group_module} {{\n{}}}\n", indent(&inner));
+        fields.push(group_module.clone());
+        declared.push((group, Some(group_module.clone()), defined.endpoints));
+    }
+    let top: Vec<(&EndpointItem, &Option<String>)> = (0..groups.len())
+        .filter(|&index| groups[index].top_level)
+        .flat_map(endpoints_of)
+        .collect();
+    // The transport's field, which a group named `http` would otherwise share. No group's module
+    // ends in `_` but `crate_`, `self_` and `super_`.
+    let transport = match fields.iter().any(|field| field == "http") {
+        true => "http_",
+        false => "http",
+    };
+    let defined = endpoint_module(
+        &top,
+        transport,
+        &["Client".to_string()],
+        representations,
+        document,
+        paths,
+        from,
+    )?;
+    let root_code = defined.code;
+    let root_methods = defined.methods;
+    // Each top-level group's endpoint types, in its order.
+    for group in groups.iter().filter(|group| group.top_level) {
+        let types: Vec<String> = group
+            .endpoints
+            .iter()
+            .filter_map(|endpoint| rpc_type(&endpoint.name))
+            .filter(|ty| defined.endpoints.contains(ty))
+            .collect();
+        declared.push((group, None, types));
+    }
+    declared.sort_by_key(|(group, ..)| groups.iter().position(|other| std::ptr::eq(other, *group)));
+    let http_field = match root_methods.is_empty() {
+        true => String::new(),
+        false => format!("    {transport}: {api}::HttpApiClient,\n"),
+    };
+    let mut struct_fields = http_field;
+    let mut inits: Vec<String> = Vec::new();
+    for field in &fields {
+        let _ = writeln!(struct_fields, "    pub {field}: {field}::Client,");
+        inits.push(format!("{field}: {field}::Client::new(http.clone())"));
+    }
+    if !root_methods.is_empty() {
+        inits.push(format!("{transport}: http"));
+    }
+    let unused = match root_methods.is_empty() && fields.is_empty() {
+        true => "_http",
+        false => "http",
+    };
+    let doc = format!("A client of `{identifier}`, as `HttpApiClient.make` builds it.");
+    let client = format!(
+        "\n#[doc = {doc:?}]\n#[derive(Clone)]\npub struct Client {{\n{struct_fields}}}\n\nimpl Client {{\n    pub fn new({unused}: {api}::HttpApiClient) -> Self {{\n        Self {{ {} }}\n    }}\n{root_methods}}}\n",
+        inits.join(", ")
+    );
+    let inner = format!("{root_code}{body}{client}");
+    let mut groups_code = String::new();
+    for (group, group_module, types) in &declared {
+        let _ = write!(
+            groups_code,
+            "\n            .add({api}::HttpApiGroup::new({:?})",
+            group.identifier
+        );
+        if group.top_level {
+            groups_code.push_str(".top_level()");
+        }
+        for ty in types {
+            let path = match group_module {
+                Some(group_module) => format!("{module}::{group_module}::{ty}"),
+                None => format!("{module}::{ty}"),
+            };
+            let _ = write!(
+                groups_code,
+                "\n                .add({api}::endpoint::<{path}>())"
+            );
+        }
+        groups_code.push(')');
+    }
+    let mut unusable: Vec<&str> = Vec::new();
+    for problem in group_problems
+        .iter()
+        .chain(problems.iter().flatten())
+        .flatten()
+    {
+        if !unusable.contains(&problem.as_str()) {
+            unusable.push(problem);
+        }
+    }
+    let (bound, guard) = match unusable.is_empty() {
+        true => (String::new(), String::new()),
+        false => {
+            let trait_name = format!("{own}CannotServe");
+            let subject = format!("`{own}` from `{from}` cannot be served from Rust");
+            (
+                format!(" where for<'a> &'a (): {trait_name}"),
+                format!("{}\n", unmet(&trait_name, &subject, &unusable.join("; "))),
+            )
+        }
+    };
+    let doc = format!(
+        "The HTTP API `{identifier}`. Serve it with `HttpApiBuilder::new({own}::api())`, call it with `{own}::client`."
+    );
+    Ok(format!(
+        "::rsfx::__http_api!({own} {module} {{\npub mod {module} {{\n{}}}\n\n{guard}#[doc = {doc:?}]\npub struct {own};\n\nimpl {own} {{\n    pub fn api() -> {api}::HttpApi{bound} {{\n        {api}::HttpApi::new({identifier:?}){groups_code}\n    }}\n\n    pub fn client(http: {api}::HttpApiClient) -> {module}::Client {{\n        {module}::Client::new(http)\n    }}\n}}\n}});\n",
+        indent(&inner)
+    ))
+}
+
 /// serde as `rsfx` re-exports it, so a crate that holds generated code needs no serde of its own.
 const SERDE: &str = "::rsfx::schema::codec::serde";
 
@@ -2162,6 +2741,7 @@ fn plan(
     candidates: &[bool],
     rpc_homes: &[Option<usize>],
     rpc_problems: &HashMap<usize, Vec<Option<String>>>,
+    endpoint_problems: &HashMap<usize, Vec<Vec<Option<String>>>>,
 ) -> Plan {
     // Each schema item's own reference.
     let mut own: HashMap<&str, usize> = HashMap::new();
@@ -2224,6 +2804,21 @@ fn plan(
                 }
                 ItemKind::Middleware { error, .. } => {
                     roots.extend(error.map(|error| &world.representations[error]));
+                }
+                ItemKind::HttpApi { groups, .. } => {
+                    let problems = &endpoint_problems[index];
+                    for (group, problems) in groups.iter().zip(problems) {
+                        for (endpoint, problem) in group.endpoints.iter().zip(problems) {
+                            if problem.is_none() {
+                                roots.extend(
+                                    endpoint_parts(endpoint)
+                                        .into_iter()
+                                        .filter_map(|(_, at)| at)
+                                        .map(|at| &world.representations[at]),
+                                );
+                            }
+                        }
+                    }
                 }
                 ItemKind::Constant { .. } => {}
             },

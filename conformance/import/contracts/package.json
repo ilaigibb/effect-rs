@@ -8,6 +8,7 @@
     "./todos": "./src/todos.ts",
     "./presence": "./src/presence.ts",
     "./hosts": "./src/hosts.ts",
-    "./strict": "./src/strict.ts"
+    "./strict": "./src/strict.ts",
+    "./shop": "./src/shop.ts"
   }
 }

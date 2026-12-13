@@ -11,7 +11,8 @@ use rsfx::http_api::{
     HttpApiGroup, HttpApiMiddleware, HttpApiSecurity, Json, Method, Ndjson, Payload, PayloadSource,
     Sse, Success, Text, endpoint,
 };
-use rsfx::http_api::{EncodedPayload, StatusCode};
+use rsfx::http_api::{EncodedPayload, EndpointError, StatusCode};
+use rsfx::schema::Schema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,20 +107,26 @@ impl HttpApiMiddleware for Gate {
     type Error = Blocked;
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct UserId {
+    #[schema(safe_int)]
     pub id: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Schema)]
 pub struct ListQuery {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(optional_key)]
     pub search: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(optional_key)]
+    #[schema(safe_int)]
     pub limit: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(optional_key)]
     pub tag: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(optional_key)]
     pub cursor: Option<String>,
 }
 
@@ -130,7 +137,7 @@ pub struct CreateUser {
     pub email: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct RequestId {
     #[serde(rename = "x-request-id")]
     pub request_id: String,
@@ -146,60 +153,68 @@ pub struct Item {
     pub n: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct FormData {
     pub a: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(optional_key)]
     pub b: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct Kind {
     pub kind: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct Search {
     pub q: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(optional_key)]
+    #[schema(safe_int)]
     pub page: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct Which {
     pub which: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct Numbers {
+    #[serde(with = "rsfx::schema::number")]
     pub a: f64,
+    #[schema(safe_int)]
     pub b: i64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Schema)]
 pub struct Flag {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(optional_key)]
     pub flag: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sum {
+    #[serde(with = "rsfx::schema::number")]
     pub sum: f64,
     pub flag: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct Count {
+    #[schema(safe_int)]
     pub count: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct Rest {
     #[serde(rename = "*")]
     pub rest: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct HookId {
     pub id: String,
 }
@@ -287,6 +302,14 @@ macro_rules! endpoints {
             type Payload = $payload;
             type Success = $success;
             type Error = $error;
+
+            fn error_response(error: $error) -> rsfx::http_api::http_api_error::Response {
+                EndpointError::into_response(error)
+            }
+
+            fn error_from_response(status: StatusCode, body: &[u8]) -> Option<$error> {
+                EndpointError::from_response(status, body)
+            }
         }
     )*};
 }
