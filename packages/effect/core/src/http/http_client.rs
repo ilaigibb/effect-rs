@@ -1,5 +1,5 @@
 //! An HTTP/1.1 client on hyper with connection pooling, and the combinators of Effect's
-//! `HttpClient` that wrap one: `mapRequest`, `withRateLimiter` and `retryTransient`. Every request
+//! `HttpClient` that wrap one: `mapRequest`, `timeout`, `withRateLimiter` and `retryTransient`. Every request
 //! carries a child of the current trace span, as Effect's client does.
 
 use std::future::Future;
@@ -115,6 +115,18 @@ impl HttpClient {
         f: impl Fn(Request<Body>) -> Request<Body> + Send + Sync + 'static,
     ) -> Self {
         Self::make(move |request| (self.execute)(f(request)))
+    }
+
+    /// `HttpClient.timeout`: fails a request with a transport error, a [`TimeoutError`], when
+    /// its response headers take longer than `duration`. Applied before `retry_transient`, each
+    /// attempt has its own budget, and the timed out attempt is retried as a transport error.
+    ///
+    /// [`TimeoutError`]: crate::clock::TimeoutError
+    pub fn timeout(self, duration: Duration) -> Self {
+        Self::make(move |request| {
+            let response = (self.execute)(request);
+            async move { crate::clock::timeout(duration, response).await? }
+        })
     }
 
     /// `HttpClient.retryTransient`: sends a request again after a transient response (408, 429,
@@ -273,21 +285,26 @@ impl Limited {
         let mut request = request;
         let mut retries = 0;
         loop {
-            // Requests admitted after the observed one are not in its count.
-            let wait = {
-                let budget = self.budget.lock().unwrap_or_else(|e| e.into_inner());
+            // Requests admitted after the observed one are not in its count. The check and the
+            // admission share a lock, so two requests cannot take the last token.
+            let admitted = {
+                let mut budget = self.budget.lock().unwrap_or_else(|e| e.into_inner());
                 let now = now_millis();
                 let left = budget.remaining as i64 - (budget.sent - budget.observed) as i64;
-                (budget.reset_at > now && left < 1).then(|| millis(budget.reset_at - now))
+                match budget.reset_at > now && left < 1 {
+                    true => Err(millis(budget.reset_at - now)),
+                    false => {
+                        budget.sent += 1;
+                        Ok(budget.sent)
+                    }
+                }
             };
-            if let Some(wait) = wait {
-                crate::clock::sleep(wait).await;
-                continue;
-            }
-            let sent = {
-                let mut budget = self.budget.lock().unwrap_or_else(|e| e.into_inner());
-                budget.sent += 1;
-                budget.sent
+            let sent = match admitted {
+                Ok(sent) => sent,
+                Err(wait) => {
+                    crate::clock::sleep(wait).await;
+                    continue;
+                }
             };
             let (limit, window) = self
                 .state
@@ -324,9 +341,14 @@ impl Limited {
             let (limit, window) = state.unwrap_or((self.options.limit, self.options.window));
             let new_limit = match number(header(headers, LIMIT)).filter(|limit| *limit > 0.0) {
                 Some(limit) => Some(limit as u32),
-                None => remaining(headers).map(|remaining| match state.is_none() {
-                    true => remaining as u32 + 1,
-                    false => (remaining as u32 + 1).max(limit),
+                None => remaining(headers).map(|remaining| {
+                    let inferred = u32::try_from(remaining)
+                        .unwrap_or(u32::MAX)
+                        .saturating_add(1);
+                    match state.is_none() {
+                        true => inferred,
+                        false => inferred.max(limit),
+                    }
                 }),
             };
             let new_limit = new_limit.unwrap_or(limit);
@@ -389,8 +411,14 @@ fn remaining(headers: &HeaderMap) -> Option<u64> {
         .map(|remaining| remaining as u64)
 }
 
+/// A wait of `value` milliseconds; a header's value too large for a `Duration` waits the longest.
 fn millis(value: f64) -> Duration {
-    Duration::from_secs_f64(value.max(0.0) / 1000.0)
+    seconds(value / 1000.0).unwrap_or(Duration::MAX)
+}
+
+/// `value` seconds, or `None` when a `Duration` cannot hold it.
+fn seconds(value: f64) -> Option<Duration> {
+    Duration::try_from_secs_f64(value.max(0.0)).ok()
 }
 
 /// When the window resets: `reset-after` in seconds, else `reset` as seconds, epoch seconds or
@@ -398,15 +426,16 @@ fn millis(value: f64) -> Duration {
 fn rate_limit_window(headers: &HeaderMap) -> Option<Duration> {
     let floor = Duration::from_millis(1);
     if let Some(after) = number(header(headers, RESET_AFTER)).filter(|n| *n > 0.0) {
-        return Some(Duration::from_secs_f64(after).max(floor));
+        return Some(seconds(after)?.max(floor));
     }
     let reset = number(header(headers, RESET)).filter(|n| *n > 0.0)?;
     let now = now_millis();
-    Some(match reset {
-        epoch if epoch > 1e12 => millis(epoch - now).max(floor),
-        epoch if epoch > 1e9 => millis(epoch * 1000.0 - now).max(floor),
-        seconds => Duration::from_secs_f64(seconds).max(floor),
-    })
+    let reset = match reset {
+        epoch if epoch > 1e12 => seconds((epoch - now) / 1000.0)?,
+        epoch if epoch > 1e9 => seconds(epoch - now / 1000.0)?,
+        after => seconds(after)?,
+    };
+    Some(reset.max(floor))
 }
 
 /// `Retry-After` as whole seconds or an HTTP date, at least a millisecond.
@@ -473,6 +502,45 @@ mod tests {
         let response = client.map_request(user_agent).execute(get()).await.unwrap();
         assert_eq!(response.status(), 503);
         assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_attempt_is_retried() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let inner = HttpClient::make({
+            let calls = calls.clone();
+            move |_: Request<Body>| {
+                let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    if first {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(Response::new(Body::empty()))
+                }
+            }
+        });
+        let client = inner
+            .timeout(Duration::from_millis(20))
+            .retry_transient(RetryTransient {
+                times: Some(1),
+                schedule: Schedule::spaced(Duration::from_millis(1)),
+            });
+        let response = client.execute(get()).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_never_answers_times_out() {
+        let silent = HttpClient::make(|_: Request<Body>| async {
+            std::future::pending::<Result<Response<Body>, BoxError>>().await
+        });
+        let error = silent
+            .timeout(Duration::from_millis(20))
+            .execute(get())
+            .await
+            .unwrap_err();
+        assert!(error.is::<crate::clock::TimeoutError>());
     }
 
     #[tokio::test]

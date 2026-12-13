@@ -9,13 +9,10 @@
 //! - a union tries its boolean and number members first, as Effect orders them.
 //! - an absent key is an absent field.
 
-use std::any::TypeId;
-use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex, OnceLock};
 
 use rsfx::json::number_to_string;
-use rsfx::schema::{self, Document, LiteralValue, References, Representation, Schema};
+use rsfx::schema::{self, LiteralValue, Parser, References, Representation, Schema};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -42,8 +39,12 @@ pub fn decode<T: Schema + DeserializeOwned + 'static>(
             None => entries.push((key, vec![value])),
         }
     }
-    let document = document::<T>();
-    let json = record(&document.representation, &document.references, &entries);
+    let parser = schema::parser::<T>().map_err(|error| Error(error.to_string()))?;
+    let tree = Tree {
+        parser: &parser,
+        references: &parser.document().references,
+    };
+    let json = tree.record(&parser.document().representation, &entries);
     schema::decode(json).map_err(|error| Error(error.to_string()))
 }
 
@@ -81,17 +82,6 @@ pub fn encode<T: Schema + Serialize + 'static>(value: &T) -> Result<Vec<(String,
     Ok(pairs)
 }
 
-/// `T`'s document, built once per type: every request decodes through it.
-fn document<T: Schema + 'static>() -> Arc<Document> {
-    static DOCUMENTS: OnceLock<Mutex<HashMap<TypeId, Arc<Document>>>> = OnceLock::new();
-    let documents = DOCUMENTS.get_or_init(Default::default);
-    let mut documents = documents.lock().unwrap_or_else(|e| e.into_inner());
-    documents
-        .entry(TypeId::of::<T>())
-        .or_insert_with(|| Arc::new(schema::document::<T>()))
-        .clone()
-}
-
 fn resolve<'a>(mut node: &'a Representation, references: &'a References) -> &'a Representation {
     loop {
         node = match node {
@@ -105,33 +95,152 @@ fn resolve<'a>(mut node: &'a Representation, references: &'a References) -> &'a 
     }
 }
 
-/// The record as the JSON the schema's codec reads. The schema itself reports what is wrong.
-fn record(node: &Representation, references: &References, entries: &[(&str, Vec<&str>)]) -> Value {
-    let node = resolve(node, references);
-    if let Representation::Void(_) | Representation::Undefined(_) = node {
-        return Value::Null;
+/// A string tree read through one document: a field's strings become the JSON value of the first
+/// candidate its schema accepts, as Effect tries a union's members in turn.
+struct Tree<'a> {
+    parser: &'a Parser,
+    references: &'a References,
+}
+
+impl Tree<'_> {
+    /// The record as the JSON the schema's codec reads. The schema itself reports what is wrong.
+    fn record(&self, node: &Representation, entries: &[(&str, Vec<&str>)]) -> Value {
+        let node = resolve(node, self.references);
+        match node {
+            Representation::Void(_) | Representation::Undefined(_) => return Value::Null,
+            Representation::Union { types, .. } => {
+                return self.first(
+                    types
+                        .iter()
+                        .map(|member| (member, self.record(member, entries))),
+                );
+            }
+            _ => {}
+        }
+        let mut object = Map::new();
+        for (key, values) in entries {
+            let field = match node {
+                Representation::Objects {
+                    property_signatures,
+                    index_signatures,
+                    ..
+                } => property_signatures
+                    .iter()
+                    .find(|property| property.name.as_json_key() == *key)
+                    .map(|property| &property.ty)
+                    .or_else(|| index_signatures.first().map(|index| &index.ty)),
+                _ => None,
+            };
+            let value = match field {
+                Some(field) => self.leaves(field, values),
+                None => strings(values),
+            };
+            object.insert((*key).to_owned(), value);
+        }
+        Value::Object(object)
     }
-    let mut object = Map::new();
-    for (key, values) in entries {
-        let field = match node {
-            Representation::Objects {
-                property_signatures,
-                index_signatures,
-                ..
-            } => property_signatures
-                .iter()
-                .find(|property| property.name.as_json_key() == *key)
-                .map(|property| &property.ty)
-                .or_else(|| index_signatures.first().map(|index| &index.ty)),
+
+    /// One field's values: a list for a list type, else the single value. A union with a list
+    /// member takes many values as the list, and one value as the list when no other member
+    /// accepts it.
+    fn leaves(&self, node: &Representation, values: &[&str]) -> Value {
+        let node = resolve(node, self.references);
+        match node {
+            Representation::Arrays { elements, rest, .. } => Value::Array(
+                values
+                    .iter()
+                    .enumerate()
+                    .map(|(at, value)| {
+                        let item = elements.get(at).map(|element| &element.ty).or(rest.first());
+                        item.map_or_else(
+                            || Value::String((*value).to_owned()),
+                            |item| self.leaf(item, value),
+                        )
+                    })
+                    .collect(),
+            ),
+            Representation::Union { types, .. } => {
+                let list = types.iter().find(|member| {
+                    matches!(
+                        resolve(member, self.references),
+                        Representation::Arrays { .. }
+                    )
+                });
+                match (values, list) {
+                    ([one], Some(list)) => {
+                        let scalar = self.leaf(node, one);
+                        match self.parser.accepts(node, &scalar) {
+                            true => scalar,
+                            false => self.leaves(list, values),
+                        }
+                    }
+                    ([one], None) => self.leaf(node, one),
+                    (many, Some(list)) => self.leaves(list, many),
+                    (many, None) => strings(many),
+                }
+            }
+            _ => match values {
+                [one] => self.leaf(node, one),
+                many => strings(many),
+            },
+        }
+    }
+
+    /// One string as the JSON value of `node`'s encoded form, or the string when it is none.
+    fn leaf(&self, node: &Representation, text: &str) -> Value {
+        let node = resolve(node, self.references);
+        let coerced = match node {
+            Representation::Number(_) => number(text),
+            Representation::Boolean(_) => boolean(text),
+            // Effect's string tree reads a literal as its exact spelling: `1`, never `+1`.
+            Representation::Literal { literal, .. } => match literal {
+                LiteralValue::Number(value) if number_to_string(*value) == text => {
+                    serde_json::Number::from_f64(*value).map(Value::Number)
+                }
+                LiteralValue::Boolean(_) => boolean(text),
+                _ => None,
+            },
+            Representation::Union { types, .. } => {
+                let scalar = |member: &&Representation| {
+                    matches!(
+                        resolve(member, self.references),
+                        Representation::Boolean(_)
+                            | Representation::Number(_)
+                            | Representation::Literal {
+                                literal: LiteralValue::Boolean(_) | LiteralValue::Number(_),
+                                ..
+                            }
+                    )
+                };
+                let ordered = types
+                    .iter()
+                    .filter(scalar)
+                    .chain(types.iter().filter(|member| !scalar(member)));
+                Some(self.first(ordered.map(|member| (member, self.leaf(member, text)))))
+            }
             _ => None,
         };
-        let value = match field {
-            Some(field) => leaves(field, references, values),
-            None => strings(values),
-        };
-        object.insert((*key).to_owned(), value);
+        coerced.unwrap_or_else(|| Value::String(text.to_owned()))
     }
-    Value::Object(object)
+
+    /// The first candidate its member accepts. When none does, the first that is not a string,
+    /// else the first, so the schema reports the error.
+    fn first<'n>(&self, candidates: impl Iterator<Item = (&'n Representation, Value)>) -> Value {
+        let candidates: Vec<(&Representation, Value)> = candidates.collect();
+        let accepted = candidates
+            .iter()
+            .position(|(member, value)| self.parser.accepts(member, value));
+        let at = accepted.unwrap_or_else(|| {
+            candidates
+                .iter()
+                .position(|(_, value)| !value.is_string())
+                .unwrap_or(0)
+        });
+        candidates
+            .into_iter()
+            .nth(at)
+            .map_or(Value::Null, |(_, value)| value)
+    }
 }
 
 fn strings(values: &[&str]) -> Value {
@@ -143,74 +252,6 @@ fn strings(values: &[&str]) -> Value {
                 .collect(),
         ),
     }
-}
-
-/// One field's values: a list for a list type, else the single value.
-fn leaves(node: &Representation, references: &References, values: &[&str]) -> Value {
-    let node = resolve(node, references);
-    match node {
-        Representation::Arrays { elements, rest, .. } => Value::Array(
-            values
-                .iter()
-                .enumerate()
-                .map(|(at, value)| {
-                    let item = elements.get(at).map(|element| &element.ty).or(rest.first());
-                    item.map_or_else(
-                        || Value::String((*value).to_owned()),
-                        |item| leaf(item, references, value),
-                    )
-                })
-                .collect(),
-        ),
-        Representation::Union { types, .. } if values.len() > 1 => {
-            let list = types.iter().find(|member| {
-                matches!(resolve(member, references), Representation::Arrays { .. })
-            });
-            match list {
-                Some(list) => leaves(list, references, values),
-                None => strings(values),
-            }
-        }
-        _ => match values {
-            [one] => leaf(node, references, one),
-            many => strings(many),
-        },
-    }
-}
-
-/// One string as the JSON value of `node`'s encoded form, or the string when it is none.
-fn leaf(node: &Representation, references: &References, text: &str) -> Value {
-    let node = resolve(node, references);
-    let coerced = match node {
-        Representation::Number(_) => number(text),
-        Representation::Boolean(_) => boolean(text),
-        Representation::Literal { literal, .. } => match literal {
-            LiteralValue::Number(_) => number(text),
-            LiteralValue::Boolean(_) => boolean(text),
-            LiteralValue::String(_) | LiteralValue::Bigint(_) => None,
-        },
-        Representation::Union { types, .. } => {
-            let scalar = |member: &&Representation| {
-                matches!(
-                    resolve(member, references),
-                    Representation::Boolean(_)
-                        | Representation::Number(_)
-                        | Representation::Literal {
-                            literal: LiteralValue::Boolean(_) | LiteralValue::Number(_),
-                            ..
-                        }
-                )
-            };
-            types
-                .iter()
-                .filter(scalar)
-                .chain(types.iter().filter(|member| !scalar(member)))
-                .map(|member| leaf(member, references, text))
-                .find(|value| !value.is_string())
-        }
-        _ => None,
-    };
-    coerced.unwrap_or_else(|| Value::String(text.to_owned()))
 }
 
 fn boolean(text: &str) -> Option<Value> {
@@ -225,6 +266,10 @@ fn boolean(text: &str) -> Option<Value> {
 fn number(text: &str) -> Option<Value> {
     if is_finite_pattern(text) {
         let value = text.parse::<f64>().ok()?;
+        // `1e999` is a finite spelling of Infinity, which JSON carries as its string.
+        if !value.is_finite() {
+            return Some(Value::String(number_to_string(value)));
+        }
         // As JSON text would read it: an integral value is an integer to serde.
         if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
             return Some(Value::Number((value as i64).into()));
@@ -329,6 +374,75 @@ mod tests {
         assert!(decode::<Query>(&pairs(&[("id", "1"), ("flag", "yes")])).is_err());
         assert!(decode::<Query>(&pairs(&[])).is_err());
         assert_eq!(decode::<()>(&pairs(&[("a", "b")])), Ok(()));
+    }
+
+    #[derive(Debug, PartialEq, Deserialize, Serialize, Schema)]
+    #[serde(untagged)]
+    enum IdOrName {
+        Id(i32),
+        Name(String),
+    }
+
+    #[derive(Debug, PartialEq, Deserialize, Serialize, Schema)]
+    struct Unions {
+        key: IdOrName,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tags: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(optional_key)]
+        one: Option<rsfx::schema::IntLiteral<1>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "rsfx::schema::number"
+        )]
+        #[schema(optional_key)]
+        ratio: Option<f64>,
+    }
+
+    #[test]
+    fn a_union_takes_the_first_member_its_schema_accepts() {
+        let key = |text: &str| decode::<Unions>(&pairs(&[("key", text)])).map(|q| q.key);
+        assert_eq!(key("7"), Ok(IdOrName::Id(7)));
+        assert_eq!(key("1.5"), Ok(IdOrName::Name("1.5".into())));
+        let tags = |list: &[(&str, &str)]| decode::<Unions>(&pairs(list)).map(|q| q.tags);
+        assert_eq!(
+            tags(&[("key", "a"), ("tags", "x")]),
+            Ok(Some(vec!["x".into()]))
+        );
+        assert_eq!(
+            tags(&[("key", "a"), ("tags", "x"), ("tags", "y")]),
+            Ok(Some(vec!["x".into(), "y".into()]))
+        );
+    }
+
+    #[test]
+    fn literals_and_large_numbers_read_as_effect_spells_them() {
+        let one = |text: &str| decode::<Unions>(&pairs(&[("key", "a"), ("one", text)])).is_ok();
+        assert!(one("1"));
+        assert!(!one("+1"));
+        assert!(!one("1e0"));
+        let ratio = decode::<Unions>(&pairs(&[("key", "a"), ("ratio", "1e999")]));
+        assert_eq!(ratio.map(|q| q.ratio), Ok(Some(f64::INFINITY)));
+    }
+
+    #[derive(Debug, PartialEq, Deserialize, Serialize, Schema)]
+    #[serde(untagged)]
+    enum Either {
+        Count { n: i32 },
+        Flag { b: bool },
+    }
+
+    #[test]
+    fn a_union_of_records_reads_each_through_its_member() {
+        assert_eq!(
+            decode::<Either>(&pairs(&[("n", "1")])),
+            Ok(Either::Count { n: 1 })
+        );
+        assert_eq!(
+            decode::<Either>(&pairs(&[("b", "true")])),
+            Ok(Either::Flag { b: true })
+        );
     }
 
     #[test]

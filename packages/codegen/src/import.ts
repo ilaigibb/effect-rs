@@ -521,6 +521,11 @@ function describeEndpoint(
   const middleware = [...endpoint.middlewares][0];
   if (middleware !== undefined)
     return `endpoint ${name} uses the middleware \`${middleware.key}\`, and a Rust client or server cannot run TypeScript middleware. Fix: declare what it reads as headers`;
+  const mixed = endpoint.path
+    .split("/")
+    .find((segment) => /[:*]/.test(segment) && !/^(\*|:\w+\??)$/.test(segment));
+  if (mixed !== undefined)
+    return `endpoint ${name} has the path segment \`${mixed}\`, and rsfx matches a parameter or \`*\` only as a whole segment. Fix: give the parameter a segment of its own, such as \`/:id\``;
   const special = (schema: Schema.Top) =>
     HttpApiSchema.isStreamSchema(schema) ||
     HttpApiSchema.isUpgrade(schema) ||
@@ -547,9 +552,11 @@ function describeEndpoint(
     return `endpoint ${name} takes several payloads, and rsfx imports one. Fix: declare one payload`;
   let payload: EndpointParts["payload"] = null;
   if (schemas[0] !== undefined) {
-    const encoding = payloads[0]!.encoding._tag;
+    const { _tag: encoding, contentType } = payloads[0]!.encoding;
     if (special(schemas[0]) || (encoding !== "Json" && encoding !== "FormUrlEncoded"))
       return `endpoint ${name} takes a ${encoding} payload, and rsfx imports JSON and URL-encoded payloads only. Fix: take JSON`;
+    if (contentType !== DEFAULT_CONTENT_TYPES[encoding])
+      return `endpoint ${name} takes its payload as \`${contentType}\`, and rsfx sends and accepts \`${DEFAULT_CONTENT_TYPES[encoding]}\` only. Fix: drop the \`contentType\` option`;
     payload = { form: encoding === "FormUrlEncoded", ast: original(schemas[0]).ast };
   }
   const errors: Array<SchemaAST.AST> = [];
@@ -565,9 +572,13 @@ function describeEndpoint(
       const target = exportedByType.get(typeKey(SchemaAST.toType(schema.ast)));
       if (target === undefined)
         return `endpoint ${name} fails with an empty body that decodes to a schema no module exports, and Rust names the error after its export. Fix: export the schema \`asNoContent\` wraps`;
-      const value = Schema.decodeUnknownSync(schema as Schema.Codec<unknown>)(undefined);
-      const json = Schema.toCodecJson(target as Schema.Codec<unknown>);
-      empty = JSON.stringify(Schema.encodeUnknownSync(json)(value) ?? null);
+      try {
+        const value = Schema.decodeUnknownSync(schema as Schema.Codec<unknown>)(undefined);
+        const json = Schema.toCodecJson(target as Schema.Codec<unknown>);
+        empty = JSON.stringify(Schema.encodeUnknownSync(json)(value) ?? null);
+      } catch (cause) {
+        return `endpoint ${name} fails with an empty body whose value cannot be made: ${String(cause)}. Fix: make \`asNoContent\`'s \`decode\` return a value its schema encodes`;
+      }
       error = target;
     } else if (HttpApiSchema.getResponseEncodingSchema(declared)._tag !== "Json") {
       return `endpoint ${name} fails with a body that is not JSON, and rsfx imports JSON errors only. Fix: fail with JSON`;
@@ -577,10 +588,14 @@ function describeEndpoint(
   }
   if (errors.length > 1 && cases.some((item) => item.tag === null))
     return `endpoint ${name} declares several errors and one has no \`_tag\`, so a Rust server cannot tell which status to send. Fix: give each error a \`_tag\``;
+  const tags = errors.map(tagOf);
+  const shared = tags.find((tag, index) => tag !== null && tags.indexOf(tag) !== index);
+  if (shared !== undefined)
+    return `endpoint ${name} declares several errors tagged \`${shared}\`, so Rust cannot tell them apart. Fix: give each error its own \`_tag\``;
   const parts = {
-    params: endpoint.params && original(endpoint.params).ast,
-    query: endpoint.query && original(endpoint.query).ast,
-    headers: endpoint.headers && original(endpoint.headers).ast,
+    params: endpoint.params && keepContent(original(endpoint.params).ast),
+    query: endpoint.query && keepContent(original(endpoint.query).ast),
+    headers: endpoint.headers && keepContent(original(endpoint.headers).ast),
     payload: payload?.ast,
     success: success.ast,
     error: errors.length === 0 ? undefined : unionOf(errors),
@@ -599,6 +614,33 @@ function describeEndpoint(
     cases,
   };
 }
+
+/**
+ * Effect's representation of `Schema.encodeKeys` drops the content of a `Schema.fromJsonString`
+ * field, so this rebuilds such a struct from its declared fields under their wire names.
+ */
+function keepContent(ast: SchemaAST.AST): SchemaAST.AST {
+  const renamed = ast.encoding?.length === 1 ? ast.encoding[0]!.to : undefined;
+  if (!SchemaAST.isObjects(ast) || renamed === undefined || !SchemaAST.isObjects(renamed))
+    return ast;
+  const fields = ast.propertySignatures;
+  const wire = renamed.propertySignatures;
+  const same =
+    fields.length === wire.length &&
+    fields.every((field, index) => wire[index]!.type === SchemaAST.toEncoded(field.type));
+  if (!same || !fields.some((field) => field.type.encoding !== undefined)) return ast;
+  return new SchemaAST.Objects(
+    wire.map((property, index) => new SchemaAST.PropertySignature(property.name, fields[index]!.type)),
+    renamed.indexSignatures,
+    renamed.annotations,
+    renamed.checks,
+  );
+}
+
+const DEFAULT_CONTENT_TYPES = {
+  Json: "application/json",
+  FormUrlEncoded: "application/x-www-form-urlencoded",
+};
 
 /** The schema an endpoint was declared with: Effect keeps it at `.schema` of the codec it wraps. */
 function original(schema: Schema.Top): Schema.Top {

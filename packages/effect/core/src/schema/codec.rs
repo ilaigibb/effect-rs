@@ -19,8 +19,8 @@ use serde_json::Map;
 use super::representation::{References, Representation};
 use super::types::{base64_decode, base64_encode};
 use super::{
-    BigInt, BoolLiteral, DateTimeUtc, DocumentBuilder, IntLiteral, Json, NonEmptyArray, Null,
-    Schema, SchemaError, SchemaIssue, StringInt, TaggedOption, Uint8Array,
+    BigInt, BoolLiteral, DateTimeUtc, DocumentBuilder, IntLiteral, Json, JsonString, NonEmptyArray,
+    Null, Schema, SchemaError, SchemaIssue, StringInt, TaggedOption, Uint8Array,
 };
 use crate::Redacted;
 
@@ -769,6 +769,18 @@ impl JsonCodec for BigInt {
     }
     fn to_json(&self) -> Value {
         Value::String(self.as_str().to_string())
+    }
+}
+
+impl<T: JsonCodec> JsonCodec for JsonString<T> {
+    fn from_json(json: Value) -> Result<Self, SchemaError> {
+        let text = String::from_json(json)?;
+        let value = serde_json::from_str(&text)
+            .map_err(|_| invalid("Expected a string that will be decoded as JSON"))?;
+        T::from_json(value).map(JsonString)
+    }
+    fn to_json(&self) -> Value {
+        Value::String(self.0.to_json().to_string())
     }
 }
 

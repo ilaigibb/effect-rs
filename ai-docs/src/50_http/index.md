@@ -8,7 +8,8 @@ or QUIC stream. An `RpcServer` serves over all of them at once.
 `rsfx::http_api` is `effect/http-api`. Import an `HttpApi` from TypeScript and
 Rust serves it so Effect's `HttpApiClient` cannot tell it from `HttpApiBuilder`,
 and calls it, Effect's server included, as `HttpApiClient.make` does. An
-endpoint Rust cannot make yet (a stream, several successes, a non-JSON body,
-middleware) fails where it is named, and so does serving its API. To declare an
+endpoint Rust cannot make yet (a stream, several successes, a response that is
+not JSON, a payload that is neither JSON nor a URL-encoded form, middleware)
+fails where it is named, and so does serving its API. To declare an
 `HttpApi` in Rust instead, see the
 [conformance `HttpApi`](./packages/effect/core/examples/http_api_conformance/api.rs).

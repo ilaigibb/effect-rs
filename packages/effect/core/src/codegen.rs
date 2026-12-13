@@ -1119,8 +1119,26 @@ impl<'a> Generator<'a> {
                     false => inner,
                 }
             }
-            // A string with encoded content (`Schema.fromJsonString` and friends) keeps its wire
-            // form: Rust reads and writes the string, and does not check what it holds.
+            Representation::String {
+                content: Some(content),
+                ..
+            } => {
+                let schema = (content["mediaType"] == "application/json")
+                    .then(|| {
+                        serde_json::from_value::<Representation>(content["schema"].clone()).ok()
+                    })
+                    .flatten();
+                let Some(schema) = schema else {
+                    return fail(
+                        path,
+                        "strings with encoded content other than JSON have no Rust form yet",
+                    );
+                };
+                format!(
+                    "::rsfx::schema::JsonString<{}>",
+                    self.map(&schema, hint, false, path)?
+                )
+            }
             Representation::String { .. } => {
                 // Effect's UUID, `Schema.String.check(Schema.isUUID())`, versioned or not. Any other
                 // check might care about the case `Uuid` loses, so it keeps the string.

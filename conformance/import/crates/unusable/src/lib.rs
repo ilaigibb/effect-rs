@@ -61,3 +61,16 @@ fn http_endpoint(_: tally_api::counts::Bump) {}
 
 #[cfg(feature = "http_serve")]
 fn http_serve() { let _ = TallyApi::api(); }
+
+rsfx::import!({ ClashingApi } from "@acme/contracts/shop");
+
+/// What still works of an API whose names meet in Rust.
+pub async fn clashing(http: rsfx::http_api::HttpApiClient) {
+    let client = ClashingApi::client(http);
+    let _ = client.ping().await;
+    let _ = client.http.c().await;
+    let _ = client.odd.fine().await;
+}
+
+#[cfg(feature = "http_clash")]
+fn http_clash() { let _ = ClashingApi::api(); }

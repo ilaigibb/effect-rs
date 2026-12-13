@@ -271,6 +271,12 @@ impl Parser {
         }
     }
 
+    /// Whether `node`, a node of this document, accepts `value` as Effect decodes it.
+    #[cfg(feature = "http-api")]
+    pub(crate) fn accepts(&self, node: &Representation, value: &Value) -> bool {
+        self.parse(node, Some(value), Way::Decode).is_ok()
+    }
+
     /// The member of the root union that Effect picks for `value`: the first candidate whose
     /// schema, checks included, accepts it. `None` when the root is no union or no member accepts.
     pub fn union_member(&self, value: &Value) -> Option<usize> {

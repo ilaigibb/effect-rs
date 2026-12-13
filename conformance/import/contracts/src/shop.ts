@@ -41,7 +41,7 @@ const Items = HttpApiGroup.make("items")
   .add(
     HttpApiEndpoint.get("listItems", "/items", {
       query: Schema.Struct({
-        limit: Schema.optionalKey(Schema.Int),
+        limit: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
         inStock: Schema.optionalKey(Schema.Boolean),
         tags: Schema.optionalKey(Tags),
         ids: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -94,3 +94,38 @@ export class TallyApi extends HttpApi.make("tally").add(
       }),
     ),
 ) {}
+
+class Missing extends Schema.TaggedError<Missing>()("Problem", { reason: Schema.Literal("missing") }) {}
+class Taken extends Schema.TaggedError<Taken>()("Problem", { reason: Schema.Literal("taken") }) {}
+
+/**
+ * Names that meet in Rust and endpoints Rust cannot make, which `crates/unusable` imports: the
+ * endpoints that work still compile and call, and serving the API names every reason.
+ */
+export class ClashingApi extends HttpApi.make("clashing")
+  .add(HttpApiGroup.make("foo-bar").add(HttpApiEndpoint.get("a", "/a")))
+  .add(HttpApiGroup.make("foo_bar").add(HttpApiEndpoint.get("b", "/b")))
+  .add(HttpApiGroup.make("!!!"))
+  .add(HttpApiGroup.make("http").add(HttpApiEndpoint.get("c", "/c")))
+  .add(HttpApiGroup.make("root", { topLevel: true }).add(HttpApiEndpoint.get("ping", "/ping")))
+  .add(
+    HttpApiGroup.make("odd")
+      .add(HttpApiEndpoint.get("new", "/new"))
+      .add(HttpApiEndpoint.get("client", "/client"))
+      .add(HttpApiEndpoint.get("x-y", "/x1"))
+      .add(HttpApiEndpoint.get("x_y", "/x2"))
+      .add(HttpApiEndpoint.get("file", "/files/:id.json", { params: { id: Schema.String } }))
+      .add(
+        HttpApiEndpoint.post("vendor", "/vendor", {
+          payload: Schema.Struct({ a: Schema.String }).pipe(
+            HttpApiSchema.asJson({ contentType: "application/vnd.acme+json" }),
+          ),
+        }),
+      )
+      .add(
+        HttpApiEndpoint.get("problem", "/problem", {
+          error: [Missing.pipe(HttpApiSchema.status(404)), Taken.pipe(HttpApiSchema.status(409))],
+        }),
+      )
+      .add(HttpApiEndpoint.get("fine", "/fine")),
+  ) {}

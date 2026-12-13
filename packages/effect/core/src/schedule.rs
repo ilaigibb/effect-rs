@@ -30,7 +30,15 @@ impl Schedule {
 
     /// `Schedule.exponential(base, factor)`.
     pub fn exponential_by(base: Duration, factor: f64) -> Self {
-        Self::new(move |n| Some(base.mul_f64(factor.powi(n.min(i32::MAX as u32) as i32))))
+        // Past what a `Duration` holds the delay stays at its longest; a zero base stays zero.
+        Self::new(move |n| {
+            let factor = factor.powi(n.min(i32::MAX as u32) as i32);
+            Some(match base.is_zero() {
+                true => Duration::ZERO,
+                false => Duration::try_from_secs_f64(base.as_secs_f64() * factor)
+                    .unwrap_or(Duration::MAX),
+            })
+        })
     }
 
     pub fn delay(&self, n: u32) -> Option<Duration> {
@@ -47,6 +55,18 @@ impl fmt::Debug for Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exponential_never_panics() {
+        assert_eq!(
+            Schedule::exponential(Duration::ZERO).delay(5000),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            Schedule::exponential(Duration::from_millis(250)).delay(5000),
+            Some(Duration::MAX)
+        );
+    }
 
     #[test]
     fn exponential_doubles() {

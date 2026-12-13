@@ -13,7 +13,7 @@ use rsfx::http::HttpClient;
 use rsfx::http_api::{
     ClientError, Empty, Form, HttpApiBuilder, HttpApiClient, HttpServer, Json, ServerRequest,
 };
-use rsfx::schema::Schema;
+use rsfx::schema::{JsonString, Schema};
 use rsfx::schema::codec::serde::Serialize;
 use serde_json::{Value, json};
 
@@ -50,8 +50,6 @@ async fn serve() -> std::io::Result<()> {
                 tags,
                 ids,
             } = request.query;
-            let tags: Option<Vec<String>> =
-                tags.map(|tags| serde_json::from_str(&tags).expect("JSON tags"));
             let mut found: Vec<Item> = items()
                 .into_iter()
                 .filter(|item| ids.as_ref().is_none_or(|ids| ids.contains(&item.id.to_string())))
@@ -133,7 +131,7 @@ async fn call(url: &str) {
                     ListItemsQuery {
                         limit: Some(1),
                         in_stock: Some(true),
-                        tags: Some(r#"["home"]"#.into()),
+                        tags: Some(JsonString(vec!["home".into()])),
                         ids: Some(vec!["1".into(), "2".into()]),
                     },
                     ListItemsHeaders {

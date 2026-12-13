@@ -562,6 +562,24 @@ macro_rules! string_int {
 }
 string_int!(i64, u64, i128, u128);
 
+/// A value that crosses as a string of its JSON, as `Schema.fromJsonString(T)` does: Modrinth's
+/// `?ids=["a","b"]` is a `JsonString<Vec<String>>`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct JsonString<T>(pub T);
+
+impl<T> Deref for JsonString<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> From<T> for JsonString<T> {
+    fn from(value: T) -> Self {
+        Self(value)
+    }
+}
+
 /// Serde helpers for `Option<Option<T>>` fields that keep `null` apart from a missing key, which is
 /// how `Schema.optional(Schema.NullOr(T))` behaves:
 /// `#[serde(default, skip_serializing_if = "Option::is_none", with = "rsfx::schema::double_option")]`.

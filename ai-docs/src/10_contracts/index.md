@@ -21,4 +21,6 @@ group with such an RPC imports too: clients call the rest, and a server's
 Dates and UUIDs come as the types Rust code already uses: `Schema.DateTimeUtc`
 is `rsfx::schema::DateTimeUtc`, chrono's `DateTime<Utc>` wrapped so its serde
 writes what Effect writes (`From` converts either way, and it derefs to chrono's),
-and a string checked with `Schema.isUUID()` is `uuid::Uuid` (`rsfx::schema::Uuid`).
+and a string checked with `Schema.isUUID()` is `uuid::Uuid` (`rsfx::schema::Uuid`). A
+`Schema.fromJsonString(X)` is `rsfx::schema::JsonString<X>`: the value, which
+crosses as a string of its JSON.

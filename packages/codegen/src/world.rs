@@ -111,6 +111,7 @@ pub enum ItemKind {
 #[serde(rename_all = "camelCase")]
 pub struct GroupItem {
     pub identifier: String,
+    /// Its endpoints go in the API's own module, as they sit at the root of Effect's client.
     pub top_level: bool,
     pub endpoints: Vec<EndpointItem>,
 }
@@ -136,6 +137,7 @@ pub struct EndpointItem {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PayloadItem {
+    /// URL-encoded, else JSON.
     pub form: bool,
     pub representation: usize,
 }
@@ -143,6 +145,7 @@ pub struct PayloadItem {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SuccessItem {
     pub status: u16,
+    /// `None` for a success with no body.
     pub representation: Option<usize>,
 }
 

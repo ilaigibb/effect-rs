@@ -508,7 +508,22 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
         if !generated(index) {
             continue;
         }
-        let reached = item_representations(world, &item.kind).flat_map(|representation| {
+        // An endpoint with a problem generates nothing, so what only it reaches stays out.
+        let representations: Vec<usize> = match &item.kind {
+            ItemKind::HttpApi { groups, .. } => groups
+                .iter()
+                .zip(&endpoint_problems[&index])
+                .flat_map(|(group, problems)| group.endpoints.iter().zip(problems))
+                .filter(|(_, problem)| problem.is_none())
+                .flat_map(|(endpoint, _)| {
+                    endpoint_parts(endpoint)
+                        .into_iter()
+                        .filter_map(|(_, at)| at)
+                })
+                .collect(),
+            kind => item_representations(world, kind).collect(),
+        };
+        let reached = representations.into_iter().flat_map(|representation| {
             reachable(&world.representations[representation], &world.references)
         });
         for reference in reached.collect::<Vec<_>>() {
@@ -2100,23 +2115,27 @@ fn endpoint_parts(endpoint: &EndpointItem) -> [(&'static str, Option<usize>); 6]
     ]
 }
 
-/// For each endpoint of each group, why its name gives it no Rust items of its own. Each group
-/// is a module, except top-level groups, which share the API's module, as their endpoints share
-/// the root of Effect's client.
-fn endpoint_name_problems(groups: &[GroupItem]) -> Vec<Vec<Option<String>>> {
-    let mut problems: Vec<Vec<Option<String>>> = groups
-        .iter()
-        .map(|group| vec![None; group.endpoints.len()])
-        .collect();
+/// For each group, why it has no Rust module: a name Rust cannot use, or one another group needs
+/// too. A top-level group has no module of its own.
+fn group_problems(groups: &[GroupItem]) -> Vec<Option<String>> {
     let mut modules: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (index, group) in groups.iter().enumerate() {
-        if !group.top_level {
-            modules
-                .entry(module_name(&group.identifier))
-                .or_default()
-                .push(index);
-        }
-    }
+    let mut problems: Vec<Option<String>> = groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| {
+            if group.top_level {
+                return None;
+            }
+            let module = module_name(&group.identifier);
+            modules.entry(module.clone()).or_default().push(index);
+            (module == "_").then(|| {
+                format!(
+                    "the group `{}` has no Rust module name. Fix: give the group a name with a letter in it",
+                    group.identifier
+                )
+            })
+        })
+        .collect();
     for users in modules.values().filter(|users| users.len() > 1) {
         let names: Vec<String> = users
             .iter()
@@ -2128,7 +2147,23 @@ fn endpoint_name_problems(groups: &[GroupItem]) -> Vec<Vec<Option<String>>> {
             module_name(&groups[users[0]].identifier)
         );
         for &user in users {
-            problems[user].fill(Some(problem.clone()));
+            problems[user] = Some(problem.clone());
+        }
+    }
+    problems
+}
+
+/// For each endpoint of each group, why its name gives it no Rust items of its own. Each group
+/// is a module, except top-level groups, which share the API's module, as their endpoints share
+/// the root of Effect's client.
+fn endpoint_name_problems(groups: &[GroupItem]) -> Vec<Vec<Option<String>>> {
+    let mut problems: Vec<Vec<Option<String>>> = groups
+        .iter()
+        .map(|group| vec![None; group.endpoints.len()])
+        .collect();
+    for (group, problem) in group_problems(groups).into_iter().enumerate() {
+        if problem.is_some() {
+            problems[group].fill(problem);
         }
     }
     // The items and methods each module's endpoints need, by module.
@@ -2148,7 +2183,17 @@ fn endpoint_name_problems(groups: &[GroupItem]) -> Vec<Vec<Option<String>>> {
                 });
                 continue;
             };
-            let mut claims = vec![format!("fn {}", module_name(&endpoint.name))];
+            let method = module_name(&endpoint.name);
+            if method == "new" {
+                problems[index][at].get_or_insert_with(|| {
+                    format!(
+                        "the endpoint `{}` would be the method `new`, which the client's constructor has. Fix: rename the endpoint",
+                        endpoint.name
+                    )
+                });
+                continue;
+            }
+            let mut claims = vec![format!("fn {method}")];
             for suffix in [
                 "", "Params", "Query", "Headers", "Payload", "Success", "Error",
             ] {
@@ -2192,6 +2237,7 @@ struct EndpointModule {
 /// is named. Schemas they name are already Rust types at `paths`.
 fn endpoint_module(
     endpoints: &[(&EndpointItem, &Option<String>)],
+    transport: &str,
     reserved: &[String],
     representations: &[Representation],
     document: &mut MultiDocument,
@@ -2200,6 +2246,7 @@ fn endpoint_module(
 ) -> Result<EndpointModule, String> {
     let mut names = Vec::new();
     let mut roots = Vec::new();
+    let reserved_before = reserved.to_vec();
     let mut reserved = reserved.to_vec();
     // Each usable endpoint's type, and the index among `roots` of each of its parts.
     let mut usable = Vec::new();
@@ -2228,8 +2275,13 @@ fn endpoint_module(
         .split_once('\n')
         .map_or("", |(_, rest)| rest)
         .to_string();
+    // One placeholder per name: endpoints whose names meet in Rust share it, and a name the
+    // module already uses gets none.
+    let mut placed: HashSet<String> = reserved_before.into_iter().collect();
     for (endpoint, problem) in endpoints {
-        if let (Some(problem), Some(ty)) = (problem, rpc_type(&endpoint.name)) {
+        if let (Some(problem), Some(ty)) = (problem, rpc_type(&endpoint.name))
+            && placed.insert(ty.clone())
+        {
             let _ = write!(code, "\n{}", placeholder(&ty, from, problem));
         }
     }
@@ -2331,7 +2383,7 @@ fn endpoint_module(
         }
         let _ = write!(
             methods,
-            "\n    #[doc = {doc:?}]\n    pub async fn {}(&self{}) -> ::std::result::Result<{returned}, {api}::ClientError<{error_type}>> {{\n        self.http.call({ty}, {api}::Request::new({})).await{unwrap}\n    }}\n",
+            "\n    #[doc = {doc:?}]\n    pub async fn {}(&self{}) -> ::std::result::Result<{returned}, {api}::ClientError<{error_type}>> {{\n        self.{transport}.call({ty}, {api}::Request::new({})).await{unwrap}\n    }}\n",
             module_name(&endpoint.name),
             arguments
                 .iter()
@@ -2374,16 +2426,18 @@ fn http_api(
             .zip(&problems[group])
             .collect()
     };
+    let group_problems = group_problems(groups);
     let mut body = String::new();
     let mut fields = Vec::new();
     let mut declared = Vec::new();
     for (index, group) in groups.iter().enumerate() {
-        if group.top_level {
+        if group.top_level || group_problems[index].is_some() {
             continue;
         }
         let group_module = module_name(&group.identifier);
         let defined = endpoint_module(
             &endpoints_of(index),
+            "http",
             &["Client".to_string()],
             representations,
             document,
@@ -2408,8 +2462,15 @@ fn http_api(
         .filter(|&index| groups[index].top_level)
         .flat_map(endpoints_of)
         .collect();
+    // The transport's field, which a group named `http` would otherwise share. No group's module
+    // ends in `_` but `crate_`, `self_` and `super_`.
+    let transport = match fields.iter().any(|field| field == "http") {
+        true => "http_",
+        false => "http",
+    };
     let defined = endpoint_module(
         &top,
+        transport,
         &["Client".to_string()],
         representations,
         document,
@@ -2431,7 +2492,7 @@ fn http_api(
     declared.sort_by_key(|(group, ..)| groups.iter().position(|other| std::ptr::eq(other, *group)));
     let http_field = match root_methods.is_empty() {
         true => String::new(),
-        false => format!("    http: {api}::HttpApiClient,\n"),
+        false => format!("    {transport}: {api}::HttpApiClient,\n"),
     };
     let mut struct_fields = http_field;
     let mut inits: Vec<String> = Vec::new();
@@ -2440,7 +2501,7 @@ fn http_api(
         inits.push(format!("{field}: {field}::Client::new(http.clone())"));
     }
     if !root_methods.is_empty() {
-        inits.push("http".to_string());
+        inits.push(format!("{transport}: http"));
     }
     let unused = match root_methods.is_empty() && fields.is_empty() {
         true => "_http",
@@ -2474,12 +2535,16 @@ fn http_api(
         }
         groups_code.push(')');
     }
-    let unusable: Vec<&str> = problems
+    let mut unusable: Vec<&str> = Vec::new();
+    for problem in group_problems
         .iter()
+        .chain(problems.iter().flatten())
         .flatten()
-        .flatten()
-        .map(String::as_str)
-        .collect();
+    {
+        if !unusable.contains(&problem.as_str()) {
+            unusable.push(problem);
+        }
+    }
     let (bound, guard) = match unusable.is_empty() {
         true => (String::new(), String::new()),
         false => {

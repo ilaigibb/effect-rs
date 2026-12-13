@@ -118,7 +118,9 @@ group with such an RPC imports too: clients call the rest, and a server's
 Dates and UUIDs come as the types Rust code already uses: `Schema.DateTimeUtc`
 is `rsfx::schema::DateTimeUtc`, chrono's `DateTime<Utc>` wrapped so its serde
 writes what Effect writes (`From` converts either way, and it derefs to chrono's),
-and a string checked with `Schema.isUUID()` is `uuid::Uuid` (`rsfx::schema::Uuid`).
+and a string checked with `Schema.isUUID()` is `uuid::Uuid` (`rsfx::schema::Uuid`). A
+`Schema.fromJsonString(X)` is `rsfx::schema::JsonString<X>`: the value, which
+crosses as a string of its JSON.
 
 ### Writing a contract in TypeScript
 
@@ -1435,8 +1437,9 @@ or QUIC stream. An `RpcServer` serves over all of them at once.
 `rsfx::http_api` is `effect/http-api`. Import an `HttpApi` from TypeScript and
 Rust serves it so Effect's `HttpApiClient` cannot tell it from `HttpApiBuilder`,
 and calls it, Effect's server included, as `HttpApiClient.make` does. An
-endpoint Rust cannot make yet (a stream, several successes, a non-JSON body,
-middleware) fails where it is named, and so does serving its API. To declare an
+endpoint Rust cannot make yet (a stream, several successes, a response that is
+not JSON, a payload that is neither JSON nor a URL-encoded form, middleware)
+fails where it is named, and so does serving its API. To declare an
 `HttpApi` in Rust instead, see the
 [conformance `HttpApi`](./packages/effect/core/examples/http_api_conformance/api.rs).
 

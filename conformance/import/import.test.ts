@@ -433,6 +433,21 @@ describe("a name Rust cannot make imports, and fails where it is used", () => {
       "`TallyApi` from `@acme/contracts/src/shop.ts` cannot be served from Rust: endpoint `bump` declares several successes, and rsfx imports one",
       "fix: declare one success",
     ],
+    [
+      "http_clash",
+      [
+        "`ClashingApi` from `@acme/contracts/src/shop.ts` cannot be served from Rust:",
+        "the groups `foo-bar`, `foo_bar` all need the Rust module `foo_bar`. Fix: rename all but one of them;",
+        "the group `!!!` has no Rust module name. Fix: give the group a name with a letter in it;",
+        "the endpoint `new` would be the method `new`, which the client's constructor has. Fix: rename the endpoint;",
+        "the endpoint `client` would be the Rust type `Client`, which Rust cannot use. Fix: rename the endpoint;",
+        "the endpoints `x-y`, `x_y` all need the Rust name `XY`. Fix: rename all but one of them;",
+        "endpoint `file` has the path segment `:id.json`, and rsfx matches a parameter or `*` only as a whole segment. Fix: give the parameter a segment of its own, such as `/:id`;",
+        "endpoint `vendor` takes its payload as `application/vnd.acme+json`, and rsfx sends and accepts `application/json` only. Fix: drop the `contentType` option;",
+        "endpoint `problem` declares several errors tagged `Problem`, so Rust cannot tell them apart",
+      ].join(" "),
+      "fix: give each error its own `_tag`",
+    ],
   ];
   interface Diagnostic {
     readonly level: string;

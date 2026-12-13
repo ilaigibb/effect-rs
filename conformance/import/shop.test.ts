@@ -14,7 +14,11 @@ import { ShopApi } from "./contracts/src/shop.ts";
 const workspace = import.meta.dirname;
 const exe = process.platform === "win32" ? ".exe" : "";
 const shop = join(workspace, "target", "debug", `shop${exe}`);
-const env = { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? "2" };
+const env = {
+  ...process.env,
+  CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? "2",
+  CARGO_TARGET_DIR: join(workspace, "target"),
+};
 
 const children: Array<ChildProcess> = [];
 const servers = new Map<"effect" | "rust", string>();
