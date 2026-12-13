@@ -124,6 +124,8 @@ windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"], optio
 # The transports the tests talk over. They name this crate `rsfx`, as users do, with `extern crate`.
 rsfx-core = { path = ".", features = ["http-api", "rpc", "websocket"] }
 serde = { workspace = true, features = ["derive"] }
+# Paused time, for schedules' delays.
+tokio = { workspace = true, features = ["test-util"] }
 
 [[example]]
 name = "rpc_conformance_server"
