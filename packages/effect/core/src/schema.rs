@@ -26,6 +26,7 @@ mod js_regex;
 pub mod parser;
 pub mod representation;
 mod types;
+pub(crate) use types::base64_encode;
 
 use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap, HashSet};

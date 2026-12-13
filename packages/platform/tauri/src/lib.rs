@@ -23,6 +23,10 @@
 //! a cache outlives the webview and the app's Rust reads and writes the same entries
 //! ([`Builder::persistence`]).
 //!
+//! The page's `TauriKeyValueStore` is Effect's `KeyValueStore` on the app's
+//! [`KeyValueStore`](rsfx::persistence::KeyValueStore), which the app can keep on disk
+//! ([`Builder::key_value_store`]).
+//!
 //! It is its own Cargo workspace, so building rsfx never builds Tauri.
 
 #[cfg(debug_assertions)]
@@ -35,7 +39,7 @@ mod tauri_socket;
 
 use std::future::Future;
 
-use rsfx::persistence::BackingPersistence;
+use rsfx::persistence::{BackingPersistence, KeyValueStore};
 use rsfx::rpc::RpcServer;
 use tauri::Runtime;
 use tauri::plugin::Plugin;
@@ -60,6 +64,7 @@ pub struct Builder {
     deep_links: bool,
     openers: tauri_socket::Openers,
     persistence: BackingPersistence,
+    key_value_store: KeyValueStore,
 }
 
 impl Builder {
@@ -71,6 +76,7 @@ impl Builder {
             deep_links: true,
             openers: Default::default(),
             persistence: BackingPersistence::memory(),
+            key_value_store: KeyValueStore::memory(),
         }
     }
 
@@ -125,6 +131,13 @@ impl Builder {
     /// `app.state::<BackingPersistence>()` also reaches.
     pub fn persistence(mut self, persistence: BackingPersistence) -> Self {
         self.persistence = persistence;
+        self
+    }
+
+    /// The store behind the page's `TauriKeyValueStore`, such as `KeyValueStore::sql` on the
+    /// app's database so it outlives the app. Without this it is in memory, lost on exit.
+    pub fn key_value_store(mut self, store: KeyValueStore) -> Self {
+        self.key_value_store = store;
         self
     }
 

@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use futures_util::stream;
-use rsfx::persistence::{BackingPersistence, Persistable, Persistence, PrimaryKey};
+use rsfx::persistence::{BackingPersistence, KeyValueStore, Persistable, Persistence, PrimaryKey};
 use rsfx::request_resolver::persisted;
 use rsfx::rpc::{RpcContext, RpcServer};
 use rsfx::{Exit, import};
@@ -87,6 +87,8 @@ fn main() {
     // `rsfx_platform_tauri::init(server())` with the defaults, or the `Builder` to change them.
     let rsfx = rsfx_platform_tauri::Builder::new(server())
         .persistence(cache)
+        // The store behind the page's `TauriKeyValueStore`. `KeyValueStore::sql` keeps it on disk.
+        .key_value_store(KeyValueStore::memory())
         // The localhost port that serves a dev browser tab, in debug builds only. 0 picks a free
         // one, which apps sharing one dev server each need.
         .dev_port(1430)
