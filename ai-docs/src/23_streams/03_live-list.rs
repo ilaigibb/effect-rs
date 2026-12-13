@@ -2,7 +2,9 @@
 //!
 //! `rsfx::LiveMap` keeps the rows and streams their changes: each reader gets a snapshot, then
 //! every change in order. A reader that falls more than its buffer behind gets one fresh snapshot
-//! instead of the changes it missed, so a slow screen never holds the server's memory.
+//! instead of the changes it missed, so a slow screen never holds the server's memory. When the
+//! rows come from somewhere you read in full, such as a database, `sync` publishes only the rows
+//! that differ from what the map holds.
 use futures_util::StreamExt;
 use rsfx::rpc::{RpcClient, RpcServer};
 use rsfx::{LiveMap, MapChange, import};
@@ -34,7 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         name: "Sodium".into(),
         enabled: true,
     });
-    let client = RpcClient::<ModRpcs>::memory(&server(mods));
+    let client = RpcClient::<ModRpcs>::memory(&server(mods.clone()));
     let mut changes = client.stream(WatchMods {});
     if let Some(Ok(MapChange::Snapshot { rows })) = changes.next().await {
         println!("{} mods", rows.len());
@@ -44,6 +46,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         enabled: false,
     };
     client.call(disable).await?;
+    println!("{:?}", changes.next().await);
+    // A full read of the rows: only the new one is published, as one `Upsert`.
+    let mut read = mods.rows();
+    read.push(Mod {
+        id: "lithium".into(),
+        name: "Lithium".into(),
+        enabled: true,
+    });
+    mods.sync(read);
     println!("{:?}", changes.next().await);
     Ok(())
 }

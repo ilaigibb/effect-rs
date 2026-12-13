@@ -213,6 +213,35 @@ impl<Id: Ord + Clone, Row: Clone> LiveMap<Id, Row> {
         }
     }
 
+    /// Makes the rows exactly `rows`, publishing a `Remove` for each row gone and an `Upsert` for
+    /// each row added or changed, under one lock. A row equal to the one it replaces publishes
+    /// nothing, so a list read again in full costs its readers only what changed.
+    pub fn sync(&self, rows: impl IntoIterator<Item = Row>)
+    where
+        Row: PartialEq,
+    {
+        let mut shared = self.lock();
+        let id_of = shared.id_of;
+        let next = rows
+            .into_iter()
+            .map(|row| (id_of(&row), row))
+            .collect::<BTreeMap<_, _>>();
+        let removed = shared
+            .rows
+            .keys()
+            .filter(|id| !next.contains_key(id))
+            .map(|id| MapChange::Remove { id: id.clone() });
+        let upserted = next
+            .iter()
+            .filter(|(id, row)| shared.rows.get(id) != Some(row))
+            .map(|(_, row)| MapChange::Upsert { row: row.clone() });
+        let changes = removed.chain(upserted).collect::<Vec<_>>();
+        shared.rows = next;
+        for change in changes {
+            shared.publish(change);
+        }
+    }
+
     /// A snapshot of the rows now, then each change.
     pub fn changes(&self) -> MapChanges<Id, Row> {
         let mut shared = self.lock();
@@ -408,6 +437,30 @@ mod tests {
             MapChange::Upsert { row: todo(1, "a!") }
         );
         assert_eq!(next(&mut changes).await, MapChange::Remove { id: 2 });
+        assert!(pending(&mut changes));
+    }
+
+    #[tokio::test]
+    async fn sync_publishes_only_what_changed() {
+        let map = todos();
+        map.set([todo(1, "a"), todo(2, "b"), todo(3, "c")]);
+        let mut changes = map.changes();
+        next(&mut changes).await;
+
+        map.sync([todo(1, "a"), todo(2, "b!"), todo(4, "d")]);
+        assert_eq!(next(&mut changes).await, MapChange::Remove { id: 3 });
+        assert_eq!(
+            next(&mut changes).await,
+            MapChange::Upsert { row: todo(2, "b!") }
+        );
+        assert_eq!(
+            next(&mut changes).await,
+            MapChange::Upsert { row: todo(4, "d") }
+        );
+        assert!(pending(&mut changes));
+        assert_eq!(map.rows(), [todo(1, "a"), todo(2, "b!"), todo(4, "d")]);
+
+        map.sync(map.rows());
         assert!(pending(&mut changes));
     }
 
