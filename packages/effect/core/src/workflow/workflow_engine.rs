@@ -299,12 +299,13 @@ impl WorkflowEngine {
 
     /// `Workflow.interruptUnsafe`: as [`interrupt`](Self::interrupt), but a run in progress ends
     /// at once, dropping the activities it is in without storing them, so an activity that never
-    /// returns cannot hold the run. Its compensations then run as the interrupt's do.
+    /// returns cannot hold the run. The interrupt's replay then compensates, as Effect's does.
     pub async fn interrupt_unsafe(&self, execution_id: &str) {
         // Read first: the replay the interrupt starts must rebuild its compensations uncut.
         let run = self.inner.execution(execution_id).run.upgrade();
         self.interrupt(execution_id).await;
         if let Some(run) = run {
+            run.cut.store(true, Ordering::Release);
             run.suspended.send_replace(true);
         }
     }
@@ -499,6 +500,10 @@ impl Inner {
         ));
         self.execution(&execution_id).run = Arc::downgrade(&state);
         let outcome = (registration.run)(Arc::clone(&state), row.payload).await;
+        // A cut run may not have rebuilt every compensation yet, so the interrupt's replay ends it.
+        if state.cut.load(Ordering::Acquire) {
+            return self.release(running, &registration, &row.result, None);
+        }
         let abort = lock(&state.aborted).take();
         let outcome = match (abort, outcome) {
             (Some(Abort::Storage(error)), _) => {
@@ -785,6 +790,8 @@ pub(crate) struct InstanceState {
     activities: watch::Sender<Vec<String>>,
     /// Set once the run has suspended, which ends it.
     suspended: watch::Sender<bool>,
+    /// `interrupt_unsafe` ended the run.
+    cut: AtomicBool,
     compensations: Mutex<Vec<Compensation>>,
 }
 
@@ -800,6 +807,7 @@ impl InstanceState {
             cause: Mutex::new(None),
             activities: watch::Sender::new(Vec::new()),
             suspended: watch::Sender::new(false),
+            cut: AtomicBool::new(false),
             compensations: Mutex::new(Vec::new()),
         }
     }

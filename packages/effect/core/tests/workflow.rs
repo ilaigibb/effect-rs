@@ -566,6 +566,61 @@ async fn an_unsafe_interrupt_ends_the_activity_in_progress_and_compensates() {
     assert_eq!(log.entries(), ["release"]);
 }
 
+#[tokio::test]
+async fn an_unsafe_interrupt_during_a_replay_still_compensates_every_stored_step() {
+    let db = TempDb::new("interrupt-unsafe-replay");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let replaying = Arc::new(Notify::new());
+    engine
+        .register(|flaky: &Flaky| flaky.id.clone(), {
+            let (log, runs, replaying) = (log.clone(), Arc::clone(&runs), Arc::clone(&replaying));
+            move |_: Flaky, workflow| {
+                let (log, runs) = (log.clone(), Arc::clone(&runs));
+                let replaying = Arc::clone(&replaying);
+                async move {
+                    let run = runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    if run == 2 {
+                        // The resumed run is cut here, before its replay rebuilds a compensation.
+                        log.push("replaying");
+                        replaying.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    let reserve = workflow.activity("reserve", async { Ok::<(), StepFailed>(()) });
+                    let release = log.clone();
+                    workflow
+                        .with_compensation(reserve, move |(), _| async move {
+                            release.push("release");
+                        })
+                        .await?;
+                    workflow
+                        .activity("fail", async {
+                            Err::<String, _>(StepFailed {
+                                step: "fail".into(),
+                            })
+                        })
+                        .await
+                }
+            }
+        })
+        .await;
+
+    let id = engine.execute_discard(Flaky { id: "r".into() }).await;
+    until(&engine, |runs| {
+        matches!(
+            status(runs, &id),
+            Some(RunStatus::Suspended { failed: true, .. })
+        )
+    })
+    .await;
+    engine.resume(&id).await;
+    replaying.notified().await;
+    engine.interrupt_unsafe(&id).await;
+    until(&engine, |runs| !runs.contains_key(&id)).await;
+    assert_eq!(log.entries(), ["replaying", "release"]);
+}
+
 #[derive(Serialize, Deserialize)]
 struct Approval {
     id: String,
