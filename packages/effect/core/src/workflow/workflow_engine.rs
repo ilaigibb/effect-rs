@@ -26,7 +26,10 @@ use tokio::sync::watch;
 
 use super::durable_deferred::DurableDeferred;
 use super::storage::{self, ClockRow, WakeMode};
-use super::workflow::{self, CAPTURE_DEFECTS, SUSPEND_ON_FAILURE, Workflow, WorkflowResult};
+use super::workflow::{
+    self, CAPTURE_DEFECTS, SUSPEND_ON_COMPENSATION_FAILURE, SUSPEND_ON_FAILURE, Workflow,
+    WorkflowResult,
+};
 use crate::sql::{SqlClient, SqlError};
 use crate::{Cause, Defect, Exit, Fiber, Never, Reason, SubscriptionRef, clock};
 
@@ -109,6 +112,7 @@ struct Registration {
     tag: &'static str,
     suspend_on_failure: bool,
     capture_defects: bool,
+    suspend_on_compensation_failure: bool,
     /// An `IdempotencyKey<W>`.
     idempotency_key: Box<dyn Any + Send + Sync>,
     run: Box<dyn Fn(Arc<InstanceState>, String) -> BoxFuture<Outcome> + Send + Sync>,
@@ -210,6 +214,9 @@ impl WorkflowEngine {
             suspend_on_failure: workflow::annotation::<W>(SUSPEND_ON_FAILURE)
                 == Some(Value::Bool(true)),
             capture_defects: workflow::annotation::<W>(CAPTURE_DEFECTS) != Some(Value::Bool(false)),
+            suspend_on_compensation_failure: workflow::annotation::<W>(
+                SUSPEND_ON_COMPENSATION_FAILURE,
+            ) == Some(Value::Bool(true)),
             idempotency_key: Box::new(key),
             run: Box::new(run),
         });
@@ -592,13 +599,12 @@ impl Inner {
             WorkflowResult::Complete {
                 exit: Exit::Failure { cause },
             } => match state.compensate(cause).await {
-                Ok(cause) => WorkflowResult::Complete {
-                    exit: Exit::Failure { cause },
-                },
-                // Saved, the failure would be final with its compensation undone.
-                Err(died) => {
+                (_, Some(died)) if registration.suspend_on_compensation_failure => {
                     return self.release(running, &registration, &row.result, Some(died));
                 }
+                (cause, _) => WorkflowResult::Complete {
+                    exit: Exit::Failure { cause },
+                },
             },
             result => result,
         };
@@ -918,13 +924,14 @@ impl InstanceState {
         }
     }
 
-    /// Runs the compensations, last first, as the workflow scope closes with a failure.
-    /// A compensation that dies fails them all, so a replay runs them all again.
-    async fn compensate(&self, cause: Cause<Value>) -> Result<Cause<Value>, Cause<Never>> {
+    /// Runs the compensations, last first, as the workflow scope closes with a failure: the
+    /// failure with each defect a compensation died with, and those defects alone.
+    async fn compensate(&self, mut cause: Cause<Value>) -> (Cause<Value>, Option<Cause<Never>>) {
         let compensations = std::mem::take(&mut *lock(&self.compensations));
         let mut died: Option<Cause<Never>> = None;
         for compensation in compensations.into_iter().rev() {
             if let Err(defect) = catch_unwind(compensation(cause.clone())).await {
+                cause = cause.combine(Cause::die(defect.clone()));
                 let defect = Cause::die(defect);
                 died = Some(match died {
                     Some(before) => before.combine(defect),
@@ -932,7 +939,7 @@ impl InstanceState {
                 });
             }
         }
-        died.map_or(Ok(cause), Err)
+        (cause, died)
     }
 }
 

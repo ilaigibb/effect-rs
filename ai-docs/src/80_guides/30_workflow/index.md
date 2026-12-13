@@ -23,8 +23,11 @@ Read Effect's `LLMS.md` on workflows first: the model is the same.
   `interrupt_unsafe` also ends the activity in progress, without storing it,
   so that step has no compensation: register a compensation before the step
   that makes what it undoes.
-- A compensation that panics (`rsfx::die`) leaves the run failed instead of
-  finished; a resume or another interrupt runs the compensations again.
+- A compensation that panics (`rsfx::die`) is part of the failure, as in
+  Effect. rsfx adds `WorkflowAnnotations.SuspendOnCompensationFailure` (from
+  `@rsfx/effect`), an annotation with no Effect counterpart: with it, the run
+  waits as failed instead, and a resume or another interrupt runs the
+  compensations again.
 - `runs()` is a `SubscriptionRef` of every live run: running or suspended, and
   the activities it is in.
 

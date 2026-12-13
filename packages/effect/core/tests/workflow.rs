@@ -13,8 +13,8 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use rsfx::sql::SqlClient;
 use rsfx::workflow::{
-    CAPTURE_DEFECTS, DurableDeferred, RunStatus, SUSPEND_ON_FAILURE, Workflow, WorkflowEngine,
-    WorkflowResult, WorkflowRun, execution_id,
+    CAPTURE_DEFECTS, DurableDeferred, RunStatus, SUSPEND_ON_COMPENSATION_FAILURE,
+    SUSPEND_ON_FAILURE, Workflow, WorkflowEngine, WorkflowResult, WorkflowRun, execution_id,
 };
 use rsfx::{Cause, Exit, Fiber, Never, Reason};
 use serde::{Deserialize, Serialize};
@@ -712,16 +712,29 @@ async fn an_unsafe_interrupt_before_the_run_starts_ends_it_with_no_step_run() {
     assert!(log.entries().is_empty());
 }
 
-#[tokio::test]
-async fn a_compensation_that_dies_leaves_the_run_failed_until_it_compensates() {
-    let db = TempDb::new("compensation-dies");
-    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
-    let log = Log::default();
+#[derive(Serialize, Deserialize)]
+struct Cleanup {
+    id: String,
+}
+
+impl Workflow for Cleanup {
+    const TAG: &'static str = "Cleanup";
+    type Success = ();
+    type Error = StepFailed;
+    const ANNOTATIONS: &'static [(&'static str, &'static str)] =
+        &[(SUSPEND_ON_COMPENSATION_FAILURE, "true")];
+}
+
+/// Registers `W` as a run that reserves, then hangs, and whose release dies on its first attempt.
+async fn register_failing_release<W>(engine: &WorkflowEngine, key: fn(&W) -> String, log: &Log)
+where
+    W: Workflow<Success = (), Error = StepFailed> + Serialize + serde::de::DeserializeOwned,
+{
     let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     engine
-        .register(|trip: &Trip| trip.id.clone(), {
-            let (log, attempts) = (log.clone(), Arc::clone(&attempts));
-            move |_: Trip, workflow| {
+        .register(key, {
+            let log = log.clone();
+            move |_: W, workflow| {
                 let (log, attempts) = (log.clone(), Arc::clone(&attempts));
                 async move {
                     let reserve = workflow.activity("reserve", async { Ok::<(), StepFailed>(()) });
@@ -729,10 +742,10 @@ async fn a_compensation_that_dies_leaves_the_run_failed_until_it_compensates() {
                         .with_compensation(reserve, move |(), _| async move {
                             let attempt =
                                 attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            log.push(format!("release {attempt}"));
                             if attempt == 1 {
                                 rsfx::die("the release failed");
                             }
-                            log.push("release");
                         })
                         .await?;
                     workflow
@@ -742,8 +755,42 @@ async fn a_compensation_that_dies_leaves_the_run_failed_until_it_compensates() {
             }
         })
         .await;
+}
+
+#[tokio::test]
+async fn a_compensation_that_dies_ends_the_run_failed_for_good() {
+    let db = TempDb::new("compensation-dies");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    register_failing_release(&engine, |trip: &Trip| trip.id.clone(), &log).await;
 
     let id = engine.execute_discard(Trip { id: "c".into() }).await;
+    until(&engine, |runs| {
+        runs.get(&id).is_some_and(|run| run.activities == ["hang"])
+    })
+    .await;
+    engine.interrupt_unsafe(&id).await;
+    until(&engine, |runs| !runs.contains_key(&id)).await;
+    let Some(WorkflowResult::Complete {
+        exit: Exit::Failure { cause },
+    }) = engine.poll::<Trip>(&id).await
+    else {
+        panic!("the run ended failed");
+    };
+    assert!(cause.has_dies());
+    engine.interrupt_unsafe(&id).await;
+    engine.resume(&id).await;
+    assert_eq!(log.entries(), ["release 1"]);
+}
+
+#[tokio::test]
+async fn with_suspend_on_compensation_failure_a_failed_compensation_waits_to_run_again() {
+    let db = TempDb::new("compensation-suspends");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    register_failing_release(&engine, |cleanup: &Cleanup| cleanup.id.clone(), &log).await;
+
+    let id = engine.execute_discard(Cleanup { id: "c".into() }).await;
     until(&engine, |runs| {
         runs.get(&id).is_some_and(|run| run.activities == ["hang"])
     })
@@ -756,10 +803,17 @@ async fn a_compensation_that_dies_leaves_the_run_failed_until_it_compensates() {
         )
     })
     .await;
-    assert!(engine.poll::<Trip>(&id).await.is_none());
-    engine.interrupt_unsafe(&id).await;
+    assert!(engine.poll::<Cleanup>(&id).await.is_none());
+    engine.resume(&id).await;
     until(&engine, |runs| !runs.contains_key(&id)).await;
-    assert_eq!(log.entries(), ["release"]);
+    assert_eq!(log.entries(), ["release 1", "release 2"]);
+    let Some(WorkflowResult::Complete { exit }) = engine.poll::<Cleanup>(&id).await else {
+        panic!("the run completed");
+    };
+    let Exit::Failure { cause } = exit else {
+        panic!("the run was interrupted");
+    };
+    assert!(cause.is_interrupted_only());
 }
 
 #[derive(Serialize, Deserialize)]
