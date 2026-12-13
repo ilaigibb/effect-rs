@@ -30,9 +30,12 @@ const env = {
 
 const cargo = (args: ReadonlyArray<string>) =>
   spawnSync("cargo", args, { cwd: workspace, env, encoding: "utf8" });
+// Every fixture crate, built under its own lints. Vitest runs `rust-types.test.ts` beside this
+// file, and its `crates/edited_*` is a member that is broken on purpose while it lives.
+const fixtures = ["--workspace", "--exclude", "edited_*"];
 
 beforeAll(() => {
-  const build = cargo(["build"]);
+  const build = cargo(["build", ...fixtures]);
   if (build.status !== 0) throw new Error(build.stderr);
 }, 900_000);
 
@@ -524,8 +527,8 @@ describe("a typo or a missing dependency fails at the import line", () => {
 
 describe("cargo rebuilds the rsfx crate only when TypeScript changes", () => {
   const verbose = () => {
-    const build = cargo(["build", "-v"]);
-    expect(build.status).toBe(0);
+    const build = cargo(["build", "-v", ...fixtures]);
+    expect(build.status, build.stderr).toBe(0);
     return build.stderr;
   };
   const edit = (path: string, change: (text: string) => string, run: () => void) => {
@@ -536,7 +539,7 @@ describe("cargo rebuilds the rsfx crate only when TypeScript changes", () => {
       run();
     } finally {
       writeFileSync(file, original);
-      cargo(["build"]);
+      cargo(["build", ...fixtures]);
     }
   };
 
