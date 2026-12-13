@@ -13,8 +13,8 @@ use std::time::Duration;
 use futures_util::StreamExt;
 use rsfx::sql::SqlClient;
 use rsfx::workflow::{
-    CAPTURE_DEFECTS, DurableDeferred, RunStatus, SUSPEND_ON_FAILURE, Workflow, WorkflowEngine,
-    WorkflowResult, WorkflowRun, execution_id,
+    CAPTURE_DEFECTS, DurableDeferred, RunStatus, SUSPEND_ON_COMPENSATION_FAILURE,
+    SUSPEND_ON_FAILURE, Workflow, WorkflowEngine, WorkflowResult, WorkflowRun, execution_id,
 };
 use rsfx::{Cause, Exit, Fiber, Never, Reason};
 use serde::{Deserialize, Serialize};
@@ -513,6 +513,310 @@ async fn an_interrupt_stops_at_the_next_activity_and_compensates() {
         log.entries(),
         ["reserve", "wait", "release, interrupted: true"]
     );
+}
+
+#[tokio::test]
+async fn an_unsafe_interrupt_ends_the_activity_in_progress_and_compensates() {
+    let db = TempDb::new("interrupt-unsafe");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|trip: &Trip| trip.id.clone(), {
+            let log = log.clone();
+            move |_: Trip, workflow| {
+                let log = log.clone();
+                async move {
+                    let reserve = workflow.activity("reserve", async { Ok::<(), StepFailed>(()) });
+                    let release = log.clone();
+                    workflow
+                        .with_compensation(reserve, move |(), _| async move {
+                            release.push("release");
+                        })
+                        .await?;
+                    workflow
+                        .activity("hang", std::future::pending::<Result<(), StepFailed>>())
+                        .await?;
+                    log.push("after");
+                    Ok(())
+                }
+            }
+        })
+        .await;
+
+    let id = engine.execute_discard(Trip { id: "u".into() }).await;
+    until(&engine, |runs| {
+        runs.get(&id).is_some_and(|run| run.activities == ["hang"])
+    })
+    .await;
+    assert_eq!(
+        engine
+            .payload::<Trip>(&id)
+            .await
+            .unwrap()
+            .map(|trip| trip.id),
+        Some("u".into())
+    );
+    assert!(engine.payload::<Steps>(&id).await.unwrap().is_none());
+    engine.interrupt_unsafe(&id).await;
+
+    let execute = Fiber::spawn({
+        let engine = engine.clone();
+        async move { Ok::<_, Never>(engine.execute(Trip { id: "u".into() }).await) }
+    });
+    let Exit::Failure { cause } = execute.join().await else {
+        panic!("the execution was interrupted");
+    };
+    assert!(cause.is_interrupted_only());
+    assert_eq!(log.entries(), ["release"]);
+}
+
+#[tokio::test]
+async fn an_unsafe_interrupt_during_a_replay_still_compensates_every_stored_step() {
+    let db = TempDb::new("interrupt-unsafe-replay");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let replaying = Arc::new(Notify::new());
+    engine
+        .register(|flaky: &Flaky| flaky.id.clone(), {
+            let (log, runs, replaying) = (log.clone(), Arc::clone(&runs), Arc::clone(&replaying));
+            move |_: Flaky, workflow| {
+                let (log, runs) = (log.clone(), Arc::clone(&runs));
+                let replaying = Arc::clone(&replaying);
+                async move {
+                    let run = runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    if run == 2 {
+                        // The resumed run is cut here, before its replay rebuilds a compensation.
+                        log.push("replaying");
+                        replaying.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    let reserve = workflow.activity("reserve", async { Ok::<(), StepFailed>(()) });
+                    let release = log.clone();
+                    workflow
+                        .with_compensation(reserve, move |(), _| async move {
+                            release.push("release");
+                        })
+                        .await?;
+                    workflow
+                        .activity("fail", async {
+                            Err::<String, _>(StepFailed {
+                                step: "fail".into(),
+                            })
+                        })
+                        .await
+                }
+            }
+        })
+        .await;
+
+    let id = engine.execute_discard(Flaky { id: "r".into() }).await;
+    until(&engine, |runs| {
+        matches!(
+            status(runs, &id),
+            Some(RunStatus::Suspended { failed: true, .. })
+        )
+    })
+    .await;
+    engine.resume(&id).await;
+    replaying.notified().await;
+    engine.interrupt_unsafe(&id).await;
+    until(&engine, |runs| !runs.contains_key(&id)).await;
+    assert_eq!(log.entries(), ["replaying", "release"]);
+}
+
+#[tokio::test]
+async fn a_repeated_unsafe_interrupt_leaves_the_compensating_replay_alone() {
+    let db = TempDb::new("interrupt-unsafe-repeat");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (replaying, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    engine
+        .register(|trip: &Trip| trip.id.clone(), {
+            let (log, runs) = (log.clone(), Arc::clone(&runs));
+            let (replaying, go) = (Arc::clone(&replaying), Arc::clone(&go));
+            move |_: Trip, workflow| {
+                let (log, runs) = (log.clone(), Arc::clone(&runs));
+                let (replaying, go) = (Arc::clone(&replaying), Arc::clone(&go));
+                async move {
+                    let run = runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    if run == 2 {
+                        // The interrupt's replay waits here, before it rebuilds a compensation.
+                        replaying.notify_one();
+                        go.notified().await;
+                    }
+                    let reserve = workflow.activity("reserve", async { Ok::<(), StepFailed>(()) });
+                    let release = log.clone();
+                    workflow
+                        .with_compensation(reserve, move |(), _| async move {
+                            release.push("release");
+                        })
+                        .await?;
+                    workflow
+                        .activity("hang", std::future::pending::<Result<(), StepFailed>>())
+                        .await
+                }
+            }
+        })
+        .await;
+
+    let id = engine.execute_discard(Trip { id: "d".into() }).await;
+    until(&engine, |runs| {
+        runs.get(&id).is_some_and(|run| run.activities == ["hang"])
+    })
+    .await;
+    engine.interrupt_unsafe(&id).await;
+    replaying.notified().await;
+    engine.interrupt_unsafe(&id).await;
+    go.notify_one();
+    until(&engine, |runs| !runs.contains_key(&id)).await;
+    assert_eq!(log.entries(), ["release"]);
+}
+
+#[tokio::test]
+async fn an_unsafe_interrupt_right_after_the_start_ends_the_run_in_its_first_step() {
+    let db = TempDb::new("interrupt-unsafe-start");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    let gate = Arc::new(Notify::new());
+    engine
+        .register(|trip: &Trip| trip.id.clone(), {
+            let (log, gate) = (log.clone(), Arc::clone(&gate));
+            move |_: Trip, workflow| {
+                let (log, gate) = (log.clone(), Arc::clone(&gate));
+                async move {
+                    workflow
+                        .activity("reserve", async {
+                            gate.notified().await;
+                            log.push("reserve");
+                            Ok::<(), StepFailed>(())
+                        })
+                        .await
+                }
+            }
+        })
+        .await;
+
+    // The run may not have started, or may wait in its step: the cut ends it either way.
+    let id = engine.execute_discard(Trip { id: "s".into() }).await;
+    engine.interrupt_unsafe(&id).await;
+    gate.notify_one();
+    let Exit::Failure { cause } = Fiber::spawn({
+        let engine = engine.clone();
+        async move { Ok::<_, Never>(engine.execute(Trip { id: "s".into() }).await) }
+    })
+    .join()
+    .await
+    else {
+        panic!("the execution was interrupted");
+    };
+    assert!(cause.is_interrupted_only());
+    assert!(log.entries().is_empty());
+}
+
+#[derive(Serialize, Deserialize)]
+struct Cleanup {
+    id: String,
+}
+
+impl Workflow for Cleanup {
+    const TAG: &'static str = "Cleanup";
+    type Success = ();
+    type Error = StepFailed;
+    const ANNOTATIONS: &'static [(&'static str, &'static str)] =
+        &[(SUSPEND_ON_COMPENSATION_FAILURE, "true")];
+}
+
+/// Registers `W` as a run that reserves, then hangs, and whose release dies on its first attempt.
+async fn register_failing_release<W>(engine: &WorkflowEngine, key: fn(&W) -> String, log: &Log)
+where
+    W: Workflow<Success = (), Error = StepFailed> + Serialize + serde::de::DeserializeOwned,
+{
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    engine
+        .register(key, {
+            let log = log.clone();
+            move |_: W, workflow| {
+                let (log, attempts) = (log.clone(), Arc::clone(&attempts));
+                async move {
+                    let reserve = workflow.activity("reserve", async { Ok::<(), StepFailed>(()) });
+                    workflow
+                        .with_compensation(reserve, move |(), _| async move {
+                            let attempt =
+                                attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            log.push(format!("release {attempt}"));
+                            if attempt == 1 {
+                                rsfx::die("the release failed");
+                            }
+                        })
+                        .await?;
+                    workflow
+                        .activity("hang", std::future::pending::<Result<(), StepFailed>>())
+                        .await
+                }
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_compensation_that_dies_ends_the_run_failed_for_good() {
+    let db = TempDb::new("compensation-dies");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    register_failing_release(&engine, |trip: &Trip| trip.id.clone(), &log).await;
+
+    let id = engine.execute_discard(Trip { id: "c".into() }).await;
+    until(&engine, |runs| {
+        runs.get(&id).is_some_and(|run| run.activities == ["hang"])
+    })
+    .await;
+    engine.interrupt_unsafe(&id).await;
+    until(&engine, |runs| !runs.contains_key(&id)).await;
+    let Some(WorkflowResult::Complete {
+        exit: Exit::Failure { cause },
+    }) = engine.poll::<Trip>(&id).await
+    else {
+        panic!("the run ended failed");
+    };
+    assert!(cause.has_dies());
+    engine.interrupt_unsafe(&id).await;
+    engine.resume(&id).await;
+    assert_eq!(log.entries(), ["release 1"]);
+}
+
+#[tokio::test]
+async fn with_suspend_on_compensation_failure_a_failed_compensation_waits_to_run_again() {
+    let db = TempDb::new("compensation-suspends");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    register_failing_release(&engine, |cleanup: &Cleanup| cleanup.id.clone(), &log).await;
+
+    let id = engine.execute_discard(Cleanup { id: "c".into() }).await;
+    until(&engine, |runs| {
+        runs.get(&id).is_some_and(|run| run.activities == ["hang"])
+    })
+    .await;
+    engine.interrupt_unsafe(&id).await;
+    until(&engine, |runs| {
+        matches!(
+            status(runs, &id),
+            Some(RunStatus::Suspended { failed: true, .. })
+        )
+    })
+    .await;
+    assert!(engine.poll::<Cleanup>(&id).await.is_none());
+    engine.resume(&id).await;
+    until(&engine, |runs| !runs.contains_key(&id)).await;
+    assert_eq!(log.entries(), ["release 1", "release 2"]);
+    let Some(WorkflowResult::Complete { exit }) = engine.poll::<Cleanup>(&id).await else {
+        panic!("the run completed");
+    };
+    let Exit::Failure { cause } = exit else {
+        panic!("the run was interrupted");
+    };
+    assert!(cause.is_interrupted_only());
 }
 
 #[derive(Serialize, Deserialize)]

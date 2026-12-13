@@ -82,6 +82,9 @@ it("a workflow is its payload, named after it, with its annotations, and one giv
     [
       'import { Schema } from "effect";',
       'import { Workflow } from "effect/workflow";',
+      'import * as Context from "effect/Context";',
+      // An annotation Effect has no counterpart for crosses as Effect's own do.
+      'const Extra = Context.Reference<boolean>("rsfx/workflow/SuspendOnCompensationFailure", { defaultValue: () => false });',
       "export const Order = Schema.Struct({ id: Schema.String });",
       'export const Ship = Workflow.make("Ship", {',
       "  payload: { id: Schema.String },",
@@ -89,7 +92,8 @@ it("a workflow is its payload, named after it, with its annotations, and one giv
       "  idempotencyKey: ({ id }) => id,",
       "})",
       "  .annotate(Workflow.SuspendOnFailure, true)",
-      "  .annotate(Workflow.CaptureDefects, false);",
+      "  .annotate(Workflow.CaptureDefects, false)",
+      "  .annotate(Extra, true);",
       'export const Charge = Workflow.make("Charge", { payload: Order, idempotencyKey: ({ id }) => id });',
     ].join("\n"),
   );
@@ -104,6 +108,7 @@ it("a workflow is its payload, named after it, with its annotations, and one giv
       annotations: {
         "effect/workflow/Workflow/SuspendOnFailure": true,
         "effect/workflow/Workflow/CaptureDefects": false,
+        "rsfx/workflow/SuspendOnCompensationFailure": true,
       },
     },
   });

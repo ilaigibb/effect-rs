@@ -52,6 +52,11 @@ pub const SUSPEND_ON_FAILURE: &str = "effect/workflow/Workflow/SuspendOnFailure"
 /// Effect does with its default of `true`.
 pub const CAPTURE_DEFECTS: &str = "effect/workflow/Workflow/CaptureDefects";
 
+/// `WorkflowAnnotations.SuspendOnCompensationFailure` from `@rsfx/effect`, an rsfx extension with
+/// no Effect counterpart: with `true`, a compensation that dies leaves the run suspended as failed
+/// instead of complete, and a resume or another interrupt runs every compensation again.
+pub const SUSPEND_ON_COMPENSATION_FAILURE: &str = "rsfx/workflow/SuspendOnCompensationFailure";
+
 pub(crate) fn annotation<W: Workflow>(key: &str) -> Option<serde_json::Value> {
     let (_, json) = W::ANNOTATIONS.iter().find(|(name, _)| *name == key)?;
     serde_json::from_str(json).ok()

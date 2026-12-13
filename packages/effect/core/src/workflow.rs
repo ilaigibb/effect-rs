@@ -21,8 +21,9 @@ mod workflow_engine;
 
 pub use durable_deferred::DurableDeferred;
 pub use workflow::{
-    CAPTURE_DEFECTS, SUSPEND_ON_FAILURE, Workflow, WorkflowResult, execution_id, hash_digest,
+    CAPTURE_DEFECTS, SUSPEND_ON_COMPENSATION_FAILURE, SUSPEND_ON_FAILURE, Workflow, WorkflowResult,
+    execution_id, hash_digest,
 };
 pub use workflow_engine::{
-    RunStatus, WorkflowEngine, WorkflowEngineOptions, WorkflowInstance, WorkflowRun,
+    PayloadError, RunStatus, WorkflowEngine, WorkflowEngineOptions, WorkflowInstance, WorkflowRun,
 };
