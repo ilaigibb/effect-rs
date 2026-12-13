@@ -291,38 +291,30 @@ impl WorkflowEngine {
     /// compensations run, and it completes with an interrupt. An activity already running
     /// finishes first, so a run in progress stops at its next activity.
     pub async fn interrupt(&self, execution_id: &str) {
-        let row = or_die(storage::load_execution(&self.inner.sql, execution_id).await);
-        if row.is_none_or(|row| is_complete(&row.result)) {
-            return;
-        }
-        or_die(
-            self.inner
-                .complete_deferred(
-                    execution_id,
-                    INTERRUPT_SIGNAL,
-                    VOID_EXIT,
-                    WakeMode::Explicit,
-                    None,
-                )
-                .await,
-        );
+        self.inner.interrupt(execution_id, false).await;
     }
 
     /// `Workflow.interruptUnsafe`: as [`interrupt`](Self::interrupt), but a run in progress ends
     /// at once, dropping the activities it is in without storing them, so an activity that never
     /// returns cannot hold the run. The interrupt's replay then compensates, as Effect's does.
+    /// Only the interrupt that stores the signal cuts, and only the run in progress then: a
+    /// repeat never cuts the replay that compensates.
     pub async fn interrupt_unsafe(&self, execution_id: &str) {
-        // Read first: the replay the interrupt starts must rebuild its compensations uncut.
-        let cut = Arc::clone(&self.inner.execution(execution_id).cut);
-        self.interrupt(execution_id).await;
-        cut.send_replace(true);
+        self.inner.interrupt(execution_id, true).await;
     }
 
     /// The payload `execution_id` started with, or none when it is no execution of `W`.
-    pub async fn payload<W: Workflow>(&self, execution_id: &str) -> Option<W> {
-        let row = or_die(storage::load_execution(&self.inner.sql, execution_id).await)?;
-        (row.workflow_name == W::TAG)
-            .then(|| serde_json::from_str(&row.payload).unwrap_or_else(schema_defect))
+    pub async fn payload<W: Workflow>(
+        &self,
+        execution_id: &str,
+    ) -> Result<Option<W>, PayloadError> {
+        let Some(row) = storage::load_execution(&self.inner.sql, execution_id).await? else {
+            return Ok(None);
+        };
+        if row.workflow_name != W::TAG {
+            return Ok(None);
+        }
+        Ok(Some(serde_json::from_str(&row.payload)?))
     }
 
     /// Completes a [`DurableDeferred`] of an execution, as `DurableDeferred.done`, and wakes the
@@ -342,6 +334,7 @@ impl WorkflowEngine {
                     &exit,
                     WakeMode::Automatic,
                     None,
+                    false,
                 )
                 .await,
         );
@@ -354,7 +347,34 @@ impl WorkflowEngine {
     }
 }
 
+/// Why [`WorkflowEngine::payload`] could not read a payload.
+#[derive(Debug, thiserror::Error)]
+pub enum PayloadError {
+    #[error(transparent)]
+    Sql(#[from] SqlError),
+    #[error("the stored payload no longer decodes: {0}")]
+    Decode(#[from] serde_json::Error),
+}
+
 impl Inner {
+    async fn interrupt(self: &Arc<Self>, execution_id: &str, cut: bool) {
+        let row = or_die(storage::load_execution(&self.sql, execution_id).await);
+        if row.is_none_or(|row| is_complete(&row.result)) {
+            return;
+        }
+        or_die(
+            self.complete_deferred(
+                execution_id,
+                INTERRUPT_SIGNAL,
+                VOID_EXIT,
+                WakeMode::Explicit,
+                None,
+                cut,
+            )
+            .await,
+        );
+    }
+
     fn idempotency_key<W: Workflow>(&self) -> IdempotencyKey<W> {
         let registration = lock(&self.workflows).get(W::TAG).cloned();
         let Some(registration) = registration else {
@@ -429,12 +449,14 @@ impl Inner {
     /// Asks for a replay. The ask is saved first, so a stopped process still owes it.
     async fn wake(self: &Arc<Self>, execution_id: &str, mode: WakeMode) {
         let owed = or_die(storage::request_wake(&self.sql, execution_id, mode).await);
-        self.woken(execution_id, mode, owed).await;
+        self.woken(execution_id, mode, owed, false).await;
     }
 
     /// After a wake is saved: a run in progress queues it until it ends, and otherwise an owed
     /// replay starts, once the workflow is registered.
-    async fn woken(self: &Arc<Self>, execution_id: &str, mode: WakeMode, owed: bool) {
+    /// `cut` ends the run in progress, under the lock that queues the wake, so it never lands
+    /// on the replay the wake starts.
+    async fn woken(self: &Arc<Self>, execution_id: &str, mode: WakeMode, owed: bool, cut: bool) {
         let Some(row) = or_die(storage::load_execution(&self.sql, execution_id).await) else {
             return;
         };
@@ -446,6 +468,9 @@ impl Inner {
             if execution.inflight {
                 execution.resume_requested =
                     Some(WakeMode::merge(execution.resume_requested, mode));
+                if cut {
+                    execution.cut.send_replace(true);
+                }
                 None
             } else if owed && registration.is_some() {
                 execution.resume_requested = None;
@@ -698,11 +723,12 @@ impl Inner {
         exit: &str,
         mode: WakeMode,
         clock: Option<&str>,
+        cut: bool,
     ) -> Result<(), SqlError> {
         let completed =
             storage::complete_deferred(&self.sql, execution_id, name, exit, mode, clock).await?;
         if let Some(owed) = completed {
-            self.woken(execution_id, mode, owed).await;
+            self.woken(execution_id, mode, owed, cut).await;
         }
         Ok(())
     }
@@ -726,6 +752,7 @@ impl Inner {
                     VOID_EXIT,
                     WakeMode::Automatic,
                     Some(&clock.name),
+                    false,
                 )
             };
             while let Err(error) = fire().await {

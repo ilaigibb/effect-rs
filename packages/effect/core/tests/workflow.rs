@@ -549,10 +549,14 @@ async fn an_unsafe_interrupt_ends_the_activity_in_progress_and_compensates() {
     })
     .await;
     assert_eq!(
-        engine.payload::<Trip>(&id).await.map(|trip| trip.id),
+        engine
+            .payload::<Trip>(&id)
+            .await
+            .unwrap()
+            .map(|trip| trip.id),
         Some("u".into())
     );
-    assert!(engine.payload::<Steps>(&id).await.is_none());
+    assert!(engine.payload::<Steps>(&id).await.unwrap().is_none());
     engine.interrupt_unsafe(&id).await;
 
     let execute = Fiber::spawn({
@@ -619,6 +623,93 @@ async fn an_unsafe_interrupt_during_a_replay_still_compensates_every_stored_step
     engine.interrupt_unsafe(&id).await;
     until(&engine, |runs| !runs.contains_key(&id)).await;
     assert_eq!(log.entries(), ["replaying", "release"]);
+}
+
+#[tokio::test]
+async fn a_repeated_unsafe_interrupt_leaves_the_compensating_replay_alone() {
+    let db = TempDb::new("interrupt-unsafe-repeat");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (replaying, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    engine
+        .register(|trip: &Trip| trip.id.clone(), {
+            let (log, runs) = (log.clone(), Arc::clone(&runs));
+            let (replaying, go) = (Arc::clone(&replaying), Arc::clone(&go));
+            move |_: Trip, workflow| {
+                let (log, runs) = (log.clone(), Arc::clone(&runs));
+                let (replaying, go) = (Arc::clone(&replaying), Arc::clone(&go));
+                async move {
+                    let run = runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    if run == 2 {
+                        // The interrupt's replay waits here, before it rebuilds a compensation.
+                        replaying.notify_one();
+                        go.notified().await;
+                    }
+                    let reserve = workflow.activity("reserve", async { Ok::<(), StepFailed>(()) });
+                    let release = log.clone();
+                    workflow
+                        .with_compensation(reserve, move |(), _| async move {
+                            release.push("release");
+                        })
+                        .await?;
+                    workflow
+                        .activity("hang", std::future::pending::<Result<(), StepFailed>>())
+                        .await
+                }
+            }
+        })
+        .await;
+
+    let id = engine.execute_discard(Trip { id: "d".into() }).await;
+    until(&engine, |runs| {
+        runs.get(&id).is_some_and(|run| run.activities == ["hang"])
+    })
+    .await;
+    engine.interrupt_unsafe(&id).await;
+    replaying.notified().await;
+    engine.interrupt_unsafe(&id).await;
+    go.notify_one();
+    until(&engine, |runs| !runs.contains_key(&id)).await;
+    assert_eq!(log.entries(), ["release"]);
+}
+
+#[tokio::test]
+async fn an_unsafe_interrupt_before_the_run_starts_ends_it_with_no_step_run() {
+    let db = TempDb::new("interrupt-unsafe-start");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|trip: &Trip| trip.id.clone(), {
+            let log = log.clone();
+            move |_: Trip, workflow| {
+                let log = log.clone();
+                async move {
+                    workflow
+                        .activity("reserve", async {
+                            log.push("reserve");
+                            Ok::<(), StepFailed>(())
+                        })
+                        .await
+                }
+            }
+        })
+        .await;
+
+    // The test's runtime has one thread, so the run is claimed but has not started yet.
+    let id = engine.execute_discard(Trip { id: "s".into() }).await;
+    engine.interrupt_unsafe(&id).await;
+    let Exit::Failure { cause } = Fiber::spawn({
+        let engine = engine.clone();
+        async move { Ok::<_, Never>(engine.execute(Trip { id: "s".into() }).await) }
+    })
+    .join()
+    .await
+    else {
+        panic!("the execution was interrupted");
+    };
+    assert!(cause.is_interrupted_only());
+    assert!(log.entries().is_empty());
 }
 
 #[derive(Serialize, Deserialize)]
