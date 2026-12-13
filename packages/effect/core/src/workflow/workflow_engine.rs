@@ -474,7 +474,9 @@ impl Inner {
             if attempt > 0 {
                 clock::sleep(Duration::from_secs(1 << attempt.min(6))).await;
             }
-            inner.run(registration, execution_id, mode, cut, attempt).await;
+            inner
+                .run(registration, execution_id, mode, cut, attempt)
+                .await;
             Ok(())
         });
     }
@@ -610,7 +612,13 @@ impl Inner {
                 {
                     tracing::warn!(execution_id, %error, "a workflow replay was not saved");
                 }
-                self.spawn_run(Arc::clone(registration), execution_id.to_owned(), mode, cut, 0);
+                self.spawn_run(
+                    Arc::clone(registration),
+                    execution_id.to_owned(),
+                    mode,
+                    cut,
+                    0,
+                );
             }
             None => self.set_run(execution_id, registration.tag, status_of(&result)),
         }
