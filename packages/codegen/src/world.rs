@@ -100,6 +100,57 @@ pub enum ItemKind {
         key: String,
         error: Option<usize>,
     },
+    /// An `HttpApi`: its groups and their endpoints.
+    HttpApi {
+        identifier: String,
+        groups: Vec<GroupItem>,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupItem {
+    pub identifier: String,
+    pub top_level: bool,
+    pub endpoints: Vec<EndpointItem>,
+}
+
+/// One endpoint. Each part is the representation of the schema it was declared with, or `None`.
+/// `errors` holds each declared error's status, `_tag`, and the JSON an empty body decodes to
+/// when the error is sent as one. An endpoint Rust cannot make has only its `problem`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EndpointItem {
+    pub name: String,
+    pub method: String,
+    pub path: String,
+    pub params: Option<usize>,
+    pub query: Option<usize>,
+    pub headers: Option<usize>,
+    pub payload: Option<PayloadItem>,
+    pub success: SuccessItem,
+    pub error: Option<usize>,
+    pub errors: Vec<ErrorCaseItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PayloadItem {
+    pub form: bool,
+    pub representation: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SuccessItem {
+    pub status: u16,
+    pub representation: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ErrorCaseItem {
+    pub status: u16,
+    pub tag: Option<String>,
+    pub empty: Option<String>,
 }
 
 /// What a `Workflow.make` adds to its payload: its tag, its success and error as representations,

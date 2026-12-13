@@ -4,6 +4,8 @@
 
 rsfx::import!({ NonBlank, Rename, slugify, TODO_DEFAULTS, IssueTags, OpenedAt, CheckedFallback, GuardedTags, FilteredRpcs, ClientMiddlewareRpcs, DefectRpcs, MixedRpcs, ClashingRpcs, TagRpcs, TaggingRpcs } from "@acme/contracts");
 
+rsfx::import!({ TallyApi } from "@acme/contracts/shop");
+
 use rsfx::rpc::{RpcClient, RpcServer, RpcServerBuilder};
 
 /// `TaggingRpcs` holds `todos.tag` as `TodosTag`, though its own payload's `tag` field would take
@@ -53,3 +55,9 @@ async fn rpc_call(client: RpcClient<MixedRpcs>) { let _ = client.call(mixed_rpcs
 
 #[cfg(feature = "group_rpc")]
 fn group_rpc(_: clashing_rpcs::TodosGet) {}
+
+#[cfg(feature = "http_endpoint")]
+fn http_endpoint(_: tally_api::counts::Bump) {}
+
+#[cfg(feature = "http_serve")]
+fn http_serve() { let _ = TallyApi::api(); }

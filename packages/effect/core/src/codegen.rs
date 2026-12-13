@@ -1119,13 +1119,9 @@ impl<'a> Generator<'a> {
                     false => inner,
                 }
             }
-            Representation::String { content, .. } => {
-                if content.is_some() {
-                    return fail(
-                        path,
-                        "strings with encoded content (Schema.fromJsonString and friends) have no Rust form yet",
-                    );
-                }
+            // A string with encoded content (`Schema.fromJsonString` and friends) keeps its wire
+            // form: Rust reads and writes the string, and does not check what it holds.
+            Representation::String { .. } => {
                 // Effect's UUID, `Schema.String.check(Schema.isUUID())`, versioned or not. Any other
                 // check might care about the case `Uuid` loses, so it keeps the string.
                 match !checks.is_empty() && checks.iter().all(is_uuid) {

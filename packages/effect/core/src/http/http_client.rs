@@ -503,10 +503,7 @@ mod tests {
             state: Mutex::new(None),
             budget: Mutex::new(Budget::default()),
         });
-        let response = limiter
-            .execute(&inner, user_agent(get()))
-            .await
-            .unwrap();
+        let response = limiter.execute(&inner, user_agent(get())).await.unwrap();
         assert_eq!(response.status(), 200);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert_eq!(

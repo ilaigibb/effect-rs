@@ -8,6 +8,7 @@ use crate::http::{Body, BoxError, Bytes, HttpClient, url_params};
 use http::header::CONTENT_TYPE;
 use http::{HeaderMap, HeaderName, HeaderValue, Request as HttpRequest, StatusCode};
 
+use crate::Never;
 use crate::http_api::http_api_endpoint::{HttpApiEndpoint, Request};
 use crate::http_api::http_api_schema::{EncodedPayload, Payload, Success};
 use crate::http_api::string_tree;
@@ -48,6 +49,21 @@ impl<E: fmt::Debug> fmt::Display for ClientError<E> {
 }
 
 impl<E: fmt::Debug> std::error::Error for ClientError<E> {}
+
+impl<E> ClientError<E> {
+    /// The endpoint's typed error, or the call's other failure.
+    pub fn failure(self) -> Result<E, ClientError<Never>> {
+        match self {
+            Self::Failure(error) => Ok(error),
+            Self::UnexpectedStatus { status, body } => {
+                Err(ClientError::UnexpectedStatus { status, body })
+            }
+            Self::Decode(error) => Err(ClientError::Decode(error)),
+            Self::Encode(error) => Err(ClientError::Encode(error)),
+            Self::Transport(error) => Err(ClientError::Transport(error)),
+        }
+    }
+}
 
 impl HttpApiClient {
     /// `base_url` is the server's origin plus any path prefix, such as `http://127.0.0.1:3000`.

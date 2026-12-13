@@ -423,6 +423,16 @@ describe("a name Rust cannot make imports, and fails where it is used", () => {
     ["rpc_handler", ...renameRpc],
     ["rpc_call", ...renameRpc],
     ["group_rpc", `\`TodosGet\` from \`@acme/contracts/src/rpc.ts\` ${clash[0]}`, clash[1]],
+    [
+      "http_endpoint",
+      "`Bump` from `@acme/contracts/src/shop.ts` cannot be used in Rust: endpoint `bump` declares several successes, and rsfx imports one",
+      "fix: declare one success",
+    ],
+    [
+      "http_serve",
+      "`TallyApi` from `@acme/contracts/src/shop.ts` cannot be served from Rust: endpoint `bump` declares several successes, and rsfx imports one",
+      "fix: declare one success",
+    ],
   ];
   interface Diagnostic {
     readonly level: string;
@@ -480,7 +490,7 @@ describe("a typo or a missing dependency fails at the import line", () => {
     ["unknown_name", "`Todos` is not exported by `@acme/contracts/todos`; its exports are"],
     [
       "unknown_subpath",
-      "`@acme/contracts` has no export `./users`; its exports are ., ./hosts, ./ids, ./presence, ./strict, ./todos. Fix:",
+      "`@acme/contracts` has no export `./users`; its exports are ., ./hosts, ./ids, ./presence, ./shop, ./strict, ./todos. Fix:",
     ],
     [
       "no_typescript",
