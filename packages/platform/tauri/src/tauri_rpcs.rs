@@ -377,6 +377,52 @@ pub struct PersistenceClear {
     pub store_id: String,
 }
 
+/// Why the app's `KeyValueStore` could not do `method`: Effect's `KeyValueStoreError`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "_tag")]
+pub struct KeyValueStoreFailure {
+    pub message: String,
+    pub method: String,
+    pub key: Option<String>,
+}
+
+macro_rules! key_value_store_rpcs {
+    ($(
+        $(#[$meta:meta])*
+        $name:ident $tag:literal $(-> $success:ty)? { $($field:ident : $ty:ty),* $(,)? }
+    )*) => {$(
+        $(#[$meta])*
+        #[rpc(tag = $tag, error = KeyValueStoreFailure $(, success = $success)?)]
+        #[derive(Debug, Clone, Serialize, Deserialize)]
+        pub struct $name {
+            $(pub $field: $ty),*
+        }
+    )*};
+}
+
+// A string and bytes are both strings in JSON, so each has its own `set`.
+key_value_store_rpcs! {
+    KeyValueStoreGet "KeyValueStore.get" -> Option<String> { key: String }
+    KeyValueStoreGetUint8Array "KeyValueStore.getUint8Array" -> Option<Uint8Array> { key: String }
+    KeyValueStoreSet "KeyValueStore.set" { key: String, value: String }
+    KeyValueStoreSetUint8Array "KeyValueStore.setUint8Array" { key: String, value: Uint8Array }
+    KeyValueStoreRemove "KeyValueStore.remove" { key: String }
+    KeyValueStoreClearPrefix "KeyValueStore.clearPrefix" { prefix: String }
+}
+
+// No payload arrives as null, which only a unit struct reads.
+#[rpc(tag = "KeyValueStore.clear", error = KeyValueStoreFailure)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyValueStoreClear;
+
+#[rpc(tag = "KeyValueStore.size", success = u64, error = KeyValueStoreFailure)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyValueStoreSize;
+
+#[rpc(tag = "KeyValueStore.keys", success = Vec<String>, error = KeyValueStoreFailure)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyValueStoreKeys;
+
 rpc_group!(pub struct TauriRpcs {
     Access, CopyPath, CopyFile, Chmod, Chown, Link, Stat, Lstat, MakeDirectory, MakeTempDirectory,
     MakeTempFile, ReadDirectory, ReadDirectoryEntries, ReadFile, ReadLink, RealPath, Remove, Rename,
@@ -388,4 +434,7 @@ rpc_group!(pub struct TauriRpcs {
     WindowSetDecorations, WindowGetState, WindowEvents,
     AppEvents, FileUrlBase,
     PersistenceGetMany, PersistenceSetMany, PersistenceRemove, PersistenceClear,
+    KeyValueStoreGet, KeyValueStoreGetUint8Array, KeyValueStoreSet, KeyValueStoreSetUint8Array,
+    KeyValueStoreRemove, KeyValueStoreClear, KeyValueStoreClearPrefix, KeyValueStoreSize,
+    KeyValueStoreKeys,
 });

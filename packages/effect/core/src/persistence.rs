@@ -13,8 +13,10 @@ use serde_json::Value;
 
 use crate::{Exit, clock};
 
+pub mod key_value_store;
 pub(crate) mod rate_limiter;
 
+pub use key_value_store::{KeyValueStore, KeyValueStoreError};
 pub use rate_limiter::RateLimiter;
 
 /// Stores grouped by store id, in memory, as Effect's `Persistence.layerBackingMemory`. Clones

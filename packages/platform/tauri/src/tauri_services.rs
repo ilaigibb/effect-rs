@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures_util::{Stream, StreamExt, stream};
-use rsfx::persistence::BackingPersistence;
-use rsfx::rpc::{Failure, RpcContext, RpcServer};
+use rsfx::persistence::{BackingPersistence, KeyValueStore, KeyValueStoreError};
+use rsfx::rpc::{Failure, RpcContext, RpcServer, RpcServerBuilder};
+use rsfx::schema::Uint8Array;
 use tauri::ipc::Invoke;
 use tauri::plugin::{Plugin, TauriPlugin};
 use tauri::webview::PageLoadPayload;
@@ -226,6 +227,64 @@ async fn typed<T, E>(result: impl Future<Output = Result<T, E>>) -> Result<T, Fa
     Ok(result.await?)
 }
 
+fn kv<T>(result: Result<T, KeyValueStoreError>) -> Result<T, Failure<KeyValueStoreFailure>> {
+    result.map_err(|error| {
+        Failure::Fail(KeyValueStoreFailure {
+            message: error.message,
+            method: error.method.to_owned(),
+            key: error.key,
+        })
+    })
+}
+
+/// The page's `TauriKeyValueStore`, answered by `store`.
+fn key_value_store_handlers(
+    builder: RpcServerBuilder<TauriRpcs>,
+    store: KeyValueStore,
+) -> RpcServerBuilder<TauriRpcs> {
+    let (get, get_bytes, set, set_bytes) =
+        (store.clone(), store.clone(), store.clone(), store.clone());
+    let (remove, clear, clear_prefix, size) =
+        (store.clone(), store.clone(), store.clone(), store.clone());
+    builder
+        .handle(move |KeyValueStoreGet { key }, _| {
+            let store = get.clone();
+            async move { kv(store.get(&key).await) }
+        })
+        .handle(move |KeyValueStoreGetUint8Array { key }, _| {
+            let store = get_bytes.clone();
+            async move { kv(store.get_uint8_array(&key).await).map(|bytes| bytes.map(Uint8Array)) }
+        })
+        .handle(move |KeyValueStoreSet { key, value }, _| {
+            let store = set.clone();
+            async move { kv(store.set(&key, value).await) }
+        })
+        .handle(move |KeyValueStoreSetUint8Array { key, value }, _| {
+            let store = set_bytes.clone();
+            async move { kv(store.set(&key, value.0).await) }
+        })
+        .handle(move |KeyValueStoreRemove { key }, _| {
+            let store = remove.clone();
+            async move { kv(store.remove(&key).await) }
+        })
+        .handle(move |_: KeyValueStoreClear, _| {
+            let store = clear.clone();
+            async move { kv(store.clear().await) }
+        })
+        .handle(move |KeyValueStoreClearPrefix { prefix }, _| {
+            let store = clear_prefix.clone();
+            async move { kv(store.clear_prefix(&prefix).await) }
+        })
+        .handle(move |_: KeyValueStoreSize, _| {
+            let store = size.clone();
+            async move { kv(store.size().await).map(|size| size as u64) }
+        })
+        .handle(move |_: KeyValueStoreKeys, _| {
+            let store = store.clone();
+            async move { kv(store.keys().await) }
+        })
+}
+
 fn opener_failure(error: tauri_plugin_opener::Error) -> OpenerFailure {
     OpenerFailure {
         description: error.to_string(),
@@ -376,6 +435,7 @@ pub(crate) fn platform_server<R: Runtime>(
     app: &AppHandle<R>,
     hub: Arc<Hub>,
     persistence: BackingPersistence,
+    store: KeyValueStore,
 ) -> RpcServer {
     let http = reqwest::Client::new();
     let (dialogs, windows) = (app.clone(), app.clone());
@@ -645,7 +705,8 @@ pub(crate) fn platform_server<R: Runtime>(
             .handle(move |PersistenceClear { store_id }, _| {
                 persistence.make(&store_id).clear();
                 std::future::ready(Ok(()))
-            });
+            })
+            .include(|builder| key_value_store_handlers(builder, store));
     builder
         .build()
         .expect("the platform server handles every RPC of TauriRpcs")

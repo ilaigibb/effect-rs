@@ -42,6 +42,10 @@ the app picks where its stores live. `TauriPersistence.layerMemory` keeps them
 in the app's Rust memory, so a cache outlives the webview and the app's Rust
 shares it through the `BackingPersistence` it passes to `Builder::persistence`.
 
+`TauriKeyValueStore.layer` is Effect's `KeyValueStore`, answered by the store
+the app passes to `Builder::key_value_store`: memory by default, or
+`KeyValueStore::sql` on the app's SQLite database to keep it across restarts.
+
 Not yet: mobile, and file watching. Files and HTTP bodies cross as base64 inside
 JSON; only sockets carry raw bytes.
 
@@ -55,7 +59,7 @@ These guide examples use the sample app's contract, `SampleRpcs`.
 use std::time::Duration;
 
 use futures_util::stream;
-use rsfx::persistence::{BackingPersistence, Persistable, Persistence, PrimaryKey};
+use rsfx::persistence::{BackingPersistence, KeyValueStore, Persistable, Persistence, PrimaryKey};
 use rsfx::request_resolver::persisted;
 use rsfx::rpc::{RpcContext, RpcServer};
 use rsfx::{Exit, import};
@@ -136,6 +140,8 @@ fn main() {
     // `rsfx_platform_tauri::init(server())` with the defaults, or the `Builder` to change them.
     let rsfx = rsfx_platform_tauri::Builder::new(server())
         .persistence(cache)
+        // The store behind the page's `TauriKeyValueStore`. `KeyValueStore::sql` keeps it on disk.
+        .key_value_store(KeyValueStore::memory())
         // The localhost port that serves a dev browser tab, in debug builds only. 0 picks a free
         // one, which apps sharing one dev server each need.
         .dev_port(1430)

@@ -170,6 +170,7 @@ pub(crate) fn plugin<R: Runtime>(builder: Builder) -> impl Plugin<R> {
         deep_links,
         openers,
         persistence,
+        key_value_store,
     } = builder;
     let openers = Arc::new(openers);
     let rsfx = tauri::plugin::Builder::new("rsfx")
@@ -210,7 +211,13 @@ pub(crate) fn plugin<R: Runtime>(builder: Builder) -> impl Plugin<R> {
             let hub = Arc::new(Hub::new(dev_file_base));
             app.manage(Arc::clone(&hub));
             app.manage(persistence.clone());
-            let platform = tauri_services::platform_server(app, Arc::clone(&hub), persistence);
+            app.manage(key_value_store.clone());
+            let platform = tauri_services::platform_server(
+                app,
+                Arc::clone(&hub),
+                persistence,
+                key_value_store,
+            );
             #[cfg(debug_assertions)]
             if let Some((dev, listener, url)) = dev {
                 let servers = (app_server.clone(), platform.clone());

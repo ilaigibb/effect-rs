@@ -45,5 +45,9 @@ the app picks where its stores live. `TauriPersistence.layerMemory` keeps them
 in the app's Rust memory, so a cache outlives the webview and the app's Rust
 shares it through the `BackingPersistence` it passes to `Builder::persistence`.
 
+`TauriKeyValueStore.layer` is Effect's `KeyValueStore`, answered by the store
+the app passes to `Builder::key_value_store`: memory by default, or
+`KeyValueStore::sql` on the app's SQLite database to keep it across restarts.
+
 Not yet: mobile, and file watching. Files and HTTP bodies cross as base64 inside
 JSON; only sockets carry raw bytes.
