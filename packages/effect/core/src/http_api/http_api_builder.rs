@@ -88,7 +88,7 @@ impl HttpApiBuilder {
                         tracing::error!(endpoint = E::NAME, %error, "failed to encode the success response");
                         empty_response(StatusCode::INTERNAL_SERVER_ERROR)
                     }),
-                    Err(error) => error.into_response(),
+                    Err(error) => E::error_response(error),
                 }
             })
         });
@@ -123,7 +123,7 @@ impl HttpApiBuilder {
                 .await
                 {
                     Ok(response) => response,
-                    Err(error) => error.into_response(),
+                    Err(error) => E::error_response(error),
                 }
             })
         });

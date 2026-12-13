@@ -19,14 +19,12 @@
   {
     "name": "finite Infinity",
     "method": "GET",
-    "path": "/misc/numbers/Infinity/2",
-    "knownDiff": "schema: serde_json writes a non-finite f64 as null, Effect Schema.Number writes \"Infinity\"/\"NaN\""
+    "path": "/misc/numbers/Infinity/2"
   },
   {
     "name": "finite NaN",
     "method": "GET",
-    "path": "/misc/numbers/NaN/2",
-    "knownDiff": "schema: serde_json writes a non-finite f64 as null, Effect Schema.Number writes \"Infinity\"/\"NaN\""
+    "path": "/misc/numbers/NaN/2"
   },
   { "name": "boolean query true", "method": "GET", "path": "/misc/numbers/1/2?flag=true" },
   { "name": "boolean query false", "method": "GET", "path": "/misc/numbers/1/2?flag=false" },

@@ -9,7 +9,6 @@ use http::header::CONTENT_TYPE;
 use http::{HeaderMap, HeaderName, HeaderValue, Request as HttpRequest, StatusCode};
 
 use crate::http_api::http_api_endpoint::{HttpApiEndpoint, Request};
-use crate::http_api::http_api_error::EndpointError;
 use crate::http_api::http_api_schema::{EncodedPayload, Payload, Success};
 use crate::http_api::string_tree;
 
@@ -93,7 +92,7 @@ impl HttpApiClient {
             .bytes()
             .await
             .map_err(ClientError::Transport)?;
-        match E::Error::from_response(status, &body) {
+        match E::error_from_response(status, &body) {
             Some(error) => Err(ClientError::Failure(error)),
             None => Err(ClientError::UnexpectedStatus { status, body }),
         }
