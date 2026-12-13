@@ -201,10 +201,11 @@ impl WorkflowEngine {
                         )));
                     }
                 };
+                // Suspension first: a cut ends the run before the body takes another step.
                 tokio::select! {
                     biased;
-                    exit = catch_unwind(body) => Outcome::Exit(encode_exit::<W>(exit)),
                     () = state.suspended() => Outcome::Suspended,
+                    exit = catch_unwind(body) => Outcome::Exit(encode_exit::<W>(exit)),
                 }
             })
         };

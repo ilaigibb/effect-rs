@@ -675,18 +675,20 @@ async fn a_repeated_unsafe_interrupt_leaves_the_compensating_replay_alone() {
 }
 
 #[tokio::test]
-async fn an_unsafe_interrupt_before_the_run_starts_ends_it_with_no_step_run() {
+async fn an_unsafe_interrupt_right_after_the_start_ends_the_run_in_its_first_step() {
     let db = TempDb::new("interrupt-unsafe-start");
     let engine = WorkflowEngine::make(db.client().await).await.unwrap();
     let log = Log::default();
+    let gate = Arc::new(Notify::new());
     engine
         .register(|trip: &Trip| trip.id.clone(), {
-            let log = log.clone();
+            let (log, gate) = (log.clone(), Arc::clone(&gate));
             move |_: Trip, workflow| {
-                let log = log.clone();
+                let (log, gate) = (log.clone(), Arc::clone(&gate));
                 async move {
                     workflow
                         .activity("reserve", async {
+                            gate.notified().await;
                             log.push("reserve");
                             Ok::<(), StepFailed>(())
                         })
@@ -696,9 +698,10 @@ async fn an_unsafe_interrupt_before_the_run_starts_ends_it_with_no_step_run() {
         })
         .await;
 
-    // The test's runtime has one thread, so the run is claimed but has not started yet.
+    // The run may not have started, or may wait in its step: the cut ends it either way.
     let id = engine.execute_discard(Trip { id: "s".into() }).await;
     engine.interrupt_unsafe(&id).await;
+    gate.notify_one();
     let Exit::Failure { cause } = Fiber::spawn({
         let engine = engine.clone();
         async move { Ok::<_, Never>(engine.execute(Trip { id: "s".into() }).await) }
