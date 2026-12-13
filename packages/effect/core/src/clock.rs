@@ -17,6 +17,19 @@ pub fn now() -> SystemTime {
     SystemTime::now()
 }
 
+/// Time on a clock that only moves forward, for deadlines: tokio's, or the test's in test mode.
+pub(crate) fn monotonic() -> Duration {
+    #[cfg(feature = "testing")]
+    if crate::testing::is_enabled() {
+        return now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+    }
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let now = tokio::time::Instant::now().into_std();
+    now.saturating_duration_since(*START.get_or_init(|| now))
+}
+
 /// Waits for `duration`, as `Effect.sleep`.
 pub async fn sleep(duration: Duration) {
     #[cfg(feature = "testing")]

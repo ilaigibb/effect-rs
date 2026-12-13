@@ -1278,7 +1278,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-## Fibers, the clock and SubscriptionRef
+## Fibers, the clock, schedules and shared state
 
 Rust already has `async`, tasks and channels. rsfx adds the pieces of Effect's
 runtime that make cancel and tests behave as they do in Effect:
@@ -1290,6 +1290,16 @@ runtime that make cancel and tests behave as they do in Effect:
 - `SubscriptionRef` is Effect's: a value with `get`, `set` and `update`, whose
   `changes` stream starts with the current value. Streamed from an RPC, it is a
   live list on the Effect side.
+- `rsfx::retry` and `rsfx::repeat` are `Effect.retry` and `Effect.repeat`,
+  with `retry_or_else` and `repeat_or_else`. They take a `Schedule` (`spaced`,
+  `exponential`, `recurs`, combined with `min` and `max`) or `schedule::Options`
+  (`schedule`, `times`, `r#while`, `until`). A schedule here has no input or
+  output: `repeat` answers the last value.
+- `Semaphore` is Effect's: `take`, `release`, `with_permits`. A dropped wait or
+  `with_permits` gives back what it took.
+- `RcMap` is Effect's: `get` looks a key up once and shares the resource until
+  the last scope holding it closes, then keeps it for its `idle_time_to_live`.
+  `rsfx::scoped` is `Effect.scoped`, closing a new `Scope` however its work ends.
 - `rsfx::shutdown_signal()` resolves on Ctrl-C, or when a test stops the
   program.
 

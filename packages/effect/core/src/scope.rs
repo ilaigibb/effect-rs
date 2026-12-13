@@ -66,6 +66,13 @@ impl Scope {
     }
 }
 
+/// Runs `work` with a new scope, closed however `work` ends, as `Effect.scoped`.
+pub async fn scoped<F: Future>(work: impl FnOnce(Scope) -> F) -> F::Output {
+    let scope = Scope::new();
+    let closing = scope.clone();
+    crate::ensuring(work(scope), async move { closing.close().await }).await
+}
+
 async fn futures_catch_unwind(mut future: BoxFuture) -> std::thread::Result<()> {
     std::future::poll_fn(move |cx| {
         match std::panic::catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {

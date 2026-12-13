@@ -35,6 +35,7 @@ mod fiber;
 pub mod json;
 mod live_map;
 pub mod persistence;
+pub mod rc_map;
 pub mod reactivity;
 mod redacted;
 pub mod request_resolver;
@@ -42,6 +43,7 @@ mod runtime;
 pub mod schedule;
 pub mod schema;
 mod scope;
+mod semaphore;
 mod subscription_ref;
 pub mod testing;
 pub mod tracer;
@@ -147,7 +149,10 @@ pub use fiber::{
     new_fiber_id, uninterruptible,
 };
 pub use live_map::{LiveMap, MapChange, MapChanges};
+pub use rc_map::RcMap;
 pub use redacted::Redacted;
 pub use runtime::shutdown_signal;
-pub use scope::Scope;
+pub use schedule::{repeat, repeat_or_else, retry, retry_or_else};
+pub use scope::{Scope, scoped};
+pub use semaphore::{Semaphore, Take};
 pub use subscription_ref::{Changes, SubscriptionRef};
