@@ -99,7 +99,8 @@ struct TodoRepo {
 
 impl TodoRepo {
     async fn open(filename: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        // WAL, a five second busy timeout and `BEGIN IMMEDIATE`, as `@effect/sql-sqlite-node`.
+        // One connection, WAL, a five second busy timeout and `BEGIN IMMEDIATE`, as
+        // `@effect/sql-sqlite-node`.
         let sql = sqlite_client::make(SqliteClientConfig {
             filename: filename.into(),
             ..Default::default()
