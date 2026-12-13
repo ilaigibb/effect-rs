@@ -14,7 +14,9 @@ runtime that make cancel and tests behave as they do in Effect:
   with `retry_or_else` and `repeat_or_else`. They take a `Schedule` (`spaced`,
   `exponential`, `recurs`, combined with `min` and `max`) or `schedule::Options`
   (`schedule`, `times`, `r#while`, `until`). A schedule here has no input or
-  output: `repeat` answers the last value.
+  output: `repeat` answers the last value. `rsfx::schedule` is `Effect.schedule`,
+  which waits before the first run too and answers how many times it ran, and
+  `rsfx::delay` is `Effect.delay`.
 - `Semaphore` is Effect's: `take`, `release`, `with_permits`. A dropped wait or
   `with_permits` gives back what it took.
 - `RcMap` is Effect's: `get` looks a key up once and shares the resource until

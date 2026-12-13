@@ -152,7 +152,7 @@ pub use live_map::{LiveMap, MapChange, MapChanges};
 pub use rc_map::RcMap;
 pub use redacted::Redacted;
 pub use runtime::shutdown_signal;
-pub use schedule::{repeat, repeat_or_else, retry, retry_or_else};
+pub use schedule::{delay, repeat, repeat_or_else, retry, retry_or_else, schedule};
 pub use scope::{Scope, scoped};
 pub use semaphore::{Semaphore, Take};
 pub use subscription_ref::{Changes, SubscriptionRef};

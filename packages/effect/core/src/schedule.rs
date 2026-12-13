@@ -227,6 +227,28 @@ where
     }
 }
 
+/// `Effect.schedule`: runs `effect` after each of `schedule`'s delays, the first one included,
+/// and succeeds with how many times it ran, which is what `recurs`, `spaced` and `forever`
+/// output. The first error ends it.
+pub async fn schedule<A, E, F>(mut effect: impl FnMut() -> F, schedule: Schedule) -> Result<u32, E>
+where
+    F: Future<Output = Result<A, E>>,
+{
+    let mut runs = 0;
+    while let Some(delay) = schedule.delay(runs) {
+        crate::clock::sleep(delay).await;
+        effect().await?;
+        runs += 1;
+    }
+    Ok(runs)
+}
+
+/// `Effect.delay`: `effect`, started after `duration`.
+pub async fn delay<F: Future>(duration: Duration, effect: F) -> F::Output {
+    crate::clock::sleep(duration).await;
+    effect.await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,6 +399,36 @@ mod tests {
         });
         assert_eq!(fallback.await, Err(30));
         assert_eq!(n.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn schedule_returns_the_schedule_output_without_running_the_effect_after_completion() {
+        let (n, effect) = succeeding();
+        assert_eq!(schedule(effect, Schedule::recurs(3)).await, Ok(3));
+        assert_eq!(n.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn schedule_fails_with_the_effects_error() {
+        let (n, effect) = failing();
+        assert_eq!(schedule(effect, Schedule::recurs(3)).await, Err(1));
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn schedule_waits_before_every_run_the_first_included() {
+        let start = tokio::time::Instant::now();
+        let (_, effect) = succeeding();
+        let spaced = Schedule::spaced(Duration::from_millis(100)).max(Schedule::recurs(3));
+        schedule(effect, spaced).await.unwrap();
+        assert_eq!(start.elapsed(), Duration::from_millis(300));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn delay_starts_the_effect_after_the_duration() {
+        let start = tokio::time::Instant::now();
+        let started = delay(Duration::from_millis(100), async { start.elapsed() }).await;
+        assert_eq!(started, Duration::from_millis(100));
     }
 
     #[tokio::test(start_paused = true)]
