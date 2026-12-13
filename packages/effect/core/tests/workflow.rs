@@ -712,6 +712,56 @@ async fn an_unsafe_interrupt_before_the_run_starts_ends_it_with_no_step_run() {
     assert!(log.entries().is_empty());
 }
 
+#[tokio::test]
+async fn a_compensation_that_dies_leaves_the_run_failed_until_it_compensates() {
+    let db = TempDb::new("compensation-dies");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    engine
+        .register(|trip: &Trip| trip.id.clone(), {
+            let (log, attempts) = (log.clone(), Arc::clone(&attempts));
+            move |_: Trip, workflow| {
+                let (log, attempts) = (log.clone(), Arc::clone(&attempts));
+                async move {
+                    let reserve = workflow.activity("reserve", async { Ok::<(), StepFailed>(()) });
+                    workflow
+                        .with_compensation(reserve, move |(), _| async move {
+                            let attempt =
+                                attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            if attempt == 1 {
+                                rsfx::die("the release failed");
+                            }
+                            log.push("release");
+                        })
+                        .await?;
+                    workflow
+                        .activity("hang", std::future::pending::<Result<(), StepFailed>>())
+                        .await
+                }
+            }
+        })
+        .await;
+
+    let id = engine.execute_discard(Trip { id: "c".into() }).await;
+    until(&engine, |runs| {
+        runs.get(&id).is_some_and(|run| run.activities == ["hang"])
+    })
+    .await;
+    engine.interrupt_unsafe(&id).await;
+    until(&engine, |runs| {
+        matches!(
+            status(runs, &id),
+            Some(RunStatus::Suspended { failed: true, .. })
+        )
+    })
+    .await;
+    assert!(engine.poll::<Trip>(&id).await.is_none());
+    engine.interrupt_unsafe(&id).await;
+    until(&engine, |runs| !runs.contains_key(&id)).await;
+    assert_eq!(log.entries(), ["release"]);
+}
+
 #[derive(Serialize, Deserialize)]
 struct Approval {
     id: String,

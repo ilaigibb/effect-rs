@@ -362,6 +362,13 @@ impl Inner {
         if row.is_none_or(|row| is_complete(&row.result)) {
             return;
         }
+        // Interrupted already: a compensation that died left it suspended, so it compensates again.
+        if or_die(self.interrupt_pending(execution_id).await) {
+            if !self.execution(execution_id).inflight {
+                self.wake(execution_id, WakeMode::Explicit).await;
+            }
+            return;
+        }
         or_die(
             self.complete_deferred(
                 execution_id,
@@ -584,10 +591,14 @@ impl Inner {
         let result = match result {
             WorkflowResult::Complete {
                 exit: Exit::Failure { cause },
-            } => WorkflowResult::Complete {
-                exit: Exit::Failure {
-                    cause: state.compensate(cause).await,
+            } => match state.compensate(cause).await {
+                Ok(cause) => WorkflowResult::Complete {
+                    exit: Exit::Failure { cause },
                 },
+                // Saved, the failure would be final with its compensation undone.
+                Err(died) => {
+                    return self.release(running, &registration, &row.result, Some(died));
+                }
             },
             result => result,
         };
@@ -908,14 +919,20 @@ impl InstanceState {
     }
 
     /// Runs the compensations, last first, as the workflow scope closes with a failure.
-    async fn compensate(&self, mut cause: Cause<Value>) -> Cause<Value> {
+    /// A compensation that dies fails them all, so a replay runs them all again.
+    async fn compensate(&self, cause: Cause<Value>) -> Result<Cause<Value>, Cause<Never>> {
         let compensations = std::mem::take(&mut *lock(&self.compensations));
+        let mut died: Option<Cause<Never>> = None;
         for compensation in compensations.into_iter().rev() {
             if let Err(defect) = catch_unwind(compensation(cause.clone())).await {
-                cause = cause.combine(Cause::die(defect));
+                let defect = Cause::die(defect);
+                died = Some(match died {
+                    Some(before) => before.combine(defect),
+                    None => defect,
+                });
             }
         }
-        cause
+        died.map_or(Ok(cause), Err)
     }
 }
 
