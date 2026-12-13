@@ -13,6 +13,10 @@ use serde_json::Value;
 
 use crate::{Exit, clock};
 
+pub(crate) mod rate_limiter;
+
+pub use rate_limiter::RateLimiter;
+
 /// Stores grouped by store id, in memory, as Effect's `Persistence.layerBackingMemory`. Clones
 /// share the stores, so a host that serves them to a page (`@rsfx/platform-tauri`'s
 /// `TauriPersistence`) and its own Rust read and write the same entries.

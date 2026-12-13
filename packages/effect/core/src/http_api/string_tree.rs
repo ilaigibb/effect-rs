@@ -137,7 +137,11 @@ fn record(node: &Representation, references: &References, entries: &[(&str, Vec<
 fn strings(values: &[&str]) -> Value {
     match values {
         [one] => Value::String((*one).to_owned()),
-        many => Value::Array(many.iter().map(|value| Value::String((*value).to_owned())).collect()),
+        many => Value::Array(
+            many.iter()
+                .map(|value| Value::String((*value).to_owned()))
+                .collect(),
+        ),
     }
 }
 
@@ -268,11 +272,7 @@ mod tests {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schema(optional_key)]
         tag: Option<Vec<String>>,
-        #[serde(
-            rename = "x-name",
-            default,
-            skip_serializing_if = "Option::is_none"
-        )]
+        #[serde(rename = "x-name", default, skip_serializing_if = "Option::is_none")]
         #[schema(optional_key)]
         name: Option<String>,
     }

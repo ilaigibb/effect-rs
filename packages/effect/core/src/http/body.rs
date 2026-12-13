@@ -48,6 +48,15 @@ impl Body {
         Self(Inner::Stream(Box::pin(MapErr(Box::pin(stream)))))
     }
 
+    /// A copy of a body held in memory, to send again. A stream has none.
+    pub fn try_clone(&self) -> Option<Self> {
+        match &self.0 {
+            Inner::Empty | Inner::Full(None) => Some(Self::empty()),
+            Inner::Full(Some(bytes)) => Some(Self(Inner::Full(Some(bytes.clone())))),
+            Inner::Stream(_) | Inner::Incoming(_) => None,
+        }
+    }
+
     /// Reads the whole body into memory.
     pub async fn bytes(self) -> Result<Bytes, BoxError> {
         Ok(self.collect().await?.to_bytes())

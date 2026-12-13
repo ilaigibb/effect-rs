@@ -39,6 +39,7 @@ pub mod reactivity;
 mod redacted;
 pub mod request_resolver;
 mod runtime;
+pub mod schedule;
 pub mod schema;
 mod scope;
 mod subscription_ref;
