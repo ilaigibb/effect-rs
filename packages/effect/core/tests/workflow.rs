@@ -515,6 +515,57 @@ async fn an_interrupt_stops_at_the_next_activity_and_compensates() {
     );
 }
 
+#[tokio::test]
+async fn an_unsafe_interrupt_ends_the_activity_in_progress_and_compensates() {
+    let db = TempDb::new("interrupt-unsafe");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|trip: &Trip| trip.id.clone(), {
+            let log = log.clone();
+            move |_: Trip, workflow| {
+                let log = log.clone();
+                async move {
+                    let reserve = workflow.activity("reserve", async { Ok::<(), StepFailed>(()) });
+                    let release = log.clone();
+                    workflow
+                        .with_compensation(reserve, move |(), _| async move {
+                            release.push("release");
+                        })
+                        .await?;
+                    workflow
+                        .activity("hang", std::future::pending::<Result<(), StepFailed>>())
+                        .await?;
+                    log.push("after");
+                    Ok(())
+                }
+            }
+        })
+        .await;
+
+    let id = engine.execute_discard(Trip { id: "u".into() }).await;
+    until(&engine, |runs| {
+        runs.get(&id).is_some_and(|run| run.activities == ["hang"])
+    })
+    .await;
+    assert_eq!(
+        engine.payload::<Trip>(&id).await.map(|trip| trip.id),
+        Some("u".into())
+    );
+    assert!(engine.payload::<Steps>(&id).await.is_none());
+    engine.interrupt_unsafe(&id).await;
+
+    let execute = Fiber::spawn({
+        let engine = engine.clone();
+        async move { Ok::<_, Never>(engine.execute(Trip { id: "u".into() }).await) }
+    });
+    let Exit::Failure { cause } = execute.join().await else {
+        panic!("the execution was interrupted");
+    };
+    assert!(cause.is_interrupted_only());
+    assert_eq!(log.entries(), ["release"]);
+}
+
 #[derive(Serialize, Deserialize)]
 struct Approval {
     id: String,

@@ -14,7 +14,7 @@ use std::marker::PhantomData;
 use std::panic::AssertUnwindSafe;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::Poll;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -136,6 +136,8 @@ struct Execution {
     resume_requested: Option<WakeMode>,
     /// The last result saved, which `execute` waits on.
     result: watch::Sender<Option<String>>,
+    /// The run in progress, which `interrupt_unsafe` ends.
+    run: Weak<InstanceState>,
 }
 
 impl WorkflowEngine {
@@ -295,6 +297,25 @@ impl WorkflowEngine {
         );
     }
 
+    /// `Workflow.interruptUnsafe`: as [`interrupt`](Self::interrupt), but a run in progress ends
+    /// at once, dropping the activities it is in without storing them, so an activity that never
+    /// returns cannot hold the run. Its compensations then run as the interrupt's do.
+    pub async fn interrupt_unsafe(&self, execution_id: &str) {
+        // Read first: the replay the interrupt starts must rebuild its compensations uncut.
+        let run = self.inner.execution(execution_id).run.upgrade();
+        self.interrupt(execution_id).await;
+        if let Some(run) = run {
+            run.suspended.send_replace(true);
+        }
+    }
+
+    /// The payload `execution_id` started with, or none when it is no execution of `W`.
+    pub async fn payload<W: Workflow>(&self, execution_id: &str) -> Option<W> {
+        let row = or_die(storage::load_execution(&self.inner.sql, execution_id).await)?;
+        (row.workflow_name == W::TAG)
+            .then(|| serde_json::from_str(&row.payload).unwrap_or_else(schema_defect))
+    }
+
     /// Completes a [`DurableDeferred`] of an execution, as `DurableDeferred.done`, and wakes the
     /// execution if it waits on it. The first exit stored wins.
     pub async fn deferred_done<A: Serialize, E: Serialize>(
@@ -388,6 +409,7 @@ impl Inner {
                 inflight: false,
                 resume_requested: None,
                 result: watch::Sender::new(None),
+                run: Weak::new(),
             });
         MappedExecution {
             executions,
@@ -475,6 +497,7 @@ impl Inner {
             &registration,
             execution_id.clone(),
         ));
+        self.execution(&execution_id).run = Arc::downgrade(&state);
         let outcome = (registration.run)(Arc::clone(&state), row.payload).await;
         let abort = lock(&state.aborted).take();
         let outcome = match (abort, outcome) {
