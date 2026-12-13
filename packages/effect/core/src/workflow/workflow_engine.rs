@@ -14,7 +14,7 @@ use std::marker::PhantomData;
 use std::panic::AssertUnwindSafe;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::Poll;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -136,8 +136,19 @@ struct Execution {
     resume_requested: Option<WakeMode>,
     /// The last result saved, which `execute` waits on.
     result: watch::Sender<Option<String>>,
-    /// The run in progress, which `interrupt_unsafe` ends.
-    run: Weak<InstanceState>,
+    /// Ends the run in progress, or the one claimed to start, for `interrupt_unsafe`.
+    cut: Cut,
+}
+
+type Cut = Arc<watch::Sender<bool>>;
+
+impl Execution {
+    /// Marks a run in progress, with its own cut so a later run starts uncut.
+    fn claim(&mut self) -> Cut {
+        self.inflight = true;
+        self.cut = Arc::new(watch::Sender::new(false));
+        Arc::clone(&self.cut)
+    }
 }
 
 impl WorkflowEngine {
@@ -302,12 +313,9 @@ impl WorkflowEngine {
     /// returns cannot hold the run. The interrupt's replay then compensates, as Effect's does.
     pub async fn interrupt_unsafe(&self, execution_id: &str) {
         // Read first: the replay the interrupt starts must rebuild its compensations uncut.
-        let run = self.inner.execution(execution_id).run.upgrade();
+        let cut = Arc::clone(&self.inner.execution(execution_id).cut);
         self.interrupt(execution_id).await;
-        if let Some(run) = run {
-            run.cut.store(true, Ordering::Release);
-            run.suspended.send_replace(true);
-        }
+        cut.send_replace(true);
     }
 
     /// The payload `execution_id` started with, or none when it is no execution of `W`.
@@ -410,7 +418,7 @@ impl Inner {
                 inflight: false,
                 resume_requested: None,
                 result: watch::Sender::new(None),
-                run: Weak::new(),
+                cut: Arc::new(watch::Sender::new(false)),
             });
         MappedExecution {
             executions,
@@ -433,22 +441,21 @@ impl Inner {
         let registration = lock(&self.workflows)
             .get(row.workflow_name.as_str())
             .cloned();
-        let start = {
+        let cut = {
             let mut execution = self.execution(execution_id);
             if execution.inflight {
                 execution.resume_requested =
                     Some(WakeMode::merge(execution.resume_requested, mode));
-                false
+                None
             } else if owed && registration.is_some() {
-                execution.inflight = true;
                 execution.resume_requested = None;
-                true
+                Some(execution.claim())
             } else {
-                false
+                None
             }
         };
-        if let (true, Some(registration)) = (start, registration) {
-            self.spawn_run(registration, execution_id.to_owned(), mode, 0);
+        if let (Some(cut), Some(registration)) = (cut, registration) {
+            self.spawn_run(registration, execution_id.to_owned(), mode, cut, 0);
         }
     }
 
@@ -458,6 +465,7 @@ impl Inner {
         registration: Arc<Registration>,
         execution_id: String,
         mode: WakeMode,
+        cut: Cut,
         attempt: u32,
     ) {
         self.set_run(&execution_id, registration.tag, RunStatus::Running);
@@ -466,7 +474,7 @@ impl Inner {
             if attempt > 0 {
                 clock::sleep(Duration::from_secs(1 << attempt.min(6))).await;
             }
-            inner.run(registration, execution_id, mode, attempt).await;
+            inner.run(registration, execution_id, mode, cut, attempt).await;
             Ok(())
         });
     }
@@ -477,6 +485,7 @@ impl Inner {
         registration: Arc<Registration>,
         execution_id: String,
         mode: WakeMode,
+        cut: Cut,
         attempt: u32,
     ) {
         // A run that dies must not leave the execution marked in progress.
@@ -487,7 +496,7 @@ impl Inner {
         let row = match storage::load_execution(&self.sql, &execution_id).await {
             Ok(Some(row)) => row,
             Ok(None) => return,
-            Err(error) => return self.retry(running, registration, mode, attempt, error),
+            Err(error) => return self.retry(running, registration, mode, cut, attempt, error),
         };
         // Read after the run was claimed: a wake that raced the last run's end finds it ended.
         if is_unwakeable(&row.result, mode) {
@@ -497,17 +506,17 @@ impl Inner {
             Arc::clone(&self),
             &registration,
             execution_id.clone(),
+            Arc::clone(&cut),
         ));
-        self.execution(&execution_id).run = Arc::downgrade(&state);
         let outcome = (registration.run)(Arc::clone(&state), row.payload).await;
         // A cut run may not have rebuilt every compensation yet, so the interrupt's replay ends it.
-        if state.cut.load(Ordering::Acquire) {
+        if *cut.borrow() {
             return self.release(running, &registration, &row.result, None);
         }
         let abort = lock(&state.aborted).take();
         let outcome = match (abort, outcome) {
             (Some(Abort::Storage(error)), _) => {
-                return self.retry(running, registration, mode, attempt, error);
+                return self.retry(running, registration, mode, cut, attempt, error);
             }
             (Some(Abort::Defect(cause)), _) => {
                 return self.release(running, &registration, &row.result, Some(cause));
@@ -523,7 +532,7 @@ impl Inner {
         };
         let interrupted = match self.interrupt_pending(&execution_id).await {
             Ok(interrupted) => interrupted,
-            Err(error) => return self.retry(running, registration, mode, attempt, error),
+            Err(error) => return self.retry(running, registration, mode, cut, attempt, error),
         };
         let result = match outcome {
             Outcome::Exit(Exit::Failure { cause })
@@ -558,7 +567,7 @@ impl Inner {
         match self.finish(&registration, &execution_id, result).await {
             // `finish` handed the in-progress mark on.
             Ok(()) => std::mem::forget(running),
-            Err(error) => self.retry(running, registration, mode, attempt, error),
+            Err(error) => self.retry(running, registration, mode, cut, attempt, error),
         }
     }
 
@@ -589,19 +598,19 @@ impl Inner {
         let replay = {
             let mut execution = self.execution(execution_id);
             let replay = execution.resume_requested.take().filter(wakeable);
-            execution.inflight = replay.is_some();
+            execution.inflight = false;
             execution.result.send_replace(Some(text));
-            replay
+            replay.map(|mode| (mode, execution.claim()))
         };
         match replay {
-            Some(mode) => {
+            Some((mode, cut)) => {
                 // A wake that came after `saved` was read: the save above cleared its ask.
                 if saved != Some(mode)
                     && let Err(error) = storage::request_wake(&self.sql, execution_id, mode).await
                 {
                     tracing::warn!(execution_id, %error, "a workflow replay was not saved");
                 }
-                self.spawn_run(Arc::clone(registration), execution_id.to_owned(), mode, 0);
+                self.spawn_run(Arc::clone(registration), execution_id.to_owned(), mode, cut, 0);
             }
             None => self.set_run(execution_id, registration.tag, status_of(&result)),
         }
@@ -626,12 +635,12 @@ impl Inner {
                 .resume_requested
                 .take()
                 .filter(|mode| !is_unwakeable(result, *mode));
-            execution.inflight = replay.is_some();
-            replay
+            execution.inflight = false;
+            replay.map(|mode| (mode, execution.claim()))
         };
         match (replay, defect, result.as_deref().map(parse_result)) {
-            (Some(mode), _, _) => {
-                self.spawn_run(Arc::clone(registration), execution_id, mode, 0);
+            (Some((mode, cut)), _, _) => {
+                self.spawn_run(Arc::clone(registration), execution_id, mode, cut, 0);
             }
             (None, Some(cause), _) => {
                 tracing::error!(execution_id, ?cause, "a workflow run died");
@@ -658,13 +667,14 @@ impl Inner {
         running: Running<'_>,
         registration: Arc<Registration>,
         mode: WakeMode,
+        cut: Cut,
         attempt: u32,
         error: impl std::fmt::Display,
     ) {
         let execution_id = running.execution_id.to_owned();
         std::mem::forget(running);
         tracing::warn!(execution_id, %error, "a workflow run stopped on a storage error");
-        self.spawn_run(registration, execution_id, mode, attempt + 1);
+        self.spawn_run(registration, execution_id, mode, cut, attempt + 1);
     }
 
     async fn interrupt_pending(&self, execution_id: &str) -> Result<bool, SqlError> {
@@ -791,12 +801,17 @@ pub(crate) struct InstanceState {
     /// Set once the run has suspended, which ends it.
     suspended: watch::Sender<bool>,
     /// `interrupt_unsafe` ended the run.
-    cut: AtomicBool,
+    cut: Cut,
     compensations: Mutex<Vec<Compensation>>,
 }
 
 impl InstanceState {
-    fn new(engine: Arc<Inner>, registration: &Registration, execution_id: String) -> Self {
+    fn new(
+        engine: Arc<Inner>,
+        registration: &Registration,
+        execution_id: String,
+        cut: Cut,
+    ) -> Self {
         Self {
             engine,
             execution_id,
@@ -807,7 +822,7 @@ impl InstanceState {
             cause: Mutex::new(None),
             activities: watch::Sender::new(Vec::new()),
             suspended: watch::Sender::new(false),
-            cut: AtomicBool::new(false),
+            cut,
             compensations: Mutex::new(Vec::new()),
         }
     }
@@ -838,11 +853,12 @@ impl InstanceState {
     }
 
     async fn suspended(&self) {
-        let _ = self
-            .suspended
-            .subscribe()
-            .wait_for(|suspended| *suspended)
-            .await;
+        let mut suspended = self.suspended.subscribe();
+        let mut cut = self.cut.subscribe();
+        tokio::select! {
+            _ = suspended.wait_for(|suspended| *suspended) => {}
+            _ = cut.wait_for(|cut| *cut) => {}
+        }
     }
 
     fn enter(&self, name: &str) -> Entered<'_> {
