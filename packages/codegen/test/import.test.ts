@@ -109,3 +109,24 @@ it("a workflow is its payload, named after it, with its annotations, and one giv
   });
   expect(exports.Charge).toMatchObject({ unsupported: "schema" });
 }, 60_000);
+
+it("a struct with renamed keys is one item where another schema holds it", async () => {
+  const pkg = join(dir, "renamed");
+  mkdirSync(join(pkg, "src"), { recursive: true });
+  writeFileSync(
+    join(pkg, "package.json"),
+    JSON.stringify({ name: "@acme/renamed", type: "module", exports: { ".": "./src/index.ts" } }),
+  );
+  writeFileSync(
+    join(pkg, "src", "index.ts"),
+    [
+      'import { Schema } from "effect";',
+      "export const File = Schema.Struct({ fileType: Schema.String }).pipe(",
+      '  Schema.encodeKeys({ fileType: "file_type" }),',
+      ");",
+      "export const Version = Schema.Struct({ files: Schema.Array(File) });",
+    ].join("\n"),
+  );
+  const { references } = await importPackages([pkg]);
+  expect(Object.keys(references).sort()).toEqual(["File", "Version"]);
+}, 60_000);

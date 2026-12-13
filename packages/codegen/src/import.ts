@@ -554,6 +554,12 @@ function toDocument(
     const ast = recorded(schema.ast);
     if (ownsNode(ast) && !exported.has(ast)) exported.set(ast, name);
   }
+  // A struct that renames its keys (`Schema.encodeKeys`) reaches the wire as a struct of its own,
+  // where a schema that holds it references it: that struct takes the export's name too.
+  for (const { name, schema } of schemas) {
+    const end = renamedStruct(recorded(schema.ast));
+    if (end !== undefined && !exported.has(end)) exported.set(end, name);
+  }
   const document = SchemaRepresentation.toRepresentations([first, ...rest], {
     referencePolicy: ({ ast, identifier }) => identifier ?? exported.get(ast),
   });
@@ -645,6 +651,18 @@ const BUILT_IN = new Set<unknown>(Object.values(Schema).filter(Schema.isSchema))
  * by the encoded end of a schema, which a transformation shares with whatever it decodes from,
  * and a bare keyword shares with every schema.
  */
+/** The struct a transformed struct is written as on the wire, as `toRepresentations` keys it. */
+function renamedStruct(ast: SchemaAST.AST): SchemaAST.AST | undefined {
+  if (ast._tag !== "Objects" || ast.encoding === undefined) return undefined;
+  let end = ast;
+  while (end.encoding !== undefined) end = end.encoding[end.encoding.length - 1]!.to;
+  // Effect 4.2.0 keeps `getContextOwner` out of its published types; rsfx pins that version.
+  const owner = (
+    SchemaAST as typeof SchemaAST & { getContextOwner(ast: SchemaAST.AST): SchemaAST.AST }
+  ).getContextOwner(end);
+  return owner._tag === "Objects" && ownsNode(owner) ? owner : undefined;
+}
+
 function ownsNode(ast: SchemaAST.AST): boolean {
   if (ast.encoding !== undefined) return false;
   return !(KEYWORDS.has(ast._tag) && ast.checks === undefined && ast.annotations === undefined);
