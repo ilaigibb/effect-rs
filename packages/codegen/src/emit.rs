@@ -18,8 +18,8 @@ use serde_json::Value;
 
 use crate::resolve::ImportTarget;
 use crate::world::{
-    EndpointItem, Export, GroupItem, ItemKind, MemberItem, PayloadItem, RpcItem, Unsupported,
-    WorkflowItem, World,
+    EndpointItem, Export, GroupItem, ItemKind, MemberItem, PayloadItem, RpcItem, SuccessEncoding,
+    Unsupported, WorkflowItem, World,
 };
 use crate::{Config, Crate, Import};
 
@@ -2098,7 +2098,7 @@ fn workflow_impl(
 // ---------------------------------------------------------------- HTTP APIs
 
 /// An endpoint's parts, each with the suffix of the Rust type it gets when it needs an item.
-fn endpoint_parts(endpoint: &EndpointItem) -> [(&'static str, Option<usize>); 6] {
+fn endpoint_parts(endpoint: &EndpointItem) -> [(&'static str, Option<usize>); 7] {
     [
         ("Params", endpoint.params),
         ("Query", endpoint.query),
@@ -2111,6 +2111,7 @@ fn endpoint_parts(endpoint: &EndpointItem) -> [(&'static str, Option<usize>); 6]
                 .and_then(PayloadItem::representation),
         ),
         ("Success", endpoint.success.representation),
+        ("SuccessHeaders", endpoint.success.headers),
         ("Error", endpoint.error),
     ]
 }
@@ -2288,10 +2289,25 @@ fn endpoint_module(
     let api = "::rsfx::http_api";
     let mut methods = String::new();
     let mut defined = Vec::new();
-    for (endpoint, ty, [params, query, headers, payload, success, error]) in usable {
+    for (
+        endpoint,
+        ty,
+        [
+            params,
+            query,
+            headers,
+            payload,
+            success,
+            success_headers,
+            error,
+        ],
+    ) in usable
+    {
         let part = |at: Option<usize>| at.map_or("()".to_string(), |at| types[at].clone());
         let payload_type = match (&endpoint.payload, payload) {
             (Some(PayloadItem::Form { .. }), Some(at)) => format!("{api}::Form<{}>", types[at]),
+            (Some(PayloadItem::Uint8array), _) => format!("{api}::Binary"),
+            (Some(PayloadItem::Text), _) => format!("{api}::Text"),
             (Some(PayloadItem::Stream { max_bytes: None }), _) => format!("{api}::ByteStream"),
             (
                 Some(PayloadItem::Stream {
@@ -2305,23 +2321,56 @@ fn endpoint_module(
             _ => "()".to_string(),
         };
         let status = endpoint.success.status;
-        let (success_type, returned, unwrap) = match success {
-            _ if endpoint.success.stream => (
+        // The success's wire type, what the client returns, and the pattern and expression that
+        // take one to the other.
+        let (wire, value, pattern, expression) = match (endpoint.success.encoding, success) {
+            (SuccessEncoding::Stream, _) => (
                 format!("{api}::ByteStream<{status}>"),
                 format!("{api}::Body"),
-                format!(".map(|{api}::ByteStream(body)| body)"),
+                format!("{api}::ByteStream(body)"),
+                "body",
             ),
-            Some(_) => (
+            (SuccessEncoding::Uint8array, _) => (
+                format!("{api}::Binary<{status}>"),
+                format!("{api}::Bytes"),
+                format!("{api}::Binary(bytes)"),
+                "bytes",
+            ),
+            (SuccessEncoding::Text, _) => (
+                format!("{api}::Text<{status}>"),
+                "::std::string::String".to_string(),
+                format!("{api}::Text(text)"),
+                "text",
+            ),
+            (SuccessEncoding::Json, Some(_)) => (
                 format!("{api}::Json<{ty}Success, {status}>"),
                 format!("{ty}Success"),
-                format!(".map(|{api}::Json(value)| value)"),
+                format!("{api}::Json(value)"),
+                "value",
             ),
-            None if status == 204 => ("()".to_string(), "()".to_string(), String::new()),
-            None => (
+            (SuccessEncoding::Json, None) if status == 204 => {
+                ("()".to_string(), "()".to_string(), "()".to_string(), "()")
+            }
+            (SuccessEncoding::Json, None) => (
                 format!("{api}::Empty<{status}>"),
                 "()".to_string(),
-                ".map(drop)".to_string(),
+                "_".to_string(),
+                "()",
             ),
+        };
+        let (success_type, returned, unwrap) = match success_headers {
+            Some(at) => {
+                let headers = &types[at];
+                (
+                    format!("{api}::WithHeaders<{wire}, {headers}>"),
+                    format!("{api}::WithHeaders<{value}, {headers}>"),
+                    format!(
+                        ".map(|{api}::WithHeaders {{ body: {pattern}, headers }}| {api}::WithHeaders {{ body: {expression}, headers }})"
+                    ),
+                )
+            }
+            None if pattern == expression => (wire, value, String::new()),
+            None => (wire, value, format!(".map(|{pattern}| {expression})")),
         };
         let (error_type, error_fns) = match error {
             Some(_) => {
@@ -2354,7 +2403,11 @@ fn endpoint_module(
             ),
         };
         // Every success and error has a name here, though its schema may not be exported.
-        for (suffix, at) in [("Success", success), ("Error", error)] {
+        for (suffix, at) in [
+            ("Success", success),
+            ("SuccessHeaders", success_headers),
+            ("Error", error),
+        ] {
             if let Some(at) = at.filter(|&at| types[at] != format!("{ty}{suffix}")) {
                 let _ = write!(code, "\npub type {ty}{suffix} = {};\n", types[at]);
             }
@@ -2386,6 +2439,8 @@ fn endpoint_module(
         }
         let (argument, wrapper) = match (&endpoint.payload, payload) {
             (Some(PayloadItem::Stream { .. }), _) => (format!("{api}::Body"), "ByteStream"),
+            (Some(PayloadItem::Uint8array), _) => (format!("{api}::Bytes"), "Binary"),
+            (Some(PayloadItem::Text), _) => ("::std::string::String".to_string(), "Text"),
             (Some(PayloadItem::Form { .. }), Some(at)) => (types[at].clone(), "Form"),
             (_, Some(at)) => (types[at].clone(), "Json"),
             _ => (String::new(), ""),

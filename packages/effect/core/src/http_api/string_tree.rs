@@ -28,6 +28,26 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Headers as Node presents them to Effect: lowercase names, repeated values joined.
+pub(crate) fn header_pairs(headers: &http::HeaderMap) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    for name in headers.keys() {
+        let separator = if name == http::header::COOKIE {
+            "; "
+        } else {
+            ", "
+        };
+        let value = headers
+            .get_all(name)
+            .iter()
+            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+            .collect::<Vec<_>>()
+            .join(separator);
+        pairs.push((name.as_str().to_owned(), value));
+    }
+    pairs
+}
+
 /// Decodes `pairs` (repeated keys become lists) through `T`'s schema.
 pub fn decode<T: Schema + DeserializeOwned + 'static>(
     pairs: &[(String, String)],

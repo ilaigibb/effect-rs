@@ -23,6 +23,7 @@ pub use http_api_middleware::{HttpApiMiddleware, MiddlewareRequest};
 pub use http_api_schema::{
     Accepted, Binary, BoxStream, ByteStream, Created, Empty, EncodedPayload, Form, Json, Ndjson,
     NoContent, Payload, PayloadSource, PayloadTooLarge, Sse, StreamFailure, Success, Text,
+    WithHeaders,
 };
 pub use http_api_security::{ApiKeyLocation, Credential, HttpApiSecurity};
 pub use rsfx_macros::HttpApiError;

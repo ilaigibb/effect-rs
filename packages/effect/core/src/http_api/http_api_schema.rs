@@ -5,8 +5,9 @@
 //! (`StreamNdjson`) and [`Sse`] (`StreamSse`).
 //!
 //! The const parameter on a success type is its status, as `HttpApiSchema.status(...)` sets it.
-//! An endpoint with several successes or several payload encodings uses its own enum that
-//! implements [`Success`] or [`Payload`].
+//! [`WithHeaders`] adds response headers to a success (`HttpApiSchema.WithHeaders`). An endpoint
+//! with several successes or several payload encodings uses its own enum that implements
+//! [`Success`] or [`Payload`]; `import!` writes one for several successes.
 
 use std::fmt;
 use std::future::Future;
@@ -18,7 +19,7 @@ use std::task::{Context, Poll};
 use crate::http::{Body, BoxError, Bytes, url_params};
 use futures_core::Stream;
 use http::header::CONTENT_TYPE;
-use http::{HeaderValue, Response, StatusCode};
+use http::{HeaderName, HeaderValue, Response, StatusCode};
 use http_body::Body as _;
 use rsfx::Never;
 use serde::Serialize;
@@ -441,6 +442,46 @@ impl Stream for Limited {
             }
             return Poll::Ready(Some(Ok(data)));
         }
+    }
+}
+
+/// A success and its response headers: `HttpApiSchema.WithHeaders(schema, headers)`, made with
+/// `HttpApiSchema.withHeaders({ body, headers })`. `body` keeps its own status and encoding, and
+/// `headers` crosses as request headers do: through its schema, by lowercase name.
+#[derive(Debug)]
+pub struct WithHeaders<B, H> {
+    pub body: B,
+    pub headers: H,
+}
+
+impl<B, H> Success for WithHeaders<B, H>
+where
+    B: Success,
+    H: rsfx::schema::Schema + Serialize + DeserializeOwned + Send + 'static,
+{
+    fn into_response(self) -> Result<Response<Body>, String> {
+        let pairs = string_tree::encode(&self.headers).map_err(|error| error.to_string())?;
+        let mut response = self.body.into_response()?;
+        for (name, value) in pairs {
+            let name = HeaderName::from_bytes(name.to_lowercase().as_bytes())
+                .map_err(|error| error.to_string())?;
+            let value = HeaderValue::from_str(&value).map_err(|error| error.to_string())?;
+            response.headers_mut().append(name, value);
+        }
+        Ok(response)
+    }
+
+    fn accepts(status: StatusCode) -> bool {
+        B::accepts(status)
+    }
+
+    async fn from_response(response: Response<Body>) -> Result<Self, String> {
+        let headers = string_tree::decode(&string_tree::header_pairs(response.headers()))
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            body: B::from_response(response).await?,
+            headers,
+        })
     }
 }
 

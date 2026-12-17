@@ -83,7 +83,31 @@ const Items = HttpApiGroup.make("items")
       payload: { q: Schema.String, page: Schema.optionalKey(Schema.Int) },
       success: Schema.Record(Schema.String, Schema.Int),
     }),
+  )
+  .add(
+    HttpApiEndpoint.post("echo", "/echo", {
+      payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("shout", "/shout", {
+      payload: Schema.String.pipe(HttpApiSchema.asText()),
+      success: Schema.String.pipe(HttpApiSchema.asText(), HttpApiSchema.status(201)),
+    }),
+  )
+  .add(
+    /** The bytes of `DIGITS` that a `Range` of `bytes=<first>-<last>` names. */
+    HttpApiEndpoint.get("part", "/digits", {
+      headers: { range: Schema.String },
+      success: HttpApiSchema.WithHeaders(
+        HttpApiSchema.StreamUint8Array().pipe(HttpApiSchema.status(206)),
+        { "content-range": Schema.String },
+      ),
+    }),
   );
+
+export const DIGITS = "0123456789";
 
 const Health = HttpApiGroup.make("health", { topLevel: true }).add(
   HttpApiEndpoint.get("health", "/health", { success: Schema.Literal("ok") }),

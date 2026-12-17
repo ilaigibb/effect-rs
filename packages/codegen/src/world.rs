@@ -144,6 +144,10 @@ pub enum PayloadItem {
     Form {
         representation: usize,
     },
+    /// `Schema.Uint8Array` with `asUint8Array`, read whole.
+    Uint8array,
+    /// `Schema.String` with `asText`, read whole.
+    Text,
     /// `StreamUint8Array`, read as it arrives.
     #[serde(rename_all = "camelCase")]
     Stream {
@@ -155,7 +159,7 @@ impl PayloadItem {
     pub fn representation(&self) -> Option<usize> {
         match self {
             Self::Json { representation } | Self::Form { representation } => Some(*representation),
-            Self::Stream { .. } => None,
+            Self::Uint8array | Self::Text | Self::Stream { .. } => None,
         }
     }
 }
@@ -163,10 +167,21 @@ impl PayloadItem {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SuccessItem {
     pub status: u16,
-    /// `None` for a success with no body or a stream.
+    /// `None` for a success with no body, or one of raw bytes or text.
     pub representation: Option<usize>,
-    /// `StreamUint8Array`, sent as it is made.
-    pub stream: bool,
+    pub encoding: SuccessEncoding,
+    /// The response headers of a `WithHeaders` success.
+    pub headers: Option<usize>,
+}
+
+/// How a success's body crosses: JSON (or none), `asUint8Array`, `asText`, or `StreamUint8Array`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SuccessEncoding {
+    Json,
+    Uint8array,
+    Text,
+    Stream,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

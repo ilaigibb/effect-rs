@@ -80,7 +80,8 @@ export interface GroupItem {
 /**
  * One endpoint, as Effect's client and server encode it. Each part is the representation of the
  * schema it was declared with, before Effect wraps it for the string tree or JSON, or null for none.
- * A payload or success declared `StreamUint8Array` has none: it is a stream of bytes.
+ * A payload or success of raw bytes or text (`asUint8Array`, `asText`, `StreamUint8Array`) has
+ * none. A success declared `WithHeaders` also has the representation of its response headers.
  * `errors` holds each declared error's status, `_tag` and, for one the server sends as an empty
  * body, the JSON it decodes from that body. An endpoint Rust cannot make has only its `problem`.
  */
@@ -93,17 +94,22 @@ export interface EndpointItem {
   readonly headers: number | null;
   readonly payload:
     | { readonly encoding: "json" | "form"; readonly representation: number }
+    | { readonly encoding: RawEncoding }
     | StreamPayload
     | null;
   readonly success: {
     readonly status: number;
     readonly representation: number | null;
-    readonly stream: boolean;
+    readonly encoding: "json" | RawEncoding | "stream";
+    readonly headers: number | null;
   };
   readonly error: number | null;
   readonly errors: ReadonlyArray<ErrorCaseItem>;
   readonly problem?: string;
 }
+
+/** A body Rust holds as it comes: bytes (`asUint8Array`) or text (`asText`). */
+export type RawEncoding = "uint8array" | "text";
 
 /** A `StreamUint8Array` payload, with its `maxBytes`. */
 export interface StreamPayload {
@@ -394,13 +400,14 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
             headers: at(own.headers),
             payload:
               own.payload &&
-              (own.payload.encoding === "stream"
-                ? own.payload
-                : { encoding: own.payload.encoding, representation: part(own.payload.ast) }),
+              ("ast" in own.payload
+                ? { encoding: own.payload.encoding, representation: part(own.payload.ast) }
+                : own.payload),
             success: {
               status: own.success.status,
               representation: at(own.success.ast),
-              stream: own.success.stream,
+              encoding: own.success.encoding,
+              headers: at(own.success.headers),
             },
             error: own.errors.length === 0 ? null : part(unionOf(own.errors)),
             errors: own.cases,
@@ -504,12 +511,14 @@ interface EndpointParts {
   readonly headers: SchemaAST.AST | null;
   readonly payload:
     | { readonly encoding: "json" | "form"; readonly ast: SchemaAST.AST }
+    | { readonly encoding: RawEncoding }
     | StreamPayload
     | null;
   readonly success: {
     readonly status: number;
     readonly ast: SchemaAST.AST | null;
-    readonly stream: boolean;
+    readonly encoding: EndpointItem["success"]["encoding"];
+    readonly headers: SchemaAST.AST | null;
   };
   /** Each declared error once, as the union the endpoint fails with. */
   readonly errors: ReadonlyArray<SchemaAST.AST>;
@@ -526,7 +535,7 @@ function emptyEndpoint(endpoint: HttpApiEndpoint.Top, problem: string): Endpoint
     query: null,
     headers: null,
     payload: null,
-    success: { status: 204, representation: null, stream: false },
+    success: { status: 204, representation: null, encoding: "json", headers: null },
     error: null,
     errors: [],
     problem,
@@ -564,22 +573,31 @@ function describeEndpoint(
     schema.contentTypes.length === 1 && schema.contentType === OCTET_STREAM
       ? undefined
       : `endpoint ${name} streams bytes as \`${schema.contentTypes.join(", ")}\`, and rsfx sends and accepts \`${OCTET_STREAM}\` only. Fix: drop the \`contentType\` option`;
-  let success: EndpointParts["success"] = { status: 204, ast: null, stream: false };
-  const declared = successes[0];
-  if (declared !== undefined && HttpApiSchema.isStreamUint8Array(declared)) {
-    const problem = octetOnly(declared);
-    if (problem) return problem;
-    success = { status: HttpApiSchema.getStatusSuccessSchema(declared), ast: null, stream: true };
-  } else if (declared !== undefined) {
-    const schema = original(declared);
-    if (special(declared) || special(schema))
-      return `endpoint ${name} answers with a stream of values, an upgrade or headers, which rsfx does not import yet. Fix: answer with one JSON schema or \`StreamUint8Array\``;
-    const status = HttpApiSchema.getStatusSuccessSchema(declared);
-    const encoding = HttpApiSchema.getResponseEncodingSchema(declared)._tag;
-    if (HttpApiSchema.isNoContent(schema.ast)) success = { status, ast: null, stream: false };
-    else if (encoding !== "Json")
-      return `endpoint ${name} answers as ${encoding}, and rsfx imports JSON successes and \`StreamUint8Array\` only. Fix: answer with JSON`;
-    else success = { status, ast: schema.ast, stream: false };
+  let success: EndpointParts["success"] = { status: 204, ast: null, encoding: "json", headers: null };
+  if (successes[0] !== undefined) {
+    // `WithHeaders` keeps its body schema at `.schema` and its headers' codec at `.headers`.
+    const withHeaders = HttpApiSchema.isWithHeaders(successes[0]) ? successes[0] : undefined;
+    const declared = withHeaders?.schema ?? successes[0];
+    const headers = withHeaders === undefined ? null : original(withHeaders.headers).ast;
+    const status = HttpApiSchema.getStatusSuccessSchema(successes[0]);
+    if (HttpApiSchema.isStreamUint8Array(declared)) {
+      const problem = octetOnly(declared);
+      if (problem) return problem;
+      success = { status, ast: null, encoding: "stream", headers };
+    } else {
+      const schema = original(declared);
+      if (special(declared) || special(schema))
+        return `endpoint ${name} answers with a stream of values or an upgrade, which rsfx does not import yet. Fix: answer with one JSON schema or \`StreamUint8Array\``;
+      const encoding = HttpApiSchema.getResponseEncodingSchema(declared)._tag;
+      const raw = rawBody(encoding, schema);
+      if (typeof raw === "string") return `endpoint ${name} answers ${raw}`;
+      if (HttpApiSchema.isNoContent(schema.ast))
+        success = { status, ast: null, encoding: "json", headers };
+      else if (raw !== undefined) success = { status, ast: null, encoding: raw.raw, headers };
+      else if (encoding !== "Json")
+        return `endpoint ${name} answers as ${encoding}, and rsfx imports JSON, bytes, text and \`StreamUint8Array\` successes only. Fix: answer with JSON`;
+      else success = { status, ast: schema.ast, encoding: "json", headers };
+    }
   }
   const payloads = [...endpoint.payload.values()];
   const schemas = payloads.flatMap((payload) => payload.schemas);
@@ -594,12 +612,21 @@ function describeEndpoint(
     payload = { encoding: "stream", maxBytes };
   } else if (schemas[0] !== undefined) {
     const { _tag: encoding, contentType } = payloads[0]!.encoding;
-    if (special(schemas[0]) || (encoding !== "Json" && encoding !== "FormUrlEncoded"))
-      return `endpoint ${name} takes a ${encoding} payload, and rsfx imports JSON, URL-encoded and \`StreamUint8Array\` payloads only. Fix: take JSON`;
-    if (contentType !== DEFAULT_CONTENT_TYPES[encoding])
-      return `endpoint ${name} takes its payload as \`${contentType}\`, and rsfx sends and accepts \`${DEFAULT_CONTENT_TYPES[encoding]}\` only. Fix: drop the \`contentType\` option`;
+    const raw = special(schemas[0]) ? undefined : rawBody(encoding, original(schemas[0]));
+    if (typeof raw === "string") return `endpoint ${name} takes ${raw}`;
+    if (
+      special(schemas[0]) ||
+      (raw === undefined && encoding !== "Json" && encoding !== "FormUrlEncoded")
+    )
+      return `endpoint ${name} takes a ${encoding} payload, and rsfx imports JSON, URL-encoded, bytes, text and \`StreamUint8Array\` payloads only. Fix: take JSON`;
+    const expected = DEFAULT_CONTENT_TYPES[encoding as keyof typeof DEFAULT_CONTENT_TYPES];
+    if (contentType !== expected)
+      return `endpoint ${name} takes its payload as \`${contentType}\`, and rsfx sends and accepts \`${expected}\` only. Fix: drop the \`contentType\` option`;
     const form = encoding === "FormUrlEncoded";
-    payload = { encoding: form ? "form" : "json", ast: original(schemas[0]).ast };
+    payload =
+      raw !== undefined
+        ? { encoding: raw.raw }
+        : { encoding: form ? "form" : "json", ast: original(schemas[0]).ast };
   }
   const errors: Array<SchemaAST.AST> = [];
   const cases: Array<ErrorCaseItem> = [];
@@ -638,8 +665,9 @@ function describeEndpoint(
     params: endpoint.params && keepContent(original(endpoint.params).ast),
     query: endpoint.query && keepContent(original(endpoint.query).ast),
     headers: endpoint.headers && keepContent(original(endpoint.headers).ast),
-    payload: payload?.encoding === "stream" ? undefined : payload?.ast,
+    payload: payload !== null && "ast" in payload ? payload.ast : undefined,
     success: success.ast,
+    "response headers": success.headers,
     error: errors.length === 0 ? undefined : unionOf(errors),
   };
   for (const [part, ast] of Object.entries(parts)) {
@@ -684,7 +712,35 @@ const OCTET_STREAM = "application/octet-stream";
 const DEFAULT_CONTENT_TYPES = {
   Json: "application/json",
   FormUrlEncoded: "application/x-www-form-urlencoded",
+  Uint8Array: OCTET_STREAM,
+  Text: "text/plain",
 };
+
+/**
+ * A body Rust holds as it comes, `Schema.Uint8Array` with `asUint8Array` or `Schema.String` with
+ * `asText`: its encoding, undefined for another encoding, or why it cannot cross. Rust does not
+ * check raw bytes or text, so the schema may not check or transform them.
+ */
+function rawBody(
+  encoding: string,
+  schema: Schema.Top,
+): { readonly raw: RawEncoding } | string | undefined {
+  const { ast } = schema;
+  const unchecked = ast.checks === undefined && ast.encoding === undefined;
+  const bytes = Schema.Uint8Array.ast;
+  if (encoding === "Uint8Array")
+    return unchecked &&
+      SchemaAST.isDeclaration(ast) &&
+      SchemaAST.isDeclaration(bytes) &&
+      ast.run === bytes.run
+      ? { raw: "uint8array" }
+      : "bytes with a schema other than `Schema.Uint8Array`, which Rust cannot check. Fix: declare `Schema.Uint8Array` and check the bytes in the handler";
+  if (encoding === "Text")
+    return unchecked && SchemaAST.isString(ast)
+      ? { raw: "text" }
+      : "text with a schema other than `Schema.String`, which Rust cannot check. Fix: declare `Schema.String` and check the text in the handler";
+  return undefined;
+}
 
 /** The schema an endpoint was declared with: Effect keeps it at `.schema` of the codec it wraps. */
 function original(schema: Schema.Top): Schema.Top {

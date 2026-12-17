@@ -297,30 +297,10 @@ fn decode_parts<E: HttpApiEndpoint>(
 ) -> Result<Decoded<E>, Response<Body>> {
     let bad_request = |_| empty_response(StatusCode::BAD_REQUEST);
     let params = string_tree::decode(params).map_err(bad_request)?;
-    let headers = string_tree::decode(&header_pairs(parts)).map_err(bad_request)?;
+    let headers =
+        string_tree::decode(&string_tree::header_pairs(&parts.headers)).map_err(bad_request)?;
     let query = string_tree::decode(query).map_err(bad_request)?;
     Ok((params, headers, query))
-}
-
-/// Headers as Node presents them to Effect: lowercase names, repeated values joined.
-fn header_pairs(parts: &Parts) -> Pairs {
-    let mut pairs: Pairs = Vec::new();
-    for name in parts.headers.keys() {
-        let separator = if name == http::header::COOKIE {
-            "; "
-        } else {
-            ", "
-        };
-        let value = parts
-            .headers
-            .get_all(name)
-            .iter()
-            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
-            .collect::<Vec<_>>()
-            .join(separator);
-        pairs.push((name.as_str().to_owned(), value));
-    }
-    pairs
 }
 
 fn has_body(method: &Method) -> bool {
