@@ -14,7 +14,8 @@ use rsfx::http_api::http_api_error::{
     UnauthorizedNoContent,
 };
 use rsfx::http_api::{
-    Binary, Body, Credential, Empty, Form, HttpApiBuilder, HttpServer, Json, Ndjson, Sse, Text,
+    Binary, Body, ByteStream, Credential, Empty, Form, HttpApiBuilder, HttpServer, Json, Ndjson,
+    Sse, Text,
 };
 
 fn alice() -> User {
@@ -161,6 +162,10 @@ pub fn app() -> rsfx::http_api::HttpApp {
             bytes.reverse();
             Ok(Binary(bytes.into()))
         })
+        .handle(
+            EchoStream,
+            |req| async move { Ok(ByteStream(req.payload.0)) },
+        )
         .handle(EchoForm, |req| async move { Ok(Json(req.payload.0)) })
         .handle(Multi, |req| async move { Ok(Json(req.payload)) })
         .handle(SearchEndpoint, |req| async move {

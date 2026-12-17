@@ -1459,10 +1459,12 @@ or QUIC stream. An `RpcServer` serves over all of them at once.
 
 `rsfx::http_api` is `effect/http-api`. Import an `HttpApi` from TypeScript and
 Rust serves it so Effect's `HttpApiClient` cannot tell it from `HttpApiBuilder`,
-and calls it, Effect's server included, as `HttpApiClient.make` does. An
-endpoint Rust cannot make yet (a stream, several successes, a response that is
-not JSON, a payload that is neither JSON nor a URL-encoded form, middleware)
-fails where it is named, and so does serving its API. To declare an
+and calls it, Effect's server included, as `HttpApiClient.make` does. A
+`StreamUint8Array` payload or success is a `Body` that is never held whole, for
+big files: the handler reads it as it arrives, and `maxBytes` caps it. An
+endpoint Rust cannot make yet (a stream of values, several successes, a
+response that is not JSON, a payload that is neither JSON nor a URL-encoded
+form, middleware) fails where it is named, and so does serving its API. To declare an
 `HttpApi` in Rust instead, see the
 [conformance `HttpApi`](./packages/effect/core/examples/http_api_conformance/api.rs).
 
@@ -1587,7 +1589,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 An `HttpApi` crosses like an RPC group: export it from the contracts package and `import!` it.
 Rust serves it and calls it on Effect's wire: path params, query and headers as Effect's string
-tree, JSON or URL-encoded payloads, and each declared error at its status.
+tree, JSON or URL-encoded payloads, byte streams, and each declared error at its status.
 
 ```ts
 import { Schema } from "effect";
@@ -1613,6 +1615,13 @@ const Packages = HttpApiGroup.make("packages")
         HttpApiSchema.status(404),
         HttpApiSchema.asNoContent({ decode: () => new PackageNotFound() }),
       ),
+    }),
+  )
+  .add(
+    // A big file: sent as it is read, never held whole. As a payload, `maxBytes` caps it.
+    HttpApiEndpoint.get("downloadArchive", "/packages/:name/archive", {
+      params: { name: Schema.String },
+      success: HttpApiSchema.StreamUint8Array(),
     }),
   )
   .add(
@@ -1642,14 +1651,18 @@ use std::time::Duration;
 use rsfx::http::http::HeaderValue;
 use rsfx::http::http::header::USER_AGENT;
 use rsfx::http::{HttpClient, HttpServer, RetryTransient, WithRateLimiter};
-use rsfx::http_api::{ClientError, HttpApiBuilder, HttpApiClient, Json, ServerRequest};
+use rsfx::http_api::{
+    Body, ByteStream, ClientError, HttpApiBuilder, HttpApiClient, Json, ServerRequest,
+};
 use rsfx::import;
 use rsfx::persistence::RateLimiter;
 use rsfx::schedule::Schedule;
 
 import!({ CatalogApi, Package, PackageNotFound } from "@acme/contracts/catalog");
 
-use catalog_api::packages::{GetPackage, GetPackageParams, Search, SearchQuery};
+use catalog_api::packages::{
+    DownloadArchive, DownloadArchiveParams, GetPackage, GetPackageParams, Search, SearchQuery,
+};
 
 fn packages() -> Vec<Package> {
     vec![Package {
@@ -1669,6 +1682,10 @@ async fn serve(server: HttpServer) -> std::io::Result<()> {
                 found.map(Json).ok_or(PackageNotFound {})
             },
         )
+        // A `StreamUint8Array` is a `Body`: a file would go out with `Body::stream`, chunk by chunk.
+        .handle(DownloadArchive, |_| async move {
+            Ok(ByteStream(Body::full("archive bytes")))
+        })
         .handle(Search, |request: ServerRequest<Search>| async move {
             let SearchQuery { q, limit } = request.query;
             let mut found: Vec<Package> = packages()
@@ -1733,6 +1750,20 @@ async fn main() -> std::io::Result<()> {
         missing,
         Err(ClientError::Failure(PackageNotFound {}))
     ));
+    // The client hands back the `Body` as it arrives; `chunk` reads it a piece at a time.
+    let params = DownloadArchiveParams {
+        name: "rsfx".into(),
+    };
+    let mut archive = client
+        .packages
+        .download_archive(params)
+        .await
+        .expect("found");
+    let mut size = 0;
+    while let Some(chunk) = archive.chunk().await {
+        size += chunk.expect("read").len();
+    }
+    assert_eq!(size, "archive bytes".len());
     let query = SearchQuery {
         q: "rs".into(),
         limit: Some(10),

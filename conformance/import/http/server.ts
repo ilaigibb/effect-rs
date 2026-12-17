@@ -44,6 +44,7 @@ const ItemsLive = HttpApiBuilder.group(ShopApi, "items", (handlers) =>
     .handle("removeItem", ({ params }) =>
       params.id === "1" ? Effect.void : Effect.fail(new HttpApiError.NotFound()),
     )
+    .handle("receipt", ({ payload }) => Effect.succeed(payload))
     .handle("search", ({ payload }) => Effect.succeed({ [payload.q]: payload.page ?? 1 })),
 );
 

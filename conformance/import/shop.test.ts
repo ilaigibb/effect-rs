@@ -5,7 +5,7 @@
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { Cause, Effect, Exit, Option } from "effect";
+import { Cause, Effect, Exit, Option, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -68,6 +68,7 @@ const expected = [
   { error: { _tag: "ItemNotFound" } },
   { ok: null },
   { error: { _tag: "NotFound" } },
+  { ok: "paid" },
   { ok: { "a b&c": 2 } },
   { ok: "ok" },
 ];
@@ -101,6 +102,9 @@ describe.each(["effect", "rust"] as const)("%s server", (name) => {
           items.buy({ params: { id: "7" }, payload: { quantity: 1 } }),
           items.removeItem({ params: { id: "1" } }),
           items.removeItem({ params: { id: "5" } }),
+          items
+            .receipt({ params: { id: 1 }, payload: Stream.make(new TextEncoder().encode("paid")) })
+            .pipe(Effect.flatMap((body) => Stream.mkString(Stream.decodeText(body)))),
           items.search({ payload: { q: "a b&c", page: 2 } }),
           client.health(),
         ];

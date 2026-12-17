@@ -86,6 +86,7 @@ const MiscLive = HttpApiBuilder.group(Api, "misc", (handlers) =>
     })
     .handle("text", ({ payload }) => Effect.succeed(`echo:${payload}`))
     .handle("bytes", ({ payload }) => Effect.succeed(Uint8Array.from(payload).reverse()))
+    .handle("stream", ({ payload }) => Effect.succeed(payload))
     .handle("form", ({ payload }) => Effect.succeed(payload))
     .handle("multi", ({ payload }) => Effect.succeed(payload))
     .handle("search", ({ payload }) => Effect.succeed(payload))

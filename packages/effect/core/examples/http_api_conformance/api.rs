@@ -7,9 +7,9 @@ use rsfx::http_api::http_api_error::{
     UnauthorizedNoContent,
 };
 use rsfx::http_api::{
-    Accepted, ApiKeyLocation, Binary, Created, Form, HttpApi, HttpApiEndpoint, HttpApiError,
-    HttpApiGroup, HttpApiMiddleware, HttpApiSecurity, Json, Method, Ndjson, Payload, PayloadSource,
-    Sse, Success, Text, endpoint,
+    Accepted, ApiKeyLocation, Binary, ByteStream, Created, Form, HttpApi, HttpApiEndpoint,
+    HttpApiError, HttpApiGroup, HttpApiMiddleware, HttpApiSecurity, Json, Method, Ndjson, Payload,
+    PayloadSource, Sse, Success, Text, endpoint,
 };
 use rsfx::http_api::{EncodedPayload, EndpointError, StatusCode};
 use rsfx::schema::Schema;
@@ -326,6 +326,7 @@ endpoints! {
     Builtin = GET "/misc/builtin/:kind" as "builtin" { Kind, (), (), () => (), BuiltinError }
     EchoText = POST "/misc/text" as "text" { (), (), (), Text => Text, Infallible }
     EchoBytes = POST "/misc/bytes" as "bytes" { (), (), (), Binary => Binary, Infallible }
+    EchoStream = POST "/misc/stream" as "stream" { (), (), (), ByteStream<200, 16> => ByteStream, Infallible }
     EchoForm = POST "/misc/form" as "form" { (), (), (), Form<FormData> => Json<FormData>, Infallible }
     Multi = POST "/misc/multi" as "multi" { (), (), (), MultiPayload => Json<MultiPayload>, Infallible }
     SearchEndpoint = GET "/misc/search" as "search" { (), (), (), Form<Search> => Json<Search>, Infallible }
@@ -379,6 +380,7 @@ pub fn api() -> HttpApi {
                 .add(endpoint::<Builtin>())
                 .add(endpoint::<EchoText>())
                 .add(endpoint::<EchoBytes>())
+                .add(endpoint::<EchoStream>())
                 .add(endpoint::<EchoForm>())
                 .add(endpoint::<Multi>())
                 .add(endpoint::<SearchEndpoint>())

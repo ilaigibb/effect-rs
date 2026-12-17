@@ -195,6 +195,18 @@ describe.each(["effect", "rust"] as const)("HttpApiClient against %s", (name) =>
     });
   });
 
+  test("a byte stream both ways", async () => {
+    const echoed = await withClient(name, (c) =>
+      c.misc
+        .stream({ payload: Stream.make(new Uint8Array([1, 2]), new Uint8Array([3])) })
+        .pipe(
+          Effect.flatMap(Stream.runCollect),
+          Effect.map((chunks) => chunks.flatMap((chunk) => Array.from(chunk))),
+        ),
+    );
+    expect(echoed).toEqual({ ok: [1, 2, 3] });
+  });
+
   test("wildcard, static and raw routes on one path", async () => {
     // Effect's client leaves the `*` in the path, so the wildcard matches the literal "*".
     expect(await withClient(name, (c) => c.misc.files({ params: { "*": "a/b.txt" } }))).toEqual({

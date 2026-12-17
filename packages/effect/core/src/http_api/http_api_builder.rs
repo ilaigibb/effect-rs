@@ -4,7 +4,8 @@
 //!
 //! A request answers as Effect's does: no route is an empty 404; then middleware (last added
 //! first); then params, headers, query and payload decode in that order, and a failure is an
-//! empty 400 (an unsupported content type is a 415 with a text body); then the handler. A typed
+//! empty 400 (an unsupported content type is a 415 with a text body, and a streamed payload
+//! whose `content-length` is past its limit an empty 413); then the handler. A typed
 //! error answers with its own response, and a panic or an encoding failure with an empty 500.
 
 use std::any::TypeId;
@@ -16,9 +17,9 @@ use std::sync::Arc;
 
 use crate::http::find_my_way::{self, Router};
 use crate::http::{Body, Handler, empty_response};
-use http::header::CONTENT_TYPE;
+use http::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE};
 use http::request::Parts;
-use http::{Method, Request, Response, StatusCode};
+use http::{HeaderValue, Method, Request, Response, StatusCode};
 
 use crate::http_api::http_api::{HttpApi, MiddlewareDecl};
 use crate::http_api::http_api_endpoint::{HttpApiEndpoint, RawRequest, ServerRequest};
@@ -349,7 +350,20 @@ async fn decode_payload<P: Payload>(
             format!("Unsupported content-type: {content_type}"),
         ));
     }
-    let source = if with_body {
+    let source = if let (true, Some(max_bytes)) = (with_body, P::streams()) {
+        let length = parts
+            .headers
+            .get(CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
+        if length.is_some_and(|length| length > max_bytes) {
+            let mut response = empty_response(StatusCode::PAYLOAD_TOO_LARGE);
+            response
+                .headers_mut()
+                .insert(CONNECTION, HeaderValue::from_static("close"));
+            return Err(response);
+        }
+        PayloadSource::Stream(body)
+    } else if with_body {
         let bytes = body
             .bytes()
             .await

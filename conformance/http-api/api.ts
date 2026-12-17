@@ -127,6 +127,10 @@ export class MiscGroup extends HttpApiGroup.make("misc")
       payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
       success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
     }),
+    HttpApiEndpoint.post("stream", "/stream", {
+      payload: HttpApiSchema.StreamUint8Array({ maxBytes: 16 }),
+      success: HttpApiSchema.StreamUint8Array(),
+    }),
     HttpApiEndpoint.post("form", "/form", {
       payload: FormData.pipe(HttpApiSchema.asFormUrlEncoded()),
       success: FormData,
