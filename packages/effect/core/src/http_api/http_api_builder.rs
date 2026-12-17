@@ -6,8 +6,9 @@
 //! first); then params, headers, query and payload decode in that order, and a failure is an
 //! empty 400 (an unsupported content type is a 415 with a text body); then the handler. A typed
 //! error answers with its own response, and a panic or an encoding failure with an empty 500.
-//! A streamed payload past its limit, by `content-length` or as the handler reads it, is an
-//! empty 413 whatever the handler returns.
+//! A streamed payload past its limit is an empty 413, by `content-length` or when the handler
+//! reads past it before answering. A response that reads the payload itself, already sent, fails
+//! mid-stream instead, as in Effect.
 
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -95,8 +96,10 @@ impl HttpApiBuilder {
                     parts,
                 })
                 .await;
+                // Effect answers this 413 from the failure the handler returns, without closing
+                // the connection; only a `content-length` past the limit closes it.
                 if tripped.is_some_and(|tripped| tripped.load(Ordering::Relaxed)) {
-                    return payload_too_large();
+                    return empty_response(StatusCode::PAYLOAD_TOO_LARGE);
                 }
                 match result {
                     Ok(success) => success.into_response().unwrap_or_else(|error| {
@@ -395,7 +398,7 @@ async fn decode_payload<P: Payload>(
         .map_err(|_| empty_response(StatusCode::BAD_REQUEST))
 }
 
-/// Effect's answer to `HttpApiPayloadTooLarge`.
+/// Effect's answer to a `content-length` past a streamed payload's `maxBytes`.
 fn payload_too_large() -> Response<Body> {
     let mut response = empty_response(StatusCode::PAYLOAD_TOO_LARGE);
     response

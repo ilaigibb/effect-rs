@@ -103,6 +103,8 @@ export const send = (server: Server, req: ProbeRequest) =>
 					for (const [key, value] of Object.entries(res.headers)) {
 						responseHeaders[key] = Array.isArray(value) ? value.join(", ") : String(value);
 					}
+					// A keep-alive request would otherwise leave its socket open.
+					request.destroy();
 					resolve({
 						status: res.statusCode ?? 0,
 						headers: responseHeaders,

@@ -61,8 +61,9 @@ pub trait Payload: Sized + Send + 'static {
     fn content_types() -> &'static [&'static str];
 
     /// `Some(max_bytes)` for a payload read as it arrives: `decode` gets the body unread, and it
-    /// fails with [`PayloadTooLarge`] past `max_bytes`. Either way the request is answered with an
-    /// empty 413, whatever the handler returns. `None` reads the whole body first.
+    /// fails with [`PayloadTooLarge`] past `max_bytes`. A `content-length` past it, or a body that
+    /// trips it before the handler answers, is answered with an empty 413 whatever the handler
+    /// returns. `None` reads the whole body first.
     fn streams() -> Option<u64> {
         None
     }

@@ -1461,10 +1461,11 @@ or QUIC stream. An `RpcServer` serves over all of them at once.
 Rust serves it so Effect's `HttpApiClient` cannot tell it from `HttpApiBuilder`,
 and calls it, Effect's server included, as `HttpApiClient.make` does. A
 `StreamUint8Array` payload or success is a `Body` that is never held whole, for
-big files: the handler reads it as it arrives, and `maxBytes` caps it. An
-endpoint Rust cannot make yet (a stream of values, several successes, a
-response that is not JSON, a payload that is neither JSON nor a URL-encoded
-form, middleware) fails where it is named, and so does serving its API. To declare an
+big files: the handler reads it as it arrives, and a payload's `maxBytes` caps
+it. An endpoint Rust cannot make yet (a stream of values, several successes, a
+response that is neither JSON nor `StreamUint8Array`, a payload that is not
+JSON, a URL-encoded form or `StreamUint8Array`, middleware) fails where it is
+named, and so does serving its API. To declare an
 `HttpApi` in Rust instead, see the
 [conformance `HttpApi`](./packages/effect/core/examples/http_api_conformance/api.rs).
 
