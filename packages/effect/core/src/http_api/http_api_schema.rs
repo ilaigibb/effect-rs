@@ -11,6 +11,8 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
 use crate::http::{Body, BoxError, Bytes, url_params};
@@ -58,9 +60,9 @@ pub trait Payload: Sized + Send + 'static {
     /// payload, so the body is never read.
     fn content_types() -> &'static [&'static str];
 
-    /// `Some(max_bytes)` for a payload read as it arrives: `decode` gets the body unread, and a
-    /// request whose `content-length` is larger is answered with an empty 413. `None` reads the
-    /// whole body first.
+    /// `Some(max_bytes)` for a payload read as it arrives: `decode` gets the body unread, and it
+    /// fails with [`PayloadTooLarge`] past `max_bytes`. Either way the request is answered with an
+    /// empty 413, whatever the handler returns. `None` reads the whole body first.
     fn streams() -> Option<u64> {
         None
     }
@@ -350,19 +352,11 @@ impl<const MAX_BYTES: u64> Payload for ByteStream<200, MAX_BYTES> {
     }
 
     fn decode(_: &str, source: PayloadSource<'_>) -> Result<Self, String> {
-        let body = match source {
-            PayloadSource::Stream(body) => body,
-            PayloadSource::Body(bytes) => Body::full(bytes),
-            PayloadSource::Query(_) => return Err("a byte stream payload needs a body".into()),
-        };
-        if MAX_BYTES == u64::MAX {
-            return Ok(Self(body));
+        match source {
+            PayloadSource::Stream(body) => Ok(Self(body)),
+            PayloadSource::Body(bytes) => Ok(Self(Body::full(bytes))),
+            PayloadSource::Query(_) => Err("a byte stream payload needs a body".into()),
         }
-        Ok(Self(Body::stream(Limited {
-            body,
-            read: 0,
-            max_bytes: MAX_BYTES,
-        })))
     }
 
     fn encode(self, _: bool) -> Result<EncodedPayload, String> {
@@ -401,17 +395,33 @@ impl fmt::Display for PayloadTooLarge {
 
 impl std::error::Error for PayloadTooLarge {}
 
-/// A body that fails with [`PayloadTooLarge`] once it has carried more than its limit.
+/// `body`, failing once with [`PayloadTooLarge`] and then ending when it carries more than
+/// `max_bytes`, as Effect's `limitBytes`. The flag is set when it trips.
+pub(crate) fn limit_bytes(body: Body, max_bytes: u64) -> (Body, Arc<AtomicBool>) {
+    let tripped = Arc::new(AtomicBool::new(false));
+    let limited = Limited {
+        body,
+        read: 0,
+        max_bytes,
+        tripped: Arc::clone(&tripped),
+    };
+    (Body::stream(limited), tripped)
+}
+
 struct Limited {
     body: Body,
     read: u64,
     max_bytes: u64,
+    tripped: Arc<AtomicBool>,
 }
 
 impl Stream for Limited {
     type Item = Result<Bytes, BoxError>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.tripped.load(Ordering::Relaxed) {
+            return Poll::Ready(None);
+        }
         loop {
             let frame = match Pin::new(&mut self.body).poll_frame(cx) {
                 Poll::Pending => return Poll::Pending,
@@ -424,6 +434,7 @@ impl Stream for Limited {
             };
             self.read += data.len() as u64;
             if self.read > self.max_bytes {
+                self.tripped.store(true, Ordering::Relaxed);
                 let max_bytes = self.max_bytes;
                 return Poll::Ready(Some(Err(Box::new(PayloadTooLarge { max_bytes }))));
             }
@@ -715,5 +726,35 @@ impl<T> fmt::Debug for Ndjson<T> {
 impl<T, E> fmt::Debug for Sse<T, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Sse(..)")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Chunks(Vec<&'static str>);
+
+    impl Stream for Chunks {
+        type Item = Result<Bytes, BoxError>;
+
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Ready((!self.0.is_empty()).then(|| Ok(Bytes::from(self.0.remove(0)))))
+        }
+    }
+
+    async fn next(body: &mut Body) -> Option<Result<http_body::Frame<Bytes>, BoxError>> {
+        std::future::poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx)).await
+    }
+
+    #[tokio::test]
+    async fn a_limited_body_ends_after_its_one_error() {
+        let chunks = Chunks(vec!["abcd", "efgh", "ijkl"]);
+        let (mut body, tripped) = limit_bytes(Body::stream(chunks), 6);
+        assert!(next(&mut body).await.unwrap().is_ok());
+        let error = next(&mut body).await.unwrap().unwrap_err();
+        assert!(error.to_string().contains("larger than 6 bytes"));
+        assert!(tripped.load(Ordering::Relaxed));
+        assert!(next(&mut body).await.is_none());
     }
 }

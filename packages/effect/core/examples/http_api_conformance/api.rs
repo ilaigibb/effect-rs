@@ -327,6 +327,7 @@ endpoints! {
     EchoText = POST "/misc/text" as "text" { (), (), (), Text => Text, Infallible }
     EchoBytes = POST "/misc/bytes" as "bytes" { (), (), (), Binary => Binary, Infallible }
     EchoStream = POST "/misc/stream" as "stream" { (), (), (), ByteStream<200, 16> => ByteStream, Infallible }
+    StreamSize = POST "/misc/stream/size" as "streamSize" { (), (), (), ByteStream<200, 16> => Text, Infallible }
     EchoForm = POST "/misc/form" as "form" { (), (), (), Form<FormData> => Json<FormData>, Infallible }
     Multi = POST "/misc/multi" as "multi" { (), (), (), MultiPayload => Json<MultiPayload>, Infallible }
     SearchEndpoint = GET "/misc/search" as "search" { (), (), (), Form<Search> => Json<Search>, Infallible }
@@ -381,6 +382,7 @@ pub fn api() -> HttpApi {
                 .add(endpoint::<EchoText>())
                 .add(endpoint::<EchoBytes>())
                 .add(endpoint::<EchoStream>())
+                .add(endpoint::<StreamSize>())
                 .add(endpoint::<EchoForm>())
                 .add(endpoint::<Multi>())
                 .add(endpoint::<SearchEndpoint>())
