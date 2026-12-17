@@ -36,7 +36,10 @@ use crate::rpc::{
 use crate::schema;
 
 /// The most values sent in one `Chunk`. Effect sends whatever its stream pulled at once;
-/// a Rust stream yields one value at a time, so we gather what is ready, up to this many.
+/// a Rust stream yields one value at a time, so we gather what is ready, up to this many. The
+/// last poll may start a value's work and leave it until the `Ack`, so a stream whose poll holds
+/// something, such as a database connection, must do that work in its own fiber, as
+/// [`Reactivity::stream`](crate::reactivity::Reactivity::stream) does.
 const MAX_CHUNK: usize = 4096;
 
 type BoxStream = Pin<Box<dyn Stream<Item = Result<Value, Failed>> + Send>>;

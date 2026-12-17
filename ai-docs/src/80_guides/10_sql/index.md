@@ -50,10 +50,12 @@ Watch a query with `sql.reactive(keys, query)`, Effect's `Reactivity` on the
 client. A write marks the keys it touched, with
 `sql.reactivity().mutation(keys, write)` or `.invalidate(keys)`, and every
 reactive query on any of those keys runs again. Inside `with_transaction`, the
-keys wait for the commit and a rollback drops them, as in Effect. The stream
-yields the result now, then a new result after each invalidation. Writes that
-land before the reader takes the next result are coalesced into one run, so a
-slow reader skips stale results but always gets the last. Served from a stream
+keys wait for the commit and a rollback drops them, as in Effect. Nothing runs
+until the stream is read; then it yields the result, and a new result after each
+invalidation. Each run happens in the stream's own fiber, as in Effect, so a
+reader that stops pulling never leaves a query holding the connection. A query
+that dies makes the reader die with its defect. Writes that land during a run
+become one more run after it, and results queue until read. Served from a stream
 RPC, it reaches a TypeScript screen as any stream does: the current value, then
 each change, and a fresh one on reconnect. Keys are strings: Effect's
 `{ users: [1] }` is `["users", "users:1"]`. Share one `Reactivity` between
