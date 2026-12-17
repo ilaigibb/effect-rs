@@ -1,7 +1,8 @@
 //! How payloads and successes travel, mirroring `effect/http-api/HttpApiSchema` encodings:
 //! [`Json`] (the default), [`Text`] (`asText`), [`Binary`] (`asUint8Array`), [`Form`]
 //! (`asFormUrlEncoded`, and every no-body payload), [`Empty`] (`Empty(status)`, `NoContent`,
-//! `Created`, `Accepted`), and the streams [`Ndjson`] (`StreamNdjson`) and [`Sse`] (`StreamSse`).
+//! `Created`, `Accepted`), and the streams [`ByteStream`] (`StreamUint8Array`), [`Ndjson`]
+//! (`StreamNdjson`) and [`Sse`] (`StreamSse`).
 //!
 //! The const parameter on a success type is its status, as `HttpApiSchema.status(...)` sets it.
 //! An endpoint with several successes or several payload encodings uses its own enum that
@@ -10,6 +11,8 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
 use crate::http::{Body, BoxError, Bytes, url_params};
@@ -32,9 +35,11 @@ pub const EVENT_STREAM: &str = "text/event-stream";
 
 pub type BoxStream<T> = Pin<Box<dyn Stream<Item = T> + Send>>;
 
-/// Where a payload is read from: the body, or the query string for methods without a body.
+/// Where a payload is read from: the whole body, the body unread for a payload that streams, or
+/// the query string for methods without a body.
 pub enum PayloadSource<'a> {
     Body(Bytes),
+    Stream(Body),
     Query(&'a [(String, String)]),
 }
 
@@ -43,7 +48,7 @@ pub enum EncodedPayload {
     None,
     Body {
         content_type: &'static str,
-        body: Bytes,
+        body: Body,
     },
     Query(Vec<(String, String)>),
 }
@@ -54,6 +59,14 @@ pub trait Payload: Sized + Send + 'static {
     /// a body always arrives as [`FORM_URLENCODED`] from the query string. Empty declares no
     /// payload, so the body is never read.
     fn content_types() -> &'static [&'static str];
+
+    /// `Some(max_bytes)` for a payload read as it arrives: `decode` gets the body unread, and it
+    /// fails with [`PayloadTooLarge`] past `max_bytes`. A `content-length` past it, or a body that
+    /// trips it before the handler answers, is answered with an empty 413 whatever the handler
+    /// returns. `None` reads the whole body first.
+    fn streams() -> Option<u64> {
+        None
+    }
 
     fn decode(content_type: &str, source: PayloadSource<'_>) -> Result<Self, String>;
 
@@ -163,7 +176,9 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Payload for Json<T> {
     fn decode(_: &str, source: PayloadSource<'_>) -> Result<Self, String> {
         match source {
             PayloadSource::Body(body) => decode_json(&body).map(Json),
-            PayloadSource::Query(_) => Err("a JSON payload needs a body".into()),
+            PayloadSource::Stream(_) | PayloadSource::Query(_) => {
+                Err("a JSON payload needs a body".into())
+            }
         }
     }
 
@@ -205,7 +220,9 @@ impl Payload for Text {
     fn decode(_: &str, source: PayloadSource<'_>) -> Result<Self, String> {
         match source {
             PayloadSource::Body(body) => Ok(Text(String::from_utf8_lossy(&body).into_owned())),
-            PayloadSource::Query(_) => Err("a text payload needs a body".into()),
+            PayloadSource::Stream(_) | PayloadSource::Query(_) => {
+                Err("a text payload needs a body".into())
+            }
         }
     }
 
@@ -245,14 +262,16 @@ impl Payload for Binary {
     fn decode(_: &str, source: PayloadSource<'_>) -> Result<Self, String> {
         match source {
             PayloadSource::Body(body) => Ok(Binary(body)),
-            PayloadSource::Query(_) => Err("a binary payload needs a body".into()),
+            PayloadSource::Stream(_) | PayloadSource::Query(_) => {
+                Err("a binary payload needs a body".into())
+            }
         }
     }
 
     fn encode(self, _: bool) -> Result<EncodedPayload, String> {
         Ok(EncodedPayload::Body {
             content_type: OCTET_STREAM,
-            body: self.0,
+            body: self.0.into(),
         })
     }
 }
@@ -289,6 +308,7 @@ impl<T: rsfx::schema::Schema + Serialize + DeserializeOwned + Send + 'static> Pa
                 &pairs[..]
             }
             PayloadSource::Query(query) => query,
+            PayloadSource::Stream(_) => return Err("a form payload is never streamed".into()),
         };
         string_tree::decode(pairs)
             .map(Form)
@@ -305,6 +325,122 @@ impl<T: rsfx::schema::Schema + Serialize + DeserializeOwned + Send + 'static> Pa
             content_type: FORM_URLENCODED,
             body: body.into(),
         })
+    }
+}
+
+/// A body sent and read as it arrives, never held whole: `HttpApiSchema.StreamUint8Array`, as
+/// `application/octet-stream`. As a payload, `MAX_BYTES` is Effect's `maxBytes` (`u64::MAX` for
+/// none): past it the body fails with [`PayloadTooLarge`]. As a success, `STATUS` is its status.
+pub struct ByteStream<const STATUS: u16 = 200, const MAX_BYTES: u64 = { u64::MAX }>(pub Body);
+
+impl<const STATUS: u16, const MAX_BYTES: u64> ByteStream<STATUS, MAX_BYTES> {
+    pub fn new<S, E>(stream: S) -> Self
+    where
+        S: Stream<Item = Result<Bytes, E>> + Send + 'static,
+        E: Into<BoxError>,
+    {
+        Self(Body::stream(stream))
+    }
+}
+
+impl<const MAX_BYTES: u64> Payload for ByteStream<200, MAX_BYTES> {
+    fn content_types() -> &'static [&'static str] {
+        &[OCTET_STREAM]
+    }
+
+    fn streams() -> Option<u64> {
+        Some(MAX_BYTES)
+    }
+
+    fn decode(_: &str, source: PayloadSource<'_>) -> Result<Self, String> {
+        match source {
+            PayloadSource::Stream(body) => Ok(Self(body)),
+            PayloadSource::Body(bytes) => Ok(Self(Body::full(bytes))),
+            PayloadSource::Query(_) => Err("a byte stream payload needs a body".into()),
+        }
+    }
+
+    fn encode(self, _: bool) -> Result<EncodedPayload, String> {
+        Ok(EncodedPayload::Body {
+            content_type: OCTET_STREAM,
+            body: self.0,
+        })
+    }
+}
+
+impl<const STATUS: u16, const MAX_BYTES: u64> Success for ByteStream<STATUS, MAX_BYTES> {
+    fn into_response(self) -> Result<Response<Body>, String> {
+        Ok(response(STATUS, Some(OCTET_STREAM), self.0))
+    }
+
+    fn accepts(status: StatusCode) -> bool {
+        status.as_u16() == STATUS
+    }
+
+    async fn from_response(response: Response<Body>) -> Result<Self, String> {
+        Ok(Self(response.into_body()))
+    }
+}
+
+/// A streamed payload went past its `maxBytes`: Effect's `HttpApiPayloadTooLarge`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PayloadTooLarge {
+    pub max_bytes: u64,
+}
+
+impl fmt::Display for PayloadTooLarge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the payload is larger than {} bytes", self.max_bytes)
+    }
+}
+
+impl std::error::Error for PayloadTooLarge {}
+
+/// `body`, failing once with [`PayloadTooLarge`] and then ending when it carries more than
+/// `max_bytes`, as Effect's `limitBytes`. The flag is set when it trips.
+pub(crate) fn limit_bytes(body: Body, max_bytes: u64) -> (Body, Arc<AtomicBool>) {
+    let tripped = Arc::new(AtomicBool::new(false));
+    let limited = Limited {
+        body,
+        read: 0,
+        max_bytes,
+        tripped: Arc::clone(&tripped),
+    };
+    (Body::stream(limited), tripped)
+}
+
+struct Limited {
+    body: Body,
+    read: u64,
+    max_bytes: u64,
+    tripped: Arc<AtomicBool>,
+}
+
+impl Stream for Limited {
+    type Item = Result<Bytes, BoxError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.tripped.load(Ordering::Relaxed) {
+            return Poll::Ready(None);
+        }
+        loop {
+            let frame = match Pin::new(&mut self.body).poll_frame(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Ready(Some(Err(error))) => return Poll::Ready(Some(Err(error))),
+                Poll::Ready(Some(Ok(frame))) => frame,
+            };
+            let Ok(data) = frame.into_data() else {
+                continue;
+            };
+            self.read += data.len() as u64;
+            if self.read > self.max_bytes {
+                self.tripped.store(true, Ordering::Relaxed);
+                let max_bytes = self.max_bytes;
+                return Poll::Ready(Some(Err(Box::new(PayloadTooLarge { max_bytes }))));
+            }
+            return Poll::Ready(Some(Ok(data)));
+        }
     }
 }
 
@@ -576,6 +712,12 @@ impl<S: Stream + ?Sized, F: FnMut(S::Item) -> U + Unpin, U> Stream for MapStream
     }
 }
 
+impl<const STATUS: u16, const MAX_BYTES: u64> fmt::Debug for ByteStream<STATUS, MAX_BYTES> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ByteStream(..)")
+    }
+}
+
 impl<T> fmt::Debug for Ndjson<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Ndjson(..)")
@@ -585,5 +727,35 @@ impl<T> fmt::Debug for Ndjson<T> {
 impl<T, E> fmt::Debug for Sse<T, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Sse(..)")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Chunks(Vec<&'static str>);
+
+    impl Stream for Chunks {
+        type Item = Result<Bytes, BoxError>;
+
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Ready((!self.0.is_empty()).then(|| Ok(Bytes::from(self.0.remove(0)))))
+        }
+    }
+
+    async fn next(body: &mut Body) -> Option<Result<http_body::Frame<Bytes>, BoxError>> {
+        std::future::poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx)).await
+    }
+
+    #[tokio::test]
+    async fn a_limited_body_ends_after_its_one_error() {
+        let chunks = Chunks(vec!["abcd", "efgh", "ijkl"]);
+        let (mut body, tripped) = limit_bytes(Body::stream(chunks), 6);
+        assert!(next(&mut body).await.unwrap().is_ok());
+        let error = next(&mut body).await.unwrap().unwrap_err();
+        assert!(error.to_string().contains("larger than 6 bytes"));
+        assert!(tripped.load(Ordering::Relaxed));
+        assert!(next(&mut body).await.is_none());
     }
 }

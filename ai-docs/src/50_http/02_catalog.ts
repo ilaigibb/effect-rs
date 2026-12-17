@@ -3,7 +3,7 @@
  *
  * An `HttpApi` crosses like an RPC group: export it from the contracts package and `import!` it.
  * Rust serves it and calls it on Effect's wire: path params, query and headers as Effect's string
- * tree, JSON or URL-encoded payloads, and each declared error at its status.
+ * tree, JSON or URL-encoded payloads, byte streams, and each declared error at its status.
  */
 import { Schema } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
@@ -28,6 +28,13 @@ const Packages = HttpApiGroup.make("packages")
         HttpApiSchema.status(404),
         HttpApiSchema.asNoContent({ decode: () => new PackageNotFound() }),
       ),
+    }),
+  )
+  .add(
+    // A big file: sent as it is read, never held whole. As a payload, `maxBytes` caps it.
+    HttpApiEndpoint.get("downloadArchive", "/packages/:name/archive", {
+      params: { name: Schema.String },
+      success: HttpApiSchema.StreamUint8Array(),
     }),
   )
   .add(

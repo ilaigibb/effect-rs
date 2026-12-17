@@ -1,8 +1,63 @@
 [
-  { "name": "ndjson", "method": "GET", "path": "/misc/ndjson?count=3" },
-  { "name": "ndjson empty", "method": "GET", "path": "/misc/ndjson?count=0" },
-  { "name": "ndjson bad query", "method": "GET", "path": "/misc/ndjson" },
-  { "name": "sse", "method": "GET", "path": "/misc/sse?count=2" },
-  { "name": "sse empty", "method": "GET", "path": "/misc/sse?count=0" },
-  { "name": "sse failing stream", "method": "GET", "path": "/misc/sse-fail" }
+	{ "name": "ndjson", "method": "GET", "path": "/misc/ndjson?count=3" },
+	{ "name": "ndjson empty", "method": "GET", "path": "/misc/ndjson?count=0" },
+	{ "name": "ndjson bad query", "method": "GET", "path": "/misc/ndjson" },
+	{ "name": "sse", "method": "GET", "path": "/misc/sse?count=2" },
+	{ "name": "sse empty", "method": "GET", "path": "/misc/sse?count=0" },
+	{ "name": "sse failing stream", "method": "GET", "path": "/misc/sse-fail" },
+	{
+		"name": "byte stream",
+		"method": "POST",
+		"path": "/misc/stream",
+		"headers": { "content-type": "application/octet-stream" },
+		"body": "abc",
+		"rawBody": true
+	},
+	{
+		"name": "byte stream empty",
+		"method": "POST",
+		"path": "/misc/stream",
+		"headers": { "content-type": "application/octet-stream" },
+		"body": "",
+		"rawBody": true
+	},
+	{
+		"name": "byte stream at maxBytes",
+		"method": "POST",
+		"path": "/misc/stream",
+		"headers": { "content-type": "application/octet-stream" },
+		"body": "0123456789abcdef",
+		"rawBody": true
+	},
+	{
+		"name": "byte stream past maxBytes",
+		"method": "POST",
+		"path": "/misc/stream",
+		"headers": { "content-type": "application/octet-stream" },
+		"body": "0123456789abcdefg"
+	},
+	{
+		"name": "chunked byte stream read whole at maxBytes",
+		"method": "POST",
+		"path": "/misc/stream/size",
+		"headers": { "content-type": "application/octet-stream" },
+		"body": "0123456789abcdef",
+		"chunked": true,
+		"rawBody": true
+	},
+	{
+		"name": "chunked byte stream read whole past maxBytes",
+		"method": "POST",
+		"path": "/misc/stream/size",
+		"headers": { "content-type": "application/octet-stream" },
+		"body": "0123456789abcdefg",
+		"chunked": true
+	},
+	{
+		"name": "byte stream wrong content-type",
+		"method": "POST",
+		"path": "/misc/stream",
+		"headers": { "content-type": "text/plain" },
+		"body": "abc"
+	}
 ]

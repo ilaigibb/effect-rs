@@ -20,8 +20,8 @@ use futures_core::Stream;
 use rsfx::http_api::http::{HeaderName, HeaderValue};
 use rsfx::http_api::http_api_error::{Forbidden, Unauthorized};
 use rsfx::http_api::{
-    Binary, ClientError, Form, HttpApiClient, Json, Ndjson, Request, Sse, StatusCode,
-    StreamFailure, Text,
+    Binary, ByteStream, Bytes, ClientError, Form, HttpApiClient, Json, Ndjson, Request, Sse,
+    StatusCode, StreamFailure, Text,
 };
 
 /// The Effect server, killed on drop.
@@ -302,6 +302,42 @@ async fn errors_and_payloads() {
             flag: true
         }
     );
+}
+
+/// Chunks sent through a channel, so a test decides when each one goes.
+struct Chunks(tokio::sync::mpsc::Receiver<Bytes>);
+
+impl Stream for Chunks {
+    type Item = Result<Bytes, std::convert::Infallible>;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        self.0.poll_recv(cx).map(|chunk| chunk.map(Ok))
+    }
+}
+
+async fn within<F: std::future::Future>(future: F) -> F::Output {
+    tokio::time::timeout(std::time::Duration::from_secs(10), future)
+        .await
+        .expect("timed out")
+}
+
+#[tokio::test]
+async fn byte_streams() {
+    let server = EffectServer::start();
+    let client = server.client();
+    let (send, chunks) = tokio::sync::mpsc::channel(1);
+    send.send(Bytes::from_static(b"first")).await.unwrap();
+    let request = Request::new((), (), (), ByteStream::new(Chunks(chunks)));
+    // The echo answers, and sends the first chunk back, while the request is still open.
+    let ByteStream(mut body) = within(client.call(EchoStream, request)).await.unwrap();
+    let first = within(body.chunk()).await.unwrap().unwrap();
+    assert_eq!(first, "first");
+    send.send(Bytes::from_static(b"second")).await.unwrap();
+    drop(send);
+    assert_eq!(body.bytes().await.unwrap(), "second");
 }
 
 #[tokio::test]

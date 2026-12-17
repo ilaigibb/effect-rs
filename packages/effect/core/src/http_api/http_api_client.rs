@@ -129,7 +129,7 @@ impl HttpApiClient {
         };
         let (content_type, body) = match payload {
             EncodedPayload::None => (None, Body::empty()),
-            EncodedPayload::Body { content_type, body } => (Some(content_type), Body::full(body)),
+            EncodedPayload::Body { content_type, body } => (Some(content_type), body),
             EncodedPayload::Query(pairs) => {
                 query.extend(pairs);
                 (None, Body::empty())

@@ -72,6 +72,13 @@ const Items = HttpApiGroup.make("items")
     }),
   )
   .add(
+    HttpApiEndpoint.post("receipt", "/items/:id/receipt", {
+      params: { id: Schema.Int },
+      payload: HttpApiSchema.StreamUint8Array({ maxBytes: 64 }),
+      success: HttpApiSchema.StreamUint8Array(),
+    }),
+  )
+  .add(
     HttpApiEndpoint.get("search", "/search", {
       payload: { q: Schema.String, page: Schema.optionalKey(Schema.Int) },
       success: Schema.Record(Schema.String, Schema.Int),

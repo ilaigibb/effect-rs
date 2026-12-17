@@ -18,8 +18,8 @@ use serde_json::Value;
 
 use crate::resolve::ImportTarget;
 use crate::world::{
-    EndpointItem, Export, GroupItem, ItemKind, MemberItem, RpcItem, Unsupported, WorkflowItem,
-    World,
+    EndpointItem, Export, GroupItem, ItemKind, MemberItem, PayloadItem, RpcItem, Unsupported,
+    WorkflowItem, World,
 };
 use crate::{Config, Crate, Import};
 
@@ -2108,7 +2108,7 @@ fn endpoint_parts(endpoint: &EndpointItem) -> [(&'static str, Option<usize>); 6]
             endpoint
                 .payload
                 .as_ref()
-                .map(|payload| payload.representation),
+                .and_then(PayloadItem::representation),
         ),
         ("Success", endpoint.success.representation),
         ("Error", endpoint.error),
@@ -2291,12 +2291,26 @@ fn endpoint_module(
     for (endpoint, ty, [params, query, headers, payload, success, error]) in usable {
         let part = |at: Option<usize>| at.map_or("()".to_string(), |at| types[at].clone());
         let payload_type = match (&endpoint.payload, payload) {
-            (Some(item), Some(at)) if item.form => format!("{api}::Form<{}>", types[at]),
+            (Some(PayloadItem::Form { .. }), Some(at)) => format!("{api}::Form<{}>", types[at]),
+            (Some(PayloadItem::Stream { max_bytes: None }), _) => format!("{api}::ByteStream"),
+            (
+                Some(PayloadItem::Stream {
+                    max_bytes: Some(max),
+                }),
+                _,
+            ) => {
+                format!("{api}::ByteStream<200, {max}>")
+            }
             (_, Some(at)) => format!("{api}::Json<{}>", types[at]),
             _ => "()".to_string(),
         };
         let status = endpoint.success.status;
         let (success_type, returned, unwrap) = match success {
+            _ if endpoint.success.stream => (
+                format!("{api}::ByteStream<{status}>"),
+                format!("{api}::Body"),
+                format!(".map(|{api}::ByteStream(body)| body)"),
+            ),
             Some(_) => (
                 format!("{api}::Json<{ty}Success, {status}>"),
                 format!("{ty}Success"),
@@ -2370,16 +2384,17 @@ fn endpoint_module(
                 None => request.push("()".to_string()),
             }
         }
-        match payload {
-            Some(at) => {
-                arguments.push(format!("payload: {}", types[at]));
-                let wrapper = match endpoint.payload.as_ref().is_some_and(|item| item.form) {
-                    true => "Form",
-                    false => "Json",
-                };
-                request.push(format!("{api}::{wrapper}(payload)"));
-            }
-            None => request.push("()".to_string()),
+        let (argument, wrapper) = match (&endpoint.payload, payload) {
+            (Some(PayloadItem::Stream { .. }), _) => (format!("{api}::Body"), "ByteStream"),
+            (Some(PayloadItem::Form { .. }), Some(at)) => (types[at].clone(), "Form"),
+            (_, Some(at)) => (types[at].clone(), "Json"),
+            _ => (String::new(), ""),
+        };
+        if wrapper.is_empty() {
+            request.push("()".to_string());
+        } else {
+            arguments.push(format!("payload: {argument}"));
+            request.push(format!("{api}::{wrapper}(payload)"));
         }
         let _ = write!(
             methods,

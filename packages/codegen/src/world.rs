@@ -136,17 +136,37 @@ pub struct EndpointItem {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PayloadItem {
-    /// URL-encoded, else JSON.
-    pub form: bool,
-    pub representation: usize,
+#[serde(tag = "encoding", rename_all = "camelCase")]
+pub enum PayloadItem {
+    Json {
+        representation: usize,
+    },
+    Form {
+        representation: usize,
+    },
+    /// `StreamUint8Array`, read as it arrives.
+    #[serde(rename_all = "camelCase")]
+    Stream {
+        max_bytes: Option<u64>,
+    },
+}
+
+impl PayloadItem {
+    pub fn representation(&self) -> Option<usize> {
+        match self {
+            Self::Json { representation } | Self::Form { representation } => Some(*representation),
+            Self::Stream { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SuccessItem {
     pub status: u16,
-    /// `None` for a success with no body.
+    /// `None` for a success with no body or a stream.
     pub representation: Option<usize>,
+    /// `StreamUint8Array`, sent as it is made.
+    pub stream: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -8,8 +8,8 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { build } from "esbuild";
-import { Predicate, Schema, SchemaAST, SchemaRepresentation } from "effect";
-import type { HttpApi, HttpApiEndpoint } from "effect/http-api";
+import { ByteSize, Predicate, Schema, SchemaAST, SchemaRepresentation } from "effect";
+import type { HttpApi, HttpApiEndpoint, HttpApiSchema } from "effect/http-api";
 import { RpcMiddleware, RpcSchema, type Rpc, type RpcGroup } from "effect/rpc";
 import type { Workflow } from "effect/workflow";
 import { isConstant, wireForm } from "./document.ts";
@@ -80,6 +80,7 @@ export interface GroupItem {
 /**
  * One endpoint, as Effect's client and server encode it. Each part is the representation of the
  * schema it was declared with, before Effect wraps it for the string tree or JSON, or null for none.
+ * A payload or success declared `StreamUint8Array` has none: it is a stream of bytes.
  * `errors` holds each declared error's status, `_tag` and, for one the server sends as an empty
  * body, the JSON it decodes from that body. An endpoint Rust cannot make has only its `problem`.
  */
@@ -90,11 +91,24 @@ export interface EndpointItem {
   readonly params: number | null;
   readonly query: number | null;
   readonly headers: number | null;
-  readonly payload: { readonly form: boolean; readonly representation: number } | null;
-  readonly success: { readonly status: number; readonly representation: number | null };
+  readonly payload:
+    | { readonly encoding: "json" | "form"; readonly representation: number }
+    | StreamPayload
+    | null;
+  readonly success: {
+    readonly status: number;
+    readonly representation: number | null;
+    readonly stream: boolean;
+  };
   readonly error: number | null;
   readonly errors: ReadonlyArray<ErrorCaseItem>;
   readonly problem?: string;
+}
+
+/** A `StreamUint8Array` payload, with its `maxBytes`. */
+export interface StreamPayload {
+  readonly encoding: "stream";
+  readonly maxBytes: number | null;
 }
 
 export interface ErrorCaseItem {
@@ -378,11 +392,16 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
             params: at(own.params),
             query: at(own.query),
             headers: at(own.headers),
-            payload: own.payload && {
-              form: own.payload.form,
-              representation: part(own.payload.ast),
+            payload:
+              own.payload &&
+              (own.payload.encoding === "stream"
+                ? own.payload
+                : { encoding: own.payload.encoding, representation: part(own.payload.ast) }),
+            success: {
+              status: own.success.status,
+              representation: at(own.success.ast),
+              stream: own.success.stream,
             },
-            success: { status: own.success.status, representation: at(own.success.ast) },
             error: own.errors.length === 0 ? null : part(unionOf(own.errors)),
             errors: own.cases,
           };
@@ -473,6 +492,7 @@ type HttpApiModule = typeof import("effect/http-api");
 // Effect 4.2.0 marks these `@internal`, so its published types leave them out.
 type HttpApiSchemaHelpers = HttpApiModule["HttpApiSchema"] & {
   isStreamSchema(value: unknown): boolean;
+  isStreamUint8Array(value: unknown): value is HttpApiSchema.StreamUint8Array;
   isUpgrade(value: unknown): boolean;
   getStatusSuccessSchema(schema: Schema.Top): number;
   getStatusErrorSchema(schema: Schema.Top): number;
@@ -482,8 +502,15 @@ interface EndpointParts {
   readonly params: SchemaAST.AST | null;
   readonly query: SchemaAST.AST | null;
   readonly headers: SchemaAST.AST | null;
-  readonly payload: { readonly form: boolean; readonly ast: SchemaAST.AST } | null;
-  readonly success: { readonly status: number; readonly ast: SchemaAST.AST | null };
+  readonly payload:
+    | { readonly encoding: "json" | "form"; readonly ast: SchemaAST.AST }
+    | StreamPayload
+    | null;
+  readonly success: {
+    readonly status: number;
+    readonly ast: SchemaAST.AST | null;
+    readonly stream: boolean;
+  };
   /** Each declared error once, as the union the endpoint fails with. */
   readonly errors: ReadonlyArray<SchemaAST.AST>;
   readonly cases: ReadonlyArray<ErrorCaseItem>;
@@ -499,7 +526,7 @@ function emptyEndpoint(endpoint: HttpApiEndpoint.Top, problem: string): Endpoint
     query: null,
     headers: null,
     payload: null,
-    success: { status: 204, representation: null },
+    success: { status: 204, representation: null, stream: false },
     error: null,
     errors: [],
     problem,
@@ -533,31 +560,46 @@ function describeEndpoint(
   const successes = [...endpoint.success];
   if (successes.length > 1)
     return `endpoint ${name} declares several successes, and rsfx imports one. Fix: declare one success`;
-  let success: EndpointParts["success"] = { status: 204, ast: null };
+  const octetOnly = (schema: HttpApiSchema.StreamUint8Array) =>
+    schema.contentTypes.length === 1 && schema.contentType === OCTET_STREAM
+      ? undefined
+      : `endpoint ${name} streams bytes as \`${schema.contentTypes.join(", ")}\`, and rsfx sends and accepts \`${OCTET_STREAM}\` only. Fix: drop the \`contentType\` option`;
+  let success: EndpointParts["success"] = { status: 204, ast: null, stream: false };
   const declared = successes[0];
-  if (declared !== undefined) {
+  if (declared !== undefined && HttpApiSchema.isStreamUint8Array(declared)) {
+    const problem = octetOnly(declared);
+    if (problem) return problem;
+    success = { status: HttpApiSchema.getStatusSuccessSchema(declared), ast: null, stream: true };
+  } else if (declared !== undefined) {
     const schema = original(declared);
     if (special(declared) || special(schema))
-      return `endpoint ${name} answers with a stream, an upgrade or headers, which rsfx does not import yet. Fix: answer with one JSON schema`;
+      return `endpoint ${name} answers with a stream of values, an upgrade or headers, which rsfx does not import yet. Fix: answer with one JSON schema or \`StreamUint8Array\``;
     const status = HttpApiSchema.getStatusSuccessSchema(declared);
     const encoding = HttpApiSchema.getResponseEncodingSchema(declared)._tag;
-    if (HttpApiSchema.isNoContent(schema.ast)) success = { status, ast: null };
+    if (HttpApiSchema.isNoContent(schema.ast)) success = { status, ast: null, stream: false };
     else if (encoding !== "Json")
-      return `endpoint ${name} answers as ${encoding}, and rsfx imports JSON successes only. Fix: answer with JSON`;
-    else success = { status, ast: schema.ast };
+      return `endpoint ${name} answers as ${encoding}, and rsfx imports JSON successes and \`StreamUint8Array\` only. Fix: answer with JSON`;
+    else success = { status, ast: schema.ast, stream: false };
   }
   const payloads = [...endpoint.payload.values()];
   const schemas = payloads.flatMap((payload) => payload.schemas);
+  const bytes = schemas.find(HttpApiSchema.isStreamUint8Array);
+  const bytesProblem = bytes && octetOnly(bytes);
+  if (bytesProblem) return bytesProblem;
   if (schemas.length > 1)
     return `endpoint ${name} takes several payloads, and rsfx imports one. Fix: declare one payload`;
   let payload: EndpointParts["payload"] = null;
-  if (schemas[0] !== undefined) {
+  if (bytes !== undefined) {
+    const maxBytes = bytes.maxBytes === undefined ? null : ByteSize.toNumberUnsafe(bytes.maxBytes);
+    payload = { encoding: "stream", maxBytes };
+  } else if (schemas[0] !== undefined) {
     const { _tag: encoding, contentType } = payloads[0]!.encoding;
     if (special(schemas[0]) || (encoding !== "Json" && encoding !== "FormUrlEncoded"))
-      return `endpoint ${name} takes a ${encoding} payload, and rsfx imports JSON and URL-encoded payloads only. Fix: take JSON`;
+      return `endpoint ${name} takes a ${encoding} payload, and rsfx imports JSON, URL-encoded and \`StreamUint8Array\` payloads only. Fix: take JSON`;
     if (contentType !== DEFAULT_CONTENT_TYPES[encoding])
       return `endpoint ${name} takes its payload as \`${contentType}\`, and rsfx sends and accepts \`${DEFAULT_CONTENT_TYPES[encoding]}\` only. Fix: drop the \`contentType\` option`;
-    payload = { form: encoding === "FormUrlEncoded", ast: original(schemas[0]).ast };
+    const form = encoding === "FormUrlEncoded";
+    payload = { encoding: form ? "form" : "json", ast: original(schemas[0]).ast };
   }
   const errors: Array<SchemaAST.AST> = [];
   const cases: Array<ErrorCaseItem> = [];
@@ -596,7 +638,7 @@ function describeEndpoint(
     params: endpoint.params && keepContent(original(endpoint.params).ast),
     query: endpoint.query && keepContent(original(endpoint.query).ast),
     headers: endpoint.headers && keepContent(original(endpoint.headers).ast),
-    payload: payload?.ast,
+    payload: payload?.encoding === "stream" ? undefined : payload?.ast,
     success: success.ast,
     error: errors.length === 0 ? undefined : unionOf(errors),
   };
@@ -636,6 +678,8 @@ function keepContent(ast: SchemaAST.AST): SchemaAST.AST {
     renamed.checks,
   );
 }
+
+const OCTET_STREAM = "application/octet-stream";
 
 const DEFAULT_CONTENT_TYPES = {
   Json: "application/json",

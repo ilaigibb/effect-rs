@@ -6,6 +6,9 @@
 //! first); then params, headers, query and payload decode in that order, and a failure is an
 //! empty 400 (an unsupported content type is a 415 with a text body); then the handler. A typed
 //! error answers with its own response, and a panic or an encoding failure with an empty 500.
+//! A streamed payload past its limit is an empty 413, by `content-length` or when the handler
+//! reads past it before answering. A response that reads the payload itself, already sent, fails
+//! mid-stream instead, as in Effect.
 
 use std::any::TypeId;
 use std::collections::HashMap;
@@ -13,19 +16,20 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::http::find_my_way::{self, Router};
 use crate::http::{Body, Handler, empty_response};
-use http::header::CONTENT_TYPE;
+use http::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE};
 use http::request::Parts;
-use http::{Method, Request, Response, StatusCode};
+use http::{HeaderValue, Method, Request, Response, StatusCode};
 
 use crate::http_api::http_api::{HttpApi, MiddlewareDecl};
 use crate::http_api::http_api_endpoint::{HttpApiEndpoint, RawRequest, ServerRequest};
 use crate::http_api::http_api_error::EndpointError;
 use crate::http_api::http_api_middleware::{HttpApiMiddleware, MiddlewareRequest};
 use crate::http_api::http_api_schema::{
-    FORM_URLENCODED, Payload, PayloadSource, Success, TEXT_PLAIN, response,
+    FORM_URLENCODED, Payload, PayloadSource, Success, TEXT_PLAIN, limit_bytes, response,
 };
 use crate::http_api::string_tree;
 
@@ -79,11 +83,25 @@ impl HttpApiBuilder {
                         Ok(decoded) => decoded,
                         Err(response) => return response,
                     };
-                let payload = match decode_payload::<E::Payload>(&parts, body, &raw_query).await {
-                    Ok(payload) => payload,
-                    Err(response) => return response,
-                };
-                match handler(ServerRequest { params, query, headers, payload, parts }).await {
+                let (payload, tripped) =
+                    match decode_payload::<E::Payload>(&parts, body, &raw_query).await {
+                        Ok(decoded) => decoded,
+                        Err(response) => return response,
+                    };
+                let result = handler(ServerRequest {
+                    params,
+                    query,
+                    headers,
+                    payload,
+                    parts,
+                })
+                .await;
+                // Effect answers this 413 from the failure the handler returns, without closing
+                // the connection; only a `content-length` past the limit closes it.
+                if tripped.is_some_and(|tripped| tripped.load(Ordering::Relaxed)) {
+                    return empty_response(StatusCode::PAYLOAD_TOO_LARGE);
+                }
+                match result {
                     Ok(success) => success.into_response().unwrap_or_else(|error| {
                         tracing::error!(endpoint = E::NAME, %error, "failed to encode the success response");
                         empty_response(StatusCode::INTERNAL_SERVER_ERROR)
@@ -318,14 +336,16 @@ fn normalize_media_type(content_type: &str) -> String {
     lower.split(';').next().unwrap_or("").trim().to_owned()
 }
 
+/// The payload, and for a limited stream the flag [`limit_bytes`] sets when the body runs past it.
 async fn decode_payload<P: Payload>(
     parts: &Parts,
     body: Body,
     query: &Pairs,
-) -> Result<P, Response<Body>> {
+) -> Result<(P, Option<Arc<AtomicBool>>), Response<Body>> {
     let accepted = P::content_types();
     if accepted.is_empty() {
         return P::decode("", PayloadSource::Query(&[]))
+            .map(|payload| (payload, None))
             .map_err(|_| empty_response(StatusCode::BAD_REQUEST));
     }
     let with_body = has_body(&parts.method);
@@ -349,7 +369,22 @@ async fn decode_payload<P: Payload>(
             format!("Unsupported content-type: {content_type}"),
         ));
     }
-    let source = if with_body {
+    let source = if let (true, Some(max_bytes)) = (with_body, P::streams()) {
+        let length = parts
+            .headers
+            .get(CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
+        if length.is_some_and(|length| length > max_bytes) {
+            return Err(payload_too_large());
+        }
+        if max_bytes != u64::MAX {
+            let (body, tripped) = limit_bytes(body, max_bytes);
+            return P::decode(&content_type, PayloadSource::Stream(body))
+                .map(|payload| (payload, Some(tripped)))
+                .map_err(|_| empty_response(StatusCode::BAD_REQUEST));
+        }
+        PayloadSource::Stream(body)
+    } else if with_body {
         let bytes = body
             .bytes()
             .await
@@ -358,5 +393,16 @@ async fn decode_payload<P: Payload>(
     } else {
         PayloadSource::Query(query)
     };
-    P::decode(&content_type, source).map_err(|_| empty_response(StatusCode::BAD_REQUEST))
+    P::decode(&content_type, source)
+        .map(|payload| (payload, None))
+        .map_err(|_| empty_response(StatusCode::BAD_REQUEST))
+}
+
+/// Effect's answer to a `content-length` past a streamed payload's `maxBytes`.
+fn payload_too_large() -> Response<Body> {
+    let mut response = empty_response(StatusCode::PAYLOAD_TOO_LARGE);
+    response
+        .headers_mut()
+        .insert(CONNECTION, HeaderValue::from_static("close"));
+    response
 }

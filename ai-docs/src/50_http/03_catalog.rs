@@ -13,14 +13,18 @@ use std::time::Duration;
 use rsfx::http::http::HeaderValue;
 use rsfx::http::http::header::USER_AGENT;
 use rsfx::http::{HttpClient, HttpServer, RetryTransient, WithRateLimiter};
-use rsfx::http_api::{ClientError, HttpApiBuilder, HttpApiClient, Json, ServerRequest};
+use rsfx::http_api::{
+    Body, ByteStream, ClientError, HttpApiBuilder, HttpApiClient, Json, ServerRequest,
+};
 use rsfx::import;
 use rsfx::persistence::RateLimiter;
 use rsfx::schedule::Schedule;
 
 import!({ CatalogApi, Package, PackageNotFound } from "@acme/contracts/catalog");
 
-use catalog_api::packages::{GetPackage, GetPackageParams, Search, SearchQuery};
+use catalog_api::packages::{
+    DownloadArchive, DownloadArchiveParams, GetPackage, GetPackageParams, Search, SearchQuery,
+};
 
 fn packages() -> Vec<Package> {
     vec![Package {
@@ -40,6 +44,10 @@ async fn serve(server: HttpServer) -> std::io::Result<()> {
                 found.map(Json).ok_or(PackageNotFound {})
             },
         )
+        // A `StreamUint8Array` is a `Body`: a file would go out with `Body::stream`, chunk by chunk.
+        .handle(DownloadArchive, |_| async move {
+            Ok(ByteStream(Body::full("archive bytes")))
+        })
         .handle(Search, |request: ServerRequest<Search>| async move {
             let SearchQuery { q, limit } = request.query;
             let mut found: Vec<Package> = packages()
@@ -104,6 +112,20 @@ async fn main() -> std::io::Result<()> {
         missing,
         Err(ClientError::Failure(PackageNotFound {}))
     ));
+    // The client hands back the `Body` as it arrives; `chunk` reads it a piece at a time.
+    let params = DownloadArchiveParams {
+        name: "rsfx".into(),
+    };
+    let mut archive = client
+        .packages
+        .download_archive(params)
+        .await
+        .expect("found");
+    let mut size = 0;
+    while let Some(chunk) = archive.chunk().await {
+        size += chunk.expect("read").len();
+    }
+    assert_eq!(size, "archive bytes".len());
     let query = SearchQuery {
         q: "rs".into(),
         limit: Some(10),

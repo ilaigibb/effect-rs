@@ -11,10 +11,11 @@ use std::fmt::Debug;
 
 use rsfx::http::HttpClient;
 use rsfx::http_api::{
-    ClientError, Empty, Form, HttpApiBuilder, HttpApiClient, HttpServer, Json, ServerRequest,
+    Body, ByteStream, ClientError, Empty, Form, HttpApiBuilder, HttpApiClient, HttpServer, Json,
+    ServerRequest,
 };
-use rsfx::schema::{JsonString, Schema};
 use rsfx::schema::codec::serde::Serialize;
+use rsfx::schema::{JsonString, Schema};
 use serde_json::{Value, json};
 
 import!({ ShopApi, Item, ItemNotFound, OutOfStock } from "@acme/contracts/shop");
@@ -52,7 +53,10 @@ async fn serve() -> std::io::Result<()> {
             } = request.query;
             let mut found: Vec<Item> = items()
                 .into_iter()
-                .filter(|item| ids.as_ref().is_none_or(|ids| ids.contains(&item.id.to_string())))
+                .filter(|item| {
+                    ids.as_ref()
+                        .is_none_or(|ids| ids.contains(&item.id.to_string()))
+                })
                 .filter(|item| {
                     tags.as_ref()
                         .is_none_or(|tags| item.tags.iter().any(|tag| tags.contains(tag)))
@@ -71,13 +75,16 @@ async fn serve() -> std::io::Result<()> {
             }
             Ok(Json(found))
         })
-        .handle(CreateItem, |request: ServerRequest<CreateItem>| async move {
-            let Json(CreateItemPayload { name, tags }) = request.payload;
-            match name.as_str() {
-                "Lamp" => Err(CreateItemError {}),
-                _ => Ok(Json(Item { id: 3, name, tags })),
-            }
-        })
+        .handle(
+            CreateItem,
+            |request: ServerRequest<CreateItem>| async move {
+                let Json(CreateItemPayload { name, tags }) = request.payload;
+                match name.as_str() {
+                    "Lamp" => Err(CreateItemError {}),
+                    _ => Ok(Json(Item { id: 3, name, tags })),
+                }
+            },
+        )
         .handle(Buy, |request: ServerRequest<Buy>| async move {
             let Form(BuyPayload { quantity }) = request.payload;
             match request.params.id.as_str() {
@@ -89,17 +96,25 @@ async fn serve() -> std::io::Result<()> {
                 _ => Err(ItemNotFound {}.into()),
             }
         })
-        .handle(RemoveItem, |request: ServerRequest<RemoveItem>| async move {
-            match request.params.id.as_str() {
-                "1" => Ok(()),
-                _ => Err(RemoveItemError {}),
-            }
+        .handle(
+            RemoveItem,
+            |request: ServerRequest<RemoveItem>| async move {
+                match request.params.id.as_str() {
+                    "1" => Ok(()),
+                    _ => Err(RemoveItemError {}),
+                }
+            },
+        )
+        .handle(Receipt, |request: ServerRequest<Receipt>| async move {
+            Ok(ByteStream(request.payload.0))
         })
         .handle(Search, |request: ServerRequest<Search>| async move {
             let Form(SearchPayload { q, page }) = request.payload;
             Ok(Json(SearchSuccess([(q, page.unwrap_or(1))].into())))
         })
-        .handle(shop_api::Health, |_| async { Ok(Json(shop_api::HealthSuccess::Ok)) })
+        .handle(shop_api::Health, |_| async {
+            Ok(Json(shop_api::HealthSuccess::Ok))
+        })
         .build()
         .expect("every endpoint has a handler");
     let server = HttpServer::bind("127.0.0.1:0").await?;
@@ -108,7 +123,9 @@ async fn serve() -> std::io::Result<()> {
 }
 
 /// What a caller sees, as http/calls.ts writes it: the value or the typed error, as JSON.
-fn outcome<T: Schema + Serialize + 'static, E: Schema + Serialize + Debug + 'static>(result: Result<T, ClientError<E>>) -> Value {
+fn outcome<T: Schema + Serialize + 'static, E: Schema + Serialize + Debug + 'static>(
+    result: Result<T, ClientError<E>>,
+) -> Value {
     match result {
         Ok(value) => json!({ "ok": rsfx::schema::encode(&value).expect("encodes") }),
         Err(ClientError::Failure(error)) => {
@@ -186,6 +203,17 @@ async fn call(url: &str) {
         ),
         outcome(items.remove_item(RemoveItemParams { id: "1".into() }).await),
         outcome(items.remove_item(RemoveItemParams { id: "5".into() }).await),
+        outcome(
+            match items
+                .receipt(ReceiptParams { id: 1 }, Body::full("paid"))
+                .await
+            {
+                Ok(body) => {
+                    Ok(String::from_utf8_lossy(&body.bytes().await.expect("reads")).into_owned())
+                }
+                Err(error) => Err(error),
+            },
+        ),
         outcome(
             items
                 .search(SearchPayload {
