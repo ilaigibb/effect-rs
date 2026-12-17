@@ -22,6 +22,7 @@ use http::header::CONTENT_TYPE;
 use http::{HeaderName, HeaderValue, Response, StatusCode};
 use http_body::Body as _;
 use rsfx::Never;
+use rsfx::schema::Schema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -109,9 +110,13 @@ async fn read(response: Response<Body>) -> Result<Bytes, String> {
         .map_err(|error| error.to_string())
 }
 
-pub(crate) fn decode_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, String> {
+/// Decodes a JSON body as Effect does, every check of `T`'s schema included.
+pub(crate) fn decode_json<T: Schema + DeserializeOwned + 'static>(
+    body: &[u8],
+) -> Result<T, String> {
     let body: &[u8] = if body.is_empty() { b"null" } else { body };
-    serde_json::from_slice(body).map_err(|error| error.to_string())
+    let value = serde_json::from_slice(body).map_err(|error| error.to_string())?;
+    rsfx::schema::decode(value).map_err(|error| error.to_string())
 }
 
 impl Payload for () {
@@ -169,7 +174,7 @@ impl<const STATUS: u16> Success for Empty<STATUS> {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Json<T, const STATUS: u16 = 200>(pub T);
 
-impl<T: Serialize + DeserializeOwned + Send + 'static> Payload for Json<T> {
+impl<T: Schema + Serialize + DeserializeOwned + Send + 'static> Payload for Json<T> {
     fn content_types() -> &'static [&'static str] {
         &[APPLICATION_JSON]
     }
@@ -192,7 +197,7 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Payload for Json<T> {
     }
 }
 
-impl<T: Serialize + DeserializeOwned + Send + 'static, const STATUS: u16> Success
+impl<T: Schema + Serialize + DeserializeOwned + Send + 'static, const STATUS: u16> Success
     for Json<T, STATUS>
 {
     fn into_response(self) -> Result<Response<Body>, String> {
@@ -447,7 +452,8 @@ impl Stream for Limited {
 
 /// A success and its response headers: `HttpApiSchema.WithHeaders(schema, headers)`, made with
 /// `HttpApiSchema.withHeaders({ body, headers })`. `body` keeps its own status and encoding, and
-/// `headers` crosses as request headers do: through its schema, by lowercase name.
+/// `headers` crosses as request headers do: through its schema, by lowercase name. Each replaces
+/// one the body set, `content-type` included, as Effect's `HttpServerResponse.setHeaders` does.
 #[derive(Debug)]
 pub struct WithHeaders<B, H> {
     pub body: B,
@@ -466,7 +472,7 @@ where
             let name = HeaderName::from_bytes(name.to_lowercase().as_bytes())
                 .map_err(|error| error.to_string())?;
             let value = HeaderValue::from_str(&value).map_err(|error| error.to_string())?;
-            response.headers_mut().append(name, value);
+            response.headers_mut().insert(name, value);
         }
         Ok(response)
     }

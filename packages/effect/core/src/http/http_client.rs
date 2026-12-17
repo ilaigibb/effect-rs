@@ -38,6 +38,18 @@ fn tls_provider() -> rustls::crypto::CryptoProvider {
         .unwrap_or_else(rustls::crypto::ring::default_provider)
 }
 
+/// Connections as Node's (undici's) are made: a connect gives up after 10 seconds, and an idle
+/// one sends TCP keepalives after 60, so a peer that vanished fails the request instead of
+/// hanging it.
+fn tcp_connector() -> HttpConnector {
+    let mut connector = HttpConnector::new();
+    connector.set_connect_timeout(Some(Duration::from_secs(10)));
+    connector.set_keepalive(Some(Duration::from_secs(60)));
+    // hyper-rustls takes `https://` itself; without it, refuse rather than send it in the clear.
+    connector.enforce_http(!cfg!(feature = "tls"));
+    connector
+}
+
 /// With the `tls` feature it also speaks `https://`, trusting the Mozilla roots. Clones share the
 /// connection pool and the state of every combinator.
 #[derive(Clone)]
@@ -54,14 +66,14 @@ impl Default for HttpClient {
 impl HttpClient {
     pub fn new() -> Self {
         #[cfg(not(feature = "tls"))]
-        let connector = HttpConnector::new();
+        let connector = tcp_connector();
         #[cfg(feature = "tls")]
         let connector = hyper_rustls::HttpsConnectorBuilder::new()
             .with_provider_and_webpki_roots(tls_provider())
             .expect("the provider supports the default TLS versions")
             .https_or_http()
             .enable_http1()
-            .build();
+            .wrap_connector(tcp_connector());
         Self::with_connector(connector)
     }
 
@@ -73,7 +85,7 @@ impl HttpClient {
             .with_tls_config(std::sync::Arc::unwrap_or_clone(config))
             .https_or_http()
             .enable_http1()
-            .build();
+            .wrap_connector(tcp_connector());
         Self::with_connector(connector)
     }
 

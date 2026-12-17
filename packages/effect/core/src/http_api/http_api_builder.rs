@@ -7,7 +7,7 @@
 //! empty 400 (an unsupported content type is a 415 with a text body); then the handler. A typed
 //! error answers with its own response, and a panic or an encoding failure with an empty 500.
 //! A streamed payload past its limit is an empty 413, by `content-length` or when the handler
-//! reads past it before answering. A response that reads the payload itself, already sent, fails
+//! reads past it before answering, and so is a buffered payload past [`MaxBodySize`]. A response that reads the payload itself, already sent, fails
 //! mid-stream instead, as in Effect.
 
 use std::any::TypeId;
@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::http::find_my_way::{self, Router};
-use crate::http::{Body, Handler, empty_response};
+use crate::http::{Body, Bytes, Handler, empty_response};
 use http::header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE};
 use http::request::Parts;
 use http::{HeaderValue, Method, Request, Response, StatusCode};
@@ -44,7 +44,14 @@ pub struct HttpApiBuilder {
     api: HttpApi,
     handlers: HashMap<TypeId, EndpointFn>,
     middleware: HashMap<TypeId, MiddlewareFn>,
+    max_body_size: Option<MaxBodySize>,
 }
+
+/// Effect's `HttpIncomingMessage.MaxBodySize`: the most bytes a buffered payload may carry, read
+/// from the request's extensions. Unset by default, as in Effect. A streamed payload has its own
+/// `maxBytes` instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaxBodySize(pub u64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildError(pub String);
@@ -63,7 +70,14 @@ impl HttpApiBuilder {
             api,
             handlers: HashMap::new(),
             middleware: HashMap::new(),
+            max_body_size: None,
         }
+    }
+
+    /// Sets [`MaxBodySize`] for every request, as providing it to Effect's server does.
+    pub fn max_body_size(mut self, bytes: u64) -> Self {
+        self.max_body_size = Some(MaxBodySize(bytes));
+        self
     }
 
     /// Implements `endpoint`: the handler gets the decoded request and returns its success or
@@ -216,6 +230,7 @@ impl HttpApiBuilder {
         }
         Ok(HttpApp {
             router: Arc::new(router),
+            max_body_size: self.max_body_size,
         })
     }
 }
@@ -229,6 +244,7 @@ struct Route {
 #[derive(Clone)]
 pub struct HttpApp {
     router: Arc<Router<Arc<Route>>>,
+    max_body_size: Option<MaxBodySize>,
 }
 
 impl Handler for HttpApp {
@@ -237,8 +253,12 @@ impl Handler for HttpApp {
         request: Request<Body>,
     ) -> impl Future<Output = Response<Body>> + Send + 'static {
         let router = self.router.clone();
+        let max_body_size = self.max_body_size;
         async move {
             let (mut parts, body) = request.into_parts();
+            if let Some(max_body_size) = max_body_size {
+                parts.extensions.insert(max_body_size);
+            }
             let target = parts
                 .uri
                 .path_and_query()
@@ -350,11 +370,7 @@ async fn decode_payload<P: Payload>(
         ));
     }
     let source = if let (true, Some(max_bytes)) = (with_body, P::streams()) {
-        let length = parts
-            .headers
-            .get(CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok()?.parse::<u64>().ok());
-        if length.is_some_and(|length| length > max_bytes) {
+        if content_length(parts).is_some_and(|length| length > max_bytes) {
             return Err(payload_too_large());
         }
         if max_bytes != u64::MAX {
@@ -365,17 +381,41 @@ async fn decode_payload<P: Payload>(
         }
         PayloadSource::Stream(body)
     } else if with_body {
-        let bytes = body
-            .bytes()
-            .await
-            .map_err(|_| empty_response(StatusCode::INTERNAL_SERVER_ERROR))?;
-        PayloadSource::Body(bytes)
+        PayloadSource::Body(read_body(parts, body).await?)
     } else {
         PayloadSource::Query(query)
     };
     P::decode(&content_type, source)
         .map(|payload| (payload, None))
         .map_err(|_| empty_response(StatusCode::BAD_REQUEST))
+}
+
+fn content_length(parts: &Parts) -> Option<u64> {
+    parts
+        .headers
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
+}
+
+/// The whole body, or an empty 413 past [`MaxBodySize`] by `content-length` or as it arrives.
+async fn read_body(parts: &Parts, mut body: Body) -> Result<Bytes, Response<Body>> {
+    let failed = |_| empty_response(StatusCode::INTERNAL_SERVER_ERROR);
+    let Some(&MaxBodySize(max)) = parts.extensions.get::<MaxBodySize>() else {
+        return body.bytes().await.map_err(failed);
+    };
+    let too_large = || empty_response(StatusCode::PAYLOAD_TOO_LARGE);
+    if content_length(parts).is_some_and(|length| length > max) {
+        return Err(too_large());
+    }
+    let mut read = Vec::new();
+    while let Some(chunk) = body.chunk().await {
+        let chunk = chunk.map_err(failed)?;
+        if (read.len() + chunk.len()) as u64 > max {
+            return Err(too_large());
+        }
+        read.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(read))
 }
 
 /// Effect's answer to a `content-length` past a streamed payload's `maxBytes`.

@@ -14,7 +14,7 @@ mod http_api_security;
 mod string_tree;
 
 pub use http_api::{HttpApi, MiddlewareDecl};
-pub use http_api_builder::{BuildError, HttpApiBuilder, HttpApp};
+pub use http_api_builder::{BuildError, HttpApiBuilder, HttpApp, MaxBodySize};
 pub use http_api_client::{ClientError, HttpApiClient};
 pub use http_api_endpoint::{Fields, HttpApiEndpoint, RawRequest, Request, ServerRequest};
 pub use http_api_error::EndpointError;
