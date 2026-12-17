@@ -12,12 +12,8 @@ stream, and dropping a client's stream interrupts it on the server.
   is interrupted with its parent and waits for its cleanup, and tests can see
   it.
 
-A list streams better as changes than as a whole value. Give the stream RPC the
-success `LiveMap.Change(Row, Id)` from `@rsfx/effect` and serve it from an
-`rsfx::LiveMap`, which Rust imports the change as: `rsfx::MapChange<Row, Id>`.
-Each reader gets a `Snapshot` of every row, then an `Upsert` or `Remove` per
-change, in order. A reader that falls behind, or reconnects, gets a fresh
-snapshot instead of catching up, so nothing has to remember what it missed. On
-the screen, `Stream.mapAccum` with `LiveMap.applyChange` folds the changes into
-a `ReadonlyMap` a `Query.StreamService` holds. Keep a single value in a
-`SubscriptionRef`, which streams the whole value on each change.
+Live data is a whole value, streamed whole on every change: keep it in a
+`SubscriptionRef`, or re-run its query whenever a write invalidates its
+`Reactivity` keys (`SqlClient::reactive`). The screen holds the latest value in
+a `Query.StreamService`. Messages that are not a value, such as log lines, go
+through a `PubSub`, whose `Subscription` is a `Stream`.

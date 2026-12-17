@@ -4,9 +4,9 @@
 //! Mirrors the `effect` package. The root holds [`Exit`] and [`Cause`] with Effect's wire
 //! encoding, [`Redacted`], [`Scope`], fibers that wait for their cleanup when interrupted,
 //! [`schema`] with Effect's JSON rules, [`json`] written as JavaScript writes it, and [`tracer`]
-//! spans, [`persistence`]'s stores and [`request_resolver::persisted`], [`reactivity`]'s invalidation, and [`SubscriptionRef`] and
-//! [`LiveMap`], which publish their changes. Each subpath that needs more crates is a module behind
-//! a feature: `rpc`, `socket`, `http`, `http_api`, `sql`, `workflow`.
+//! spans, [`persistence`]'s stores and [`request_resolver::persisted`], [`reactivity`]'s invalidation,
+//! [`SubscriptionRef`], which publishes its changes, and [`PubSub`]. Each subpath that needs more
+//! crates is a module behind a feature: `rpc`, `socket`, `http`, `http_api`, `sql`, `workflow`.
 
 // Macros name `::rsfx`, including inside this crate.
 extern crate self as rsfx;
@@ -33,8 +33,8 @@ mod defect;
 mod exit;
 mod fiber;
 pub mod json;
-mod live_map;
 pub mod persistence;
+mod pub_sub;
 pub mod rc_map;
 pub mod reactivity;
 mod redacted;
@@ -148,7 +148,7 @@ pub use fiber::{
     Ensuring, Fiber, FiberId, InterruptHandle, Uninterruptible, ensuring, fiber_id, interrupt,
     new_fiber_id, uninterruptible,
 };
-pub use live_map::{LiveMap, MapChange, MapChanges};
+pub use pub_sub::{Capacity, PubSub, Subscription};
 pub use rc_map::RcMap;
 pub use redacted::Redacted;
 pub use runtime::shutdown_signal;

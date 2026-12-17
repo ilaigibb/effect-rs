@@ -9,7 +9,12 @@ runtime that make cancel and tests behave as they do in Effect:
   tokio's; under `@rsfx/vitest` it follows the test's `TestClock`.
 - `SubscriptionRef` is Effect's: a value with `get`, `set` and `update`, whose
   `changes` stream starts with the current value. Streamed from an RPC, it is a
-  live list on the Effect side.
+  live value on the Effect side.
+- `PubSub` is Effect's: `bounded` (a publish waits for room), `dropping`,
+  `sliding` and `unbounded`, each with an optional replay. `subscribe` answers
+  a `Subscription`, unsubscribed when dropped, with `take`, `take_all`,
+  `take_up_to` and `take_between`; as a `Stream` it ends when the PubSub shuts
+  down. A take on a shut down PubSub interrupts its fiber.
 - `rsfx::retry` and `rsfx::repeat` are `Effect.retry` and `Effect.repeat`,
   with `retry_or_else` and `repeat_or_else`. They take a `Schedule` (`spaced`,
   `exponential`, `recurs`, combined with `min` and `max`) or `schedule::Options`

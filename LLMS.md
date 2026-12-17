@@ -930,15 +930,11 @@ stream, and dropping a client's stream interrupts it on the server.
   is interrupted with its parent and waits for its cleanup, and tests can see
   it.
 
-A list streams better as changes than as a whole value. Give the stream RPC the
-success `LiveMap.Change(Row, Id)` from `@rsfx/effect` and serve it from an
-`rsfx::LiveMap`, which Rust imports the change as: `rsfx::MapChange<Row, Id>`.
-Each reader gets a `Snapshot` of every row, then an `Upsert` or `Remove` per
-change, in order. A reader that falls behind, or reconnects, gets a fresh
-snapshot instead of catching up, so nothing has to remember what it missed. On
-the screen, `Stream.mapAccum` with `LiveMap.applyChange` folds the changes into
-a `ReadonlyMap` a `Query.StreamService` holds. Keep a single value in a
-`SubscriptionRef`, which streams the whole value on each change.
+Live data is a whole value, streamed whole on every change: keep it in a
+`SubscriptionRef`, or re-run its query whenever a write invalidates its
+`Reactivity` keys (`SqlClient::reactive`). The screen holds the latest value in
+a `Query.StreamService`. Messages that are not a value, such as log lines, go
+through a `PubSub`, whose `Subscription` is a `Stream`.
 
 ### Streams, cancel and cleanup
 
@@ -1055,129 +1051,6 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-### A live list contract
-
-`LiveMap.Change(Row, Id)` from `@rsfx/effect` is the change a keyed list streams: a `Snapshot`
-of every row, then an `Upsert` or `Remove` per change. Rust imports it as
-`rsfx::MapChange<Row, Id>`, so no conversion is written per list.
-
-```ts
-import { LiveMap } from "@rsfx/effect";
-import { Schema } from "effect";
-import { Rpc, RpcGroup } from "effect/rpc";
-
-export class Mod extends Schema.Class<Mod>("Mod")({
-  id: Schema.String,
-  name: Schema.String,
-  enabled: Schema.Boolean,
-}) {}
-
-export const ModRpcs = RpcGroup.make(
-  // Rust: `type Success = rsfx::MapChange<Mod, String>`.
-  Rpc.make("WatchMods", { success: LiveMap.Change(Mod, Schema.String), stream: true }),
-  Rpc.make("SetEnabled", { payload: { id: Schema.String, enabled: Schema.Boolean } }),
-);
-```
-
-### Serving a live list from Rust
-
-`rsfx::LiveMap` keeps the rows and streams their changes: each reader gets a snapshot, then
-every change in order. A reader that falls more than its buffer behind gets one fresh snapshot
-instead of the changes it missed, so a slow screen never holds the server's memory. When the
-rows come from somewhere you read in full, such as a database, `sync` publishes only the rows
-that differ from what the map holds.
-
-```rust
-use futures_util::StreamExt;
-use rsfx::rpc::{RpcClient, RpcServer};
-use rsfx::{LiveMap, MapChange, import};
-
-import!({ Mod, ModRpcs } from "@acme/contracts/mods");
-
-use mod_rpcs::*;
-
-fn server(mods: LiveMap<String, Mod>) -> RpcServer {
-    RpcServer::builder::<ModRpcs>()
-        .handle_stream({
-            let mods = mods.clone();
-            move |_: WatchMods, _| mods.changes().map(Ok)
-        })
-        .handle(move |SetEnabled { id, enabled }, _| {
-            // `update` changes one row and publishes it as an `Upsert`, under the map's lock.
-            mods.update(&id, |row| row.enabled = enabled);
-            async { Ok(()) }
-        })
-        .build()
-        .expect("every RPC has a handler")
-}
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mods = LiveMap::new(|row: &Mod| row.id.clone());
-    mods.upsert(Mod {
-        id: "sodium".into(),
-        name: "Sodium".into(),
-        enabled: true,
-    });
-    let client = RpcClient::<ModRpcs>::memory(&server(mods.clone()));
-    let mut changes = client.stream(WatchMods {});
-    if let Some(Ok(MapChange::Snapshot { rows })) = changes.next().await {
-        println!("{} mods", rows.len());
-    }
-    let disable = SetEnabled {
-        id: "sodium".into(),
-        enabled: false,
-    };
-    client.call(disable).await?;
-    println!("{:?}", changes.next().await);
-    // A full read of the rows: only the new one is published, as one `Upsert`.
-    let mut read = mods.rows();
-    read.push(Mod {
-        id: "lithium".into(),
-        name: "Lithium".into(),
-        enabled: true,
-    });
-    mods.sync(read);
-    println!("{:?}", changes.next().await);
-    Ok(())
-}
-```
-
-### Holding a live list in a Query
-
-A screen folds the changes into a map with `LiveMap.applyChange`, as Effect's stream queries
-fold any pushed changes. It keeps the object of every row that did not change, so only the
-changed rows' views are built again. Reconnecting starts from a fresh snapshot.
-
-```ts
-import { LiveMap } from "@rsfx/effect";
-import { Effect, Schema, Stream } from "effect";
-import { RpcClient } from "effect/rpc";
-import { Query } from "effect/ui";
-import { Mod, ModRpcs } from "./02_mods.ts";
-
-export class Mods extends Query.StreamService<Mods>()("mods/Mods", {
-  success: Schema.ReadonlyMap(Schema.String, Mod),
-}) {
-  static readonly layer = this.toLayer(
-    Effect.gen(function* () {
-      const client = yield* RpcClient.make(ModRpcs);
-      return () =>
-        client.WatchMods().pipe(
-          Stream.mapAccum(
-            (): ReadonlyMap<string, Mod> => new Map(),
-            (rows, change) => {
-              const next = LiveMap.applyChange(rows, change, (mod) => mod.id);
-              return [next, [next]] as const;
-            },
-          ),
-          Stream.orDie,
-        );
-    }),
-  );
-}
-```
-
 ## Tracing
 
 Rust spans are `tracing` spans. Each RPC call runs in one named `rpc.server`
@@ -1289,7 +1162,12 @@ runtime that make cancel and tests behave as they do in Effect:
   tokio's; under `@rsfx/vitest` it follows the test's `TestClock`.
 - `SubscriptionRef` is Effect's: a value with `get`, `set` and `update`, whose
   `changes` stream starts with the current value. Streamed from an RPC, it is a
-  live list on the Effect side.
+  live value on the Effect side.
+- `PubSub` is Effect's: `bounded` (a publish waits for room), `dropping`,
+  `sliding` and `unbounded`, each with an optional replay. `subscribe` answers
+  a `Subscription`, unsubscribed when dropped, with `take`, `take_all`,
+  `take_up_to` and `take_between`; as a `Stream` it ends when the PubSub shuts
+  down. A take on a shut down PubSub interrupts its fiber.
 - `rsfx::retry` and `rsfx::repeat` are `Effect.retry` and `Effect.repeat`,
   with `retry_or_else` and `repeat_or_else`. They take a `Schedule` (`spaced`,
   `exponential`, `recurs`, combined with `min` and `max`) or `schedule::Options`

@@ -1,7 +1,7 @@
 {
   "name": "@rsfx/effect",
   "version": "0.1.0",
-  "description": "The TypeScript half of the rsfx crate: schemas and helpers for what Rust's rsfx serves, such as LiveMap.Change.",
+  "description": "The TypeScript half of the rsfx crate: schemas and helpers for what Rust's rsfx serves, such as WorkflowAnnotations.",
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
