@@ -61,8 +61,8 @@ fn server(sql: SqliteClient) -> RpcServer {
         .handle_stream({
             let sql = sql.clone();
             move |_: WatchTodos, _| {
-                // The query runs now and after each write to "todos". Writes that land before the
-                // screen takes the next result run it once, so it never falls behind.
+                // The query runs once the stream is read and after each write to "todos", in
+                // its own fiber. Writes during a run become one more run after it.
                 let reader = sql.clone();
                 sql.reactive(["todos"], move || list(reader.clone()))
                     .map(|todos| Ok(todos.expect("the todos table is readable")))

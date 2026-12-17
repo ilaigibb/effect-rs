@@ -6,9 +6,12 @@ use std::collections::HashMap;
 use std::fmt::{self, Display};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, ready};
 
 use futures_core::Stream;
+use tokio::sync::{Notify, mpsc};
+
+use crate::{Exit, Fiber, InterruptHandle, Never, Reason};
 
 /// Connects writes to the reads that depend on them, as Effect's `Reactivity`. A write
 /// [`invalidate`]s keys; a [`stream`] on any of those keys runs its query again and yields the
@@ -85,44 +88,62 @@ impl Reactivity {
         Ok(value)
     }
 
-    /// Runs `query` now and again after each invalidation of any of `keys`, streaming every result,
-    /// as Effect's `stream`. Invalidations while a run is going, or before the next result is
-    /// pulled, become one more run, so a slow reader skips stale results but always gets the
-    /// last. An `Err` ends the stream. Dropping the stream unregisters it.
+    /// Runs `query` and again after each invalidation of any of `keys`, streaming every result,
+    /// as Effect's `stream`. Nothing runs until the stream is first read. Each run goes in the
+    /// stream's own fiber, never in the reader's poll, so a reader that stops pulling cannot leave
+    /// a query half done. Invalidations during a run become one more run after it. Results queue
+    /// until read. An `Err` ends the stream, and a query that dies makes the reader die with its
+    /// defect. Dropping the stream unregisters it and interrupts a run that is going.
     pub fn stream<F, Fut, A, E>(
         &self,
         keys: impl IntoIterator<Item: Display>,
-        query: F,
-    ) -> Reactive<F, Fut>
+        mut query: F,
+    ) -> Reactive<A, E>
     where
-        F: FnMut() -> Fut,
-        Fut: Future<Output = Result<A, E>>,
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<A, E>> + Send + 'static,
+        A: Send + 'static,
+        E: Send + 'static,
     {
-        let signal = Arc::new(Signal {
-            state: Mutex::new(SignalState {
-                dirty: true,
-                waker: None,
-            }),
-        });
+        let reactivity = self.clone();
         let keys: Vec<String> = keys.into_iter().map(|key| key.to_string()).collect();
-        {
-            let mut handlers = lock(&self.handlers);
-            for key in &keys {
-                handlers
-                    .entry(key.clone())
-                    .or_default()
-                    .push(Arc::clone(&signal));
+        let start = move || {
+            let signal = Arc::new(Signal::default());
+            {
+                let mut handlers = lock(&reactivity.handlers);
+                for key in &keys {
+                    handlers
+                        .entry(key.clone())
+                        .or_default()
+                        .push(Arc::clone(&signal));
+                }
             }
-        }
+            let (results, received) = mpsc::unbounded_channel();
+            let invalidated = Arc::clone(&signal);
+            let fiber = Fiber::<(), Never>::spawn(async move {
+                loop {
+                    let output = query().await;
+                    let failed = output.is_err();
+                    if results.send(output).is_err() || failed {
+                        return Ok(());
+                    }
+                    // One permit, however many invalidations came: they become one run.
+                    invalidated.notify.notified().await;
+                }
+            });
+            Running {
+                results: received,
+                run: fiber.handle(),
+                exit: Box::pin(fiber.join()),
+                _registration: Registration {
+                    reactivity,
+                    keys,
+                    signal,
+                },
+            }
+        };
         Reactive {
-            query,
-            running: None,
-            ended: false,
-            registration: Registration {
-                reactivity: self.clone(),
-                keys,
-                signal,
-            },
+            state: State::Idle(Box::new(start)),
         }
     }
 
@@ -145,10 +166,15 @@ impl Reactivity {
     }
 }
 
-impl<F, Fut> fmt::Debug for Reactive<F, Fut> {
+impl<A, E> fmt::Debug for Reactive<A, E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = match &self.state {
+            State::Idle(_) => "idle",
+            State::Running(_) => "running",
+            State::Done => "done",
+        };
         f.debug_struct("Reactive")
-            .field("keys", &self.registration.keys)
+            .field("state", &state)
             .finish_non_exhaustive()
     }
 }
@@ -161,27 +187,15 @@ impl fmt::Debug for Reactivity {
     }
 }
 
-/// Wakes one stream when any of its keys is invalidated.
+/// Starts one stream's next run when any of its keys is invalidated.
+#[derive(Default)]
 struct Signal {
-    state: Mutex<SignalState>,
-}
-
-struct SignalState {
-    /// Invalidated since the last run started.
-    dirty: bool,
-    waker: Option<Waker>,
+    notify: Notify,
 }
 
 impl Signal {
     fn invalidate(&self) {
-        let waker = {
-            let mut state = lock(&self.state);
-            state.dirty = true;
-            state.waker.take()
-        };
-        if let Some(waker) = waker {
-            waker.wake();
-        }
+        self.notify.notify_one();
     }
 }
 
@@ -206,55 +220,56 @@ impl Drop for Registration {
     }
 }
 
-pin_project_lite::pin_project! {
-    /// [`Reactivity::stream`].
-    pub struct Reactive<F, Fut> {
-        query: F,
-        #[pin]
-        running: Option<Fut>,
-        ended: bool,
-        registration: Registration,
-    }
+/// [`Reactivity::stream`].
+pub struct Reactive<A, E> {
+    state: State<A, E>,
 }
 
-impl<F, Fut, A, E> Stream for Reactive<F, Fut>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<A, E>>,
-{
+enum State<A, E> {
+    /// Not read yet: the first read registers the keys and starts the first run.
+    Idle(Box<dyn FnOnce() -> Running<A, E> + Send>),
+    Running(Running<A, E>),
+    Done,
+}
+
+struct Running<A, E> {
+    results: mpsc::UnboundedReceiver<Result<A, E>>,
+    run: InterruptHandle,
+    exit: Pin<Box<dyn Future<Output = Exit<(), Never>> + Send>>,
+    _registration: Registration,
+}
+
+impl<A, E> Stream for Reactive<A, E> {
     type Item = Result<A, E>;
 
     fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let mut this = self.project();
-        if *this.ended {
+        let this = self.get_mut();
+        if matches!(this.state, State::Idle(_))
+            && let State::Idle(start) = std::mem::replace(&mut this.state, State::Done)
+        {
+            this.state = State::Running(start());
+        }
+        let State::Running(running) = &mut this.state else {
             return Poll::Ready(None);
-        }
-        if this.running.is_none() {
-            {
-                let mut state = lock(&this.registration.signal.state);
-                if !state.dirty {
-                    match &mut state.waker {
-                        Some(waker) => waker.clone_from(context.waker()),
-                        None => state.waker = Some(context.waker().clone()),
-                    }
-                    return Poll::Pending;
-                }
-                // Cleared before the run starts, so a write during the run runs it again.
-                state.dirty = false;
-            }
-            this.running.set(Some((this.query)()));
-        }
-        let running = this
-            .running
-            .as_mut()
-            .as_pin_mut()
-            .expect("a run was started");
-        let Poll::Ready(output) = running.poll(context) else {
-            return Poll::Pending;
         };
-        this.running.set(None);
-        *this.ended = output.is_err();
-        Poll::Ready(Some(output))
+        if let Some(result) = ready!(running.results.poll_recv(context)) {
+            return Poll::Ready(Some(result));
+        }
+        // The runs ended: on an `Err`, or with the fiber's defect, which Effect's queue fails with.
+        let exit = ready!(running.exit.as_mut().poll(context));
+        this.state = State::Done;
+        if let Exit::Failure { cause } = exit
+            && let Reason::Die { defect } = cause.squash()
+        {
+            crate::die(defect)
+        }
+        Poll::Ready(None)
+    }
+}
+
+impl<A, E> Drop for Running<A, E> {
+    fn drop(&mut self) {
+        self.run.interrupt();
     }
 }
 
@@ -267,6 +282,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use std::future::{poll_fn, ready};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::Waker;
+    use std::time::Duration;
 
     use super::*;
 
@@ -315,17 +332,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalidations_before_the_next_pull_are_one_run() {
+    async fn invalidations_during_a_run_are_one_more_run() {
         let reactivity = Reactivity::new();
         let (runs, query) = counter();
         let mut stream = std::pin::pin!(reactivity.stream(["todos"], query));
         assert_eq!(next(&mut stream).await, Some(Ok(1)));
+        // The first starts a run; the rest land before it ends, as in Effect's `pending`.
         for _ in 0..100 {
             reactivity.invalidate(["todos"]);
         }
         assert_eq!(next(&mut stream).await, Some(Ok(2)));
+        assert_eq!(next(&mut stream).await, Some(Ok(3)));
+        tokio::task::yield_now().await;
         assert!(poll_now(&mut stream).is_pending());
-        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_run_finishes_while_the_reader_waits() {
+        // One permit, as a database with one connection.
+        let connection = Arc::new(tokio::sync::Semaphore::new(1));
+        let held = Arc::clone(&connection);
+        let reactivity = Reactivity::new();
+        let mut stream = std::pin::pin!(reactivity.stream(["todos"], move || {
+            let held = Arc::clone(&held);
+            async move {
+                let _permit = held.acquire().await.unwrap();
+                tokio::task::yield_now().await;
+                Ok::<_, ()>(())
+            }
+        }));
+        assert_eq!(next(&mut stream).await, Some(Ok(())));
+        reactivity.invalidate(["todos"]);
+        // The reader pulls once, then waits on something else, as a server waits for an Ack.
+        assert!(poll_now(&mut stream).is_pending());
+        let acquired = tokio::time::timeout(Duration::from_secs(5), connection.acquire()).await;
+        assert!(acquired.is_ok(), "the run kept the connection");
     }
 
     #[tokio::test]
@@ -399,13 +441,42 @@ mod tests {
         assert_eq!(next(&mut stream).await, Some(Ok(2)));
     }
 
-    #[test]
-    fn a_dropped_stream_unregisters() {
+    #[tokio::test]
+    async fn a_dropped_stream_unregisters() {
         let reactivity = Reactivity::new();
-        let kept = reactivity.stream(["todos"], counter().1);
-        drop(reactivity.stream(["todos", "settings"], counter().1));
+        let mut kept = reactivity.stream(["todos"], counter().1);
+        let mut dropped = reactivity.stream(["todos", "settings"], counter().1);
+        let _ = poll_now(&mut kept);
+        let _ = poll_now(&mut dropped);
+        drop(dropped);
         assert_eq!(lock(&reactivity.handlers).len(), 1);
         drop(kept);
         assert!(lock(&reactivity.handlers).is_empty());
+    }
+
+    // No runtime: making a stream starts nothing, as Effect's stream starts when it is run.
+    #[test]
+    fn nothing_runs_until_the_stream_is_read() {
+        let reactivity = Reactivity::new();
+        let (runs, query) = counter();
+        let stream = reactivity.stream(["todos"], query);
+        reactivity.invalidate(["todos"]);
+        assert!(lock(&reactivity.handlers).is_empty());
+        drop(stream);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_query_that_dies_makes_the_reader_die() {
+        let reactivity = Reactivity::new();
+        let mut stream = reactivity.stream(["todos"], || async {
+            panic!("boom");
+            #[allow(unreachable_code)] // -- gives the query its result type
+            Ok::<(), ()>(())
+        });
+        let exit = Fiber::<_, Never>::spawn(async move { Ok(next(&mut stream).await) })
+            .join()
+            .await;
+        assert_eq!(exit, Exit::die(crate::Defect::error("Error", "boom")));
     }
 }

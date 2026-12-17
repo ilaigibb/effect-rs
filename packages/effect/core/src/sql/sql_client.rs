@@ -87,9 +87,9 @@ impl<DB: Dialect> SqlClient<DB> {
         &self.reactivity
     }
 
-    /// Runs `query` now and again after each invalidation of any of `keys`, streaming every
-    /// result, as Effect's `sql.reactive`. Serve it from a stream RPC and the caller gets the
-    /// result now, then every new one. See [`Reactivity::stream`].
+    /// Runs `query` once the stream is read and again after each invalidation of any of `keys`,
+    /// streaming every result, as Effect's `sql.reactive`. Serve it from a stream RPC and the
+    /// caller gets the result, then every new one. See [`Reactivity::stream`].
     ///
     /// ```ignore
     /// let todos = sql.clone();
@@ -99,10 +99,12 @@ impl<DB: Dialect> SqlClient<DB> {
         &self,
         keys: impl IntoIterator<Item: Display>,
         query: F,
-    ) -> Reactive<F, Fut>
+    ) -> Reactive<A, E>
     where
-        F: FnMut() -> Fut,
-        Fut: Future<Output = Result<A, E>>,
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<A, E>> + Send + 'static,
+        A: Send + 'static,
+        E: Send + 'static,
     {
         self.reactivity.stream(keys, query)
     }
