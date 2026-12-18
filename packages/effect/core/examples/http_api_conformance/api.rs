@@ -15,22 +15,25 @@ use rsfx::http_api::{EncodedPayload, EndpointError, StatusCode};
 use rsfx::schema::Schema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct User {
+    #[schema(safe_int)]
     pub id: i64,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(optional_key)]
     pub email: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, HttpApiError)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema, HttpApiError)]
 #[serde(tag = "_tag")]
 #[http_api(status = 404)]
 pub struct UserNotFound {
+    #[schema(safe_int)]
     pub id: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, HttpApiError)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema, HttpApiError)]
 #[serde(tag = "_tag")]
 #[http_api(status = 409)]
 pub struct EmailTaken {
@@ -38,13 +41,13 @@ pub struct EmailTaken {
 }
 
 /// No status: Effect answers it with 500.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, HttpApiError)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema, HttpApiError)]
 #[serde(tag = "_tag")]
 pub struct NoStatusError {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, HttpApiError)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema, HttpApiError)]
 #[serde(tag = "_tag")]
 #[http_api(status = 403)]
 pub struct Blocked {
@@ -130,10 +133,11 @@ pub struct ListQuery {
     pub cursor: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct CreateUser {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(optional_key)]
     pub email: Option<String>,
 }
 
@@ -143,13 +147,14 @@ pub struct RequestId {
     pub request_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct Rename {
     pub name: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct Item {
+    #[schema(safe_int)]
     pub n: i64,
 }
 
@@ -195,7 +200,7 @@ pub struct Flag {
     pub flag: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 pub struct Sum {
     #[serde(with = "rsfx::schema::number")]
     pub sum: f64,
@@ -220,7 +225,7 @@ pub struct HookId {
 }
 
 /// `payload: [Item, FormData.pipe(asFormUrlEncoded())]`: two encodings, so its own type.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema)]
 #[serde(untagged)]
 pub enum MultiPayload {
     Item(Item),

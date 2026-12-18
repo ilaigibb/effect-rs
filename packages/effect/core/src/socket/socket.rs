@@ -174,7 +174,7 @@ impl Socket {
 
     /// [`connect_websocket`](Self::connect_websocket), trusting what `config` trusts, such as a
     /// private certificate authority.
-    #[cfg(feature = "tls")]
+    #[cfg(all(feature = "tls", feature = "websocket"))]
     pub async fn connect_websocket_tls<'a>(
         url: &str,
         headers: impl IntoIterator<Item = (&'a str, &'a str)>,

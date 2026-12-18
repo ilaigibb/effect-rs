@@ -78,8 +78,12 @@ fn current_user(parts: &http::request::Parts) -> User {
         .clone()
 }
 
+/// Buffered payloads past this answer 413, as `MaxBodySize` in the Effect twin sets.
+const MAX_BODY_SIZE: u64 = 1024;
+
 pub fn app() -> rsfx::http_api::HttpApp {
     HttpApiBuilder::new(api())
+        .max_body_size(MAX_BODY_SIZE)
         .handle(
             GetUser,
             |req| async move { find_user(req.params.id).map(Json) },

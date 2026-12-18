@@ -2,10 +2,10 @@
 // `node conformance/import/http/server.ts`; it prints `{"port":N}` as its first stdout line.
 import * as Http from "node:http";
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Stream } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
-import { HttpApiBuilder, HttpApiError } from "effect/http-api";
-import { Item, ItemNotFound, OutOfStock, ShopApi } from "../contracts/src/shop.ts";
+import { HttpApiBuilder, HttpApiError, HttpApiSchema } from "effect/http-api";
+import { DIGITS, Item, ItemNotFound, OutOfStock, ShopApi } from "../contracts/src/shop.ts";
 
 const items = [
   new Item({ id: 1, name: "Lamp", tags: ["home"] }),
@@ -45,7 +45,18 @@ const ItemsLive = HttpApiBuilder.group(ShopApi, "items", (handlers) =>
       params.id === "1" ? Effect.void : Effect.fail(new HttpApiError.NotFound()),
     )
     .handle("receipt", ({ payload }) => Effect.succeed(payload))
-    .handle("search", ({ payload }) => Effect.succeed({ [payload.q]: payload.page ?? 1 })),
+    .handle("search", ({ payload }) => Effect.succeed({ [payload.q]: payload.page ?? 1 }))
+    .handle("echo", ({ payload }) => Effect.succeed(payload))
+    .handle("shout", ({ payload }) => Effect.succeed(payload.toUpperCase()))
+    .handle("part", ({ headers }) => {
+      const [first, last] = headers.range.slice("bytes=".length).split("-").map(Number);
+      return Effect.succeed(
+        HttpApiSchema.withHeaders({
+          body: Stream.make(new TextEncoder().encode(DIGITS.slice(first, last! + 1))),
+          headers: { "content-range": `bytes ${first}-${last}/${DIGITS.length}` },
+        }),
+      );
+    }),
 );
 
 const HealthLive = HttpApiBuilder.group(ShopApi, "health", (handlers) =>

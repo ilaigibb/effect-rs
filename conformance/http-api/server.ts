@@ -1,8 +1,14 @@
 // The real Effect server for the conformance HttpApi. Run it with `node conformance/http-api/server.ts`.
 // It listens on an ephemeral port and prints `{"port":N}` as its first stdout line.
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node";
-import { Effect, Layer, Option, Redacted, Stream } from "effect";
-import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { ByteSize, Effect, Layer, Option, Redacted, Stream } from "effect";
+import {
+	HttpIncomingMessage,
+	HttpRouter,
+	HttpServer,
+	HttpServerRequest,
+	HttpServerResponse,
+} from "effect/http";
 import { HttpApiBuilder, HttpApiError } from "effect/http-api";
 import * as Http from "node:http";
 import {
@@ -176,7 +182,11 @@ const ApiLive = HttpApiBuilder.layer(Api).pipe(
 	Layer.provide([BearerLive, KeyLive, BasicLive, GateLive]),
 );
 
+// Buffered payloads past this answer 413; `MAX_BODY_SIZE` in the Rust twin matches.
+const MaxBodySizeLive = Layer.succeed(HttpIncomingMessage.MaxBodySize)(ByteSize.bytes(1024));
+
 const ServerLive = HttpRouter.serve(ApiLive, { disableListenLog: true, disableLogger: true }).pipe(
+	Layer.provide(MaxBodySizeLive),
 	Layer.provideMerge(NodeHttpServer.layer(Http.createServer, { port: 0, host: "127.0.0.1" })),
 );
 

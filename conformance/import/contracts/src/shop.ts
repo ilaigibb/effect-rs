@@ -83,7 +83,31 @@ const Items = HttpApiGroup.make("items")
       payload: { q: Schema.String, page: Schema.optionalKey(Schema.Int) },
       success: Schema.Record(Schema.String, Schema.Int),
     }),
+  )
+  .add(
+    HttpApiEndpoint.post("echo", "/echo", {
+      payload: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("shout", "/shout", {
+      payload: Schema.String.pipe(HttpApiSchema.asText()),
+      success: Schema.String.pipe(HttpApiSchema.asText(), HttpApiSchema.status(201)),
+    }),
+  )
+  .add(
+    /** The bytes of `DIGITS` that a `Range` of `bytes=<first>-<last>` names. */
+    HttpApiEndpoint.get("part", "/digits", {
+      headers: { range: Schema.String },
+      success: HttpApiSchema.WithHeaders(
+        HttpApiSchema.StreamUint8Array().pipe(HttpApiSchema.status(206)),
+        { "content-range": Schema.String },
+      ),
+    }),
   );
+
+export const DIGITS = "0123456789";
 
 const Health = HttpApiGroup.make("health", { topLevel: true }).add(
   HttpApiEndpoint.get("health", "/health", { success: Schema.Literal("ok") }),
@@ -130,9 +154,36 @@ export class ClashingApi extends HttpApi.make("clashing")
         }),
       )
       .add(
+        HttpApiEndpoint.get("csv", "/csv", {
+          success: Schema.String.pipe(HttpApiSchema.asText({ contentType: "text/csv" })),
+        }),
+      )
+      .add(
+        HttpApiEndpoint.get("greet", "/greet", {
+          success: HttpApiSchema.WithHeaders(Schema.String.pipe(HttpApiSchema.asText()), {
+            "x-greeting": Schema.String,
+          }).pipe(HttpApiSchema.asJson()),
+        }),
+      )
+      .add(
         HttpApiEndpoint.get("problem", "/problem", {
           error: [Missing.pipe(HttpApiSchema.status(404)), Taken.pipe(HttpApiSchema.status(409))],
         }),
       )
-      .add(HttpApiEndpoint.get("fine", "/fine")),
+      .add(HttpApiEndpoint.get("fine", "/fine"))
+      // Effect matches media types without case or parameters, so these are rsfx's own.
+      .add(
+        HttpApiEndpoint.post("shout", "/shout", {
+          payload: Schema.String.pipe(HttpApiSchema.asText({ contentType: "Text/Plain; charset=utf-8" })),
+          success: Schema.String.pipe(HttpApiSchema.asText({ contentType: "Text/Plain" })),
+        }),
+      )
+      .add(
+        HttpApiEndpoint.post("blob", "/blob", {
+          payload: HttpApiSchema.StreamUint8Array({ contentType: "Application/Octet-Stream" }),
+          success: Schema.Uint8Array.pipe(
+            HttpApiSchema.asUint8Array({ contentType: "Application/Octet-Stream" }),
+          ),
+        }),
+      ),
   ) {}

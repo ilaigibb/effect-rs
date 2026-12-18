@@ -70,8 +70,13 @@ const expected = [
   { error: { _tag: "NotFound" } },
   { ok: "paid" },
   { ok: { "a b&c": 2 } },
+  { ok: "abc" },
+  { ok: "HEY" },
+  { ok: "4567 bytes 4-7/10" },
   { ok: "ok" },
 ];
+
+const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
 // Effect's built-in errors carry a marker for its error reporter, which is not on the wire.
 const plain = (value: unknown): unknown =>
@@ -106,6 +111,14 @@ describe.each(["effect", "rust"] as const)("%s server", (name) => {
             .receipt({ params: { id: 1 }, payload: Stream.make(new TextEncoder().encode("paid")) })
             .pipe(Effect.flatMap((body) => Stream.mkString(Stream.decodeText(body)))),
           items.search({ payload: { q: "a b&c", page: 2 } }),
+          Effect.map(items.echo({ payload: new TextEncoder().encode("abc") }), text),
+          items.shout({ payload: "hey" }),
+          Effect.flatMap(items.part({ headers: { range: "bytes=4-7" } }), ({ body, headers }) =>
+            Effect.map(
+              Stream.mkString(Stream.decodeText(body)),
+              (digits) => `${digits} ${headers["content-range"]}`,
+            ),
+          ),
           client.health(),
         ];
         return yield* Effect.forEach(calls, (call) =>

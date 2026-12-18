@@ -5,8 +5,9 @@
 //! (`StreamNdjson`) and [`Sse`] (`StreamSse`).
 //!
 //! The const parameter on a success type is its status, as `HttpApiSchema.status(...)` sets it.
-//! An endpoint with several successes or several payload encodings uses its own enum that
-//! implements [`Success`] or [`Payload`].
+//! [`WithHeaders`] adds response headers to a success (`HttpApiSchema.WithHeaders`). An endpoint
+//! with several successes or several payload encodings uses its own enum that implements
+//! [`Success`] or [`Payload`], written by hand: `import!` refuses them.
 
 use std::fmt;
 use std::future::Future;
@@ -18,9 +19,10 @@ use std::task::{Context, Poll};
 use crate::http::{Body, BoxError, Bytes, url_params};
 use futures_core::Stream;
 use http::header::CONTENT_TYPE;
-use http::{HeaderValue, Response, StatusCode};
+use http::{HeaderName, HeaderValue, Response, StatusCode};
 use http_body::Body as _;
 use rsfx::Never;
+use rsfx::schema::Schema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -108,9 +110,13 @@ async fn read(response: Response<Body>) -> Result<Bytes, String> {
         .map_err(|error| error.to_string())
 }
 
-pub(crate) fn decode_json<T: DeserializeOwned>(body: &[u8]) -> Result<T, String> {
+/// Decodes a JSON body as Effect does, every check of `T`'s schema included.
+pub(crate) fn decode_json<T: Schema + DeserializeOwned + 'static>(
+    body: &[u8],
+) -> Result<T, String> {
     let body: &[u8] = if body.is_empty() { b"null" } else { body };
-    serde_json::from_slice(body).map_err(|error| error.to_string())
+    let value = serde_json::from_slice(body).map_err(|error| error.to_string())?;
+    rsfx::schema::decode(value).map_err(|error| error.to_string())
 }
 
 impl Payload for () {
@@ -168,7 +174,7 @@ impl<const STATUS: u16> Success for Empty<STATUS> {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Json<T, const STATUS: u16 = 200>(pub T);
 
-impl<T: Serialize + DeserializeOwned + Send + 'static> Payload for Json<T> {
+impl<T: Schema + Serialize + DeserializeOwned + Send + 'static> Payload for Json<T> {
     fn content_types() -> &'static [&'static str] {
         &[APPLICATION_JSON]
     }
@@ -191,7 +197,7 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Payload for Json<T> {
     }
 }
 
-impl<T: Serialize + DeserializeOwned + Send + 'static, const STATUS: u16> Success
+impl<T: Schema + Serialize + DeserializeOwned + Send + 'static, const STATUS: u16> Success
     for Json<T, STATUS>
 {
     fn into_response(self) -> Result<Response<Body>, String> {
@@ -444,6 +450,65 @@ impl Stream for Limited {
     }
 }
 
+/// A success and its response headers: `HttpApiSchema.WithHeaders(schema, headers)`, made with
+/// `HttpApiSchema.withHeaders({ body, headers })`. `body` keeps its own status and encoding, and
+/// `headers` crosses as request headers do: through its schema, by lowercase name. Each replaces
+/// one the body set, `content-type` included, as Effect's `HttpServerResponse.setHeaders` does.
+#[derive(Debug)]
+pub struct WithHeaders<B, H> {
+    pub body: B,
+    pub headers: H,
+}
+
+impl<B, H> Success for WithHeaders<B, H>
+where
+    B: Success,
+    H: rsfx::schema::Schema + Serialize + DeserializeOwned + Send + 'static,
+{
+    fn into_response(self) -> Result<Response<Body>, String> {
+        // An empty array is still a header, its value empty, as Effect's `Headers` joins it.
+        let empty: Vec<(String, String)> =
+            match rsfx::schema::encode(&self.headers).map_err(|e| e.to_string())? {
+                serde_json::Value::Object(fields) => fields
+                    .into_iter()
+                    .filter(|(_, value)| value.as_array().is_some_and(Vec::is_empty))
+                    .map(|(name, _)| (name, String::new()))
+                    .collect(),
+                _ => Vec::new(),
+            };
+        let pairs = string_tree::encode(&self.headers).map_err(|e| e.to_string())?;
+        let mut joined: Vec<(String, String)> = Vec::new();
+        for (name, value) in pairs.into_iter().chain(empty) {
+            let name = name.to_lowercase();
+            // An array crosses as one header, its values joined, as Effect's `Headers` does.
+            match joined.iter_mut().find(|(joined, _)| *joined == name) {
+                Some((_, values)) => *values = format!("{values}, {value}"),
+                None => joined.push((name, value)),
+            }
+        }
+        let mut response = self.body.into_response()?;
+        for (name, value) in joined {
+            let name = HeaderName::from_bytes(name.as_bytes()).map_err(|e| e.to_string())?;
+            let value = HeaderValue::from_str(&value).map_err(|e| e.to_string())?;
+            response.headers_mut().insert(name, value);
+        }
+        Ok(response)
+    }
+
+    fn accepts(status: StatusCode) -> bool {
+        B::accepts(status)
+    }
+
+    async fn from_response(response: Response<Body>) -> Result<Self, String> {
+        let headers = string_tree::decode(&string_tree::header_pairs(response.headers()))
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            body: B::from_response(response).await?,
+            headers,
+        })
+    }
+}
+
 /// A stream of JSON values, one per line: `HttpApiSchema.StreamNdjson`. On the server an `Err`
 /// aborts the response, as a failing element does in Effect.
 pub struct Ndjson<T>(pub BoxStream<Result<T, BoxError>>);
@@ -454,7 +519,7 @@ impl<T: Send + 'static> Ndjson<T> {
     }
 }
 
-impl<T: Serialize + DeserializeOwned + Send + 'static> Success for Ndjson<T> {
+impl<T: Schema + Serialize + DeserializeOwned + Send + 'static> Success for Ndjson<T> {
     fn into_response(self) -> Result<Response<Body>, String> {
         let lines = MapStream(self.0, |item: Result<T, BoxError>| {
             let mut line = rsfx::json::to_vec(&item?)?;
@@ -470,10 +535,11 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Success for Ndjson<T> {
 
     async fn from_response(response: Response<Body>) -> Result<Self, String> {
         let lines = Lines::new(response.into_body());
-        Ok(Ndjson(Box::pin(MapStream(
-            Box::pin(lines),
-            |line: Result<String, BoxError>| Ok(serde_json::from_str(&line?)?),
-        ))))
+        let items = MapStream(
+            Box::pin(NonBlank(lines)),
+            |line: Result<String, BoxError>| Ok(rsfx::schema::decode_str(&line?)?),
+        );
+        Ok(Ndjson(Box::pin(UntilError(Some(items)))))
     }
 }
 
@@ -507,8 +573,8 @@ const STREAM_FAILURE_EVENT: &str = "effect/http-api/stream/failure";
 
 impl<T, E> Success for Sse<T, E>
 where
-    T: Serialize + DeserializeOwned + Send + 'static,
-    E: Serialize + DeserializeOwned + Send + 'static,
+    T: Schema + Serialize + DeserializeOwned + Send + 'static,
+    E: Schema + Serialize + DeserializeOwned + Send + 'static,
 {
     fn into_response(self) -> Result<Response<Body>, String> {
         let events = SseEncoder {
@@ -580,7 +646,9 @@ struct SseDecoder<T, E> {
     _marker: std::marker::PhantomData<fn() -> (T, E)>,
 }
 
-impl<T: DeserializeOwned, E: DeserializeOwned> SseDecoder<T, E> {
+impl<T: Schema + DeserializeOwned + 'static, E: Schema + DeserializeOwned + 'static>
+    SseDecoder<T, E>
+{
     fn dispatch(&mut self) -> Option<Result<T, StreamFailure<E>>> {
         let event = self.event.take();
         if self.data.is_empty() {
@@ -591,13 +659,16 @@ impl<T: DeserializeOwned, E: DeserializeOwned> SseDecoder<T, E> {
             self.done = true;
             #[derive(serde::Deserialize)]
             #[serde(tag = "_tag")]
-            enum Reason<E> {
-                Fail { error: E },
+            enum Reason {
+                Fail { error: serde_json::Value },
                 Die { defect: serde_json::Value },
             }
-            let failure = match serde_json::from_str::<Vec<Reason<E>>>(&data) {
+            let failure = match serde_json::from_str::<Vec<Reason>>(&data) {
                 Ok(reasons) => match reasons.into_iter().next() {
-                    Some(Reason::Fail { error }) => StreamFailure::Fail(error),
+                    Some(Reason::Fail { error }) => rsfx::schema::decode(error).map_or_else(
+                        |error| StreamFailure::Die(error.to_string()),
+                        StreamFailure::Fail,
+                    ),
                     Some(Reason::Die { defect }) => StreamFailure::Die(defect.to_string()),
                     None => StreamFailure::Die("empty failure".into()),
                 },
@@ -605,11 +676,17 @@ impl<T: DeserializeOwned, E: DeserializeOwned> SseDecoder<T, E> {
             };
             return Some(Err(failure));
         }
-        Some(serde_json::from_str(&data).map_err(|error| StreamFailure::Die(error.to_string())))
+        let item =
+            rsfx::schema::decode_str(&data).map_err(|error| StreamFailure::Die(error.to_string()));
+        // An Effect stream ends at its first failure.
+        self.done = item.is_err();
+        Some(item)
     }
 }
 
-impl<T: DeserializeOwned, E: DeserializeOwned> Stream for SseDecoder<T, E> {
+impl<T: Schema + DeserializeOwned + 'static, E: Schema + DeserializeOwned + 'static> Stream
+    for SseDecoder<T, E>
+{
     type Item = Result<T, StreamFailure<E>>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -697,6 +774,41 @@ impl Stream for Lines {
     }
 }
 
+/// Lines without the blank ones (empty, or only spaces and tabs), which Effect's NDJSON decoder
+/// skips.
+struct NonBlank(Lines);
+
+impl Stream for NonBlank {
+    type Item = Result<String, BoxError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        loop {
+            match std::task::ready!(Pin::new(&mut self.0).poll_next(cx)) {
+                Some(Ok(line)) if line.bytes().all(|b| b == b' ' || b == b'\t') => continue,
+                item => return Poll::Ready(item),
+            }
+        }
+    }
+}
+
+/// Ends `stream` after its first `Err`, as an Effect stream ends at its first failure.
+struct UntilError<S>(Option<S>);
+
+impl<S: Stream<Item = Result<T, E>> + Unpin, T, E> Stream for UntilError<S> {
+    type Item = Result<T, E>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let Some(stream) = self.0.as_mut() else {
+            return Poll::Ready(None);
+        };
+        let item = std::task::ready!(Pin::new(stream).poll_next(cx));
+        if !matches!(item, Some(Ok(_))) {
+            self.0 = None;
+        }
+        Poll::Ready(item)
+    }
+}
+
 /// `stream.map(f)` without pulling in `futures-util`.
 struct MapStream<S: ?Sized, F>(Pin<Box<S>>, F);
 
@@ -757,5 +869,150 @@ mod tests {
         assert!(error.to_string().contains("larger than 6 bytes"));
         assert!(tripped.load(Ordering::Relaxed));
         assert!(next(&mut body).await.is_none());
+    }
+    #[derive(Debug, Serialize, serde::Deserialize, rsfx::schema::Schema)]
+    struct Tags {
+        #[serde(rename = "content-type")]
+        content_type: String,
+        #[serde(rename = "x-tag")]
+        tag: Vec<String>,
+    }
+
+    /// Serde reads any `i64`; the schema takes only what a JavaScript number holds exactly.
+    #[derive(Debug, PartialEq, Serialize, serde::Deserialize, rsfx::schema::Schema)]
+    struct Small {
+        #[schema(safe_int)]
+        n: i64,
+    }
+
+    const UNSAFE: i64 = 9_007_199_254_740_993;
+
+    fn streamed(content_type: &'static str, body: String) -> Response<Body> {
+        response(200, Some(content_type), body)
+    }
+
+    async fn collect<T>(mut stream: BoxStream<T>) -> Vec<T> {
+        let mut items = Vec::new();
+        while let Some(item) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            items.push(item);
+        }
+        items
+    }
+
+    #[tokio::test]
+    async fn stream_items_decode_through_their_schema_and_a_failure_ends_the_stream() {
+        let body = format!(
+            "{{\"n\":1}}
+{{\"n\":{UNSAFE}}}
+{{\"n\":2}}
+"
+        );
+        let Ndjson(lines) = Ndjson::<Small>::from_response(streamed(NDJSON, body))
+            .await
+            .unwrap();
+        let lines = collect(lines).await;
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].as_ref().unwrap(), &Small { n: 1 });
+        assert!(lines[1].is_err());
+
+        let body = format!(
+            "data: {{\"n\":1}}
+
+data: {{\"n\":{UNSAFE}}}
+
+data: {{\"n\":2}}
+
+"
+        );
+        let Sse(events) = Sse::<Small>::from_response(streamed(EVENT_STREAM, body))
+            .await
+            .unwrap();
+        let events = collect(events).await;
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0], Ok(Small { n: 1 }));
+        assert!(matches!(events[1], Err(StreamFailure::Die(_))));
+
+        let body = format!(
+            "event: {STREAM_FAILURE_EVENT}
+data: [{{\"_tag\":\"Fail\",\"error\":{{\"n\":{UNSAFE}}}}}]
+
+"
+        );
+        let Sse(events) = Sse::<Small, Small>::from_response(streamed(EVENT_STREAM, body))
+            .await
+            .unwrap();
+        assert!(matches!(
+            collect(events).await[..],
+            [Err(StreamFailure::Die(_))]
+        ));
+    }
+
+    #[tokio::test]
+    async fn ndjson_skips_blank_lines() {
+        let body = "{\"n\":1}\n\n \t\r\n{\"n\":2}\n".to_owned();
+        let Ndjson(lines) = Ndjson::<Small>::from_response(streamed(NDJSON, body))
+            .await
+            .unwrap();
+        let lines = collect(lines).await;
+        let lines = lines
+            .iter()
+            .map(|line| line.as_ref().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(lines, [&Small { n: 1 }, &Small { n: 2 }]);
+    }
+
+    #[test]
+    fn a_derived_error_decodes_through_its_schema() {
+        use crate::http_api::http_api_error::json_from_response;
+        let read = |n: i64| {
+            json_from_response::<Small>(
+                404,
+                StatusCode::NOT_FOUND,
+                format!("{{\"n\":{n}}}").as_bytes(),
+            )
+        };
+        assert_eq!(read(1), Some(Small { n: 1 }));
+        assert_eq!(read(UNSAFE), None);
+    }
+
+    #[test]
+    fn response_headers_replace_the_bodys_and_join_arrays() {
+        let headers = Tags {
+            content_type: "text/csv".into(),
+            tag: vec!["a".into(), "b".into()],
+        };
+        let response = WithHeaders {
+            body: Text::<200>("x".into()),
+            headers,
+        }
+        .into_response()
+        .unwrap();
+        let values = |name| response.headers().get_all(name).iter().collect::<Vec<_>>();
+        assert_eq!(values("content-type"), ["text/csv"]);
+        assert_eq!(values("x-tag"), ["a, b"]);
+    }
+
+    #[derive(Debug, Serialize, serde::Deserialize, rsfx::schema::Schema)]
+    struct Cleared {
+        #[serde(rename = "content-type")]
+        content_type: Vec<String>,
+    }
+
+    #[test]
+    fn an_empty_array_replaces_the_bodys_header_with_an_empty_one() {
+        let response = WithHeaders {
+            body: Text::<200>("x".into()),
+            headers: Cleared {
+                content_type: Vec::new(),
+            },
+        }
+        .into_response()
+        .unwrap();
+        let values = response
+            .headers()
+            .get_all("content-type")
+            .iter()
+            .collect::<Vec<_>>();
+        assert_eq!(values, [""]);
     }
 }

@@ -11,14 +11,14 @@ use std::fmt::Debug;
 
 use rsfx::http::HttpClient;
 use rsfx::http_api::{
-    Body, ByteStream, ClientError, Empty, Form, HttpApiBuilder, HttpApiClient, HttpServer, Json,
-    ServerRequest,
+    Binary, Body, ByteStream, ClientError, Empty, Form, HttpApiBuilder, HttpApiClient, HttpServer,
+    Json, ServerRequest, Text, WithHeaders,
 };
 use rsfx::schema::codec::serde::Serialize;
 use rsfx::schema::{JsonString, Schema};
 use serde_json::{Value, json};
 
-import!({ ShopApi, Item, ItemNotFound, OutOfStock } from "@acme/contracts/shop");
+import!({ ShopApi, DIGITS, Item, ItemNotFound, OutOfStock } from "@acme/contracts/shop");
 
 use shop_api::items::*;
 
@@ -111,6 +111,23 @@ async fn serve() -> std::io::Result<()> {
         .handle(Search, |request: ServerRequest<Search>| async move {
             let Form(SearchPayload { q, page }) = request.payload;
             Ok(Json(SearchSuccess([(q, page.unwrap_or(1))].into())))
+        })
+        .handle(Echo, |request: ServerRequest<Echo>| async move {
+            Ok(Binary(request.payload.0))
+        })
+        .handle(Shout, |request: ServerRequest<Shout>| async move {
+            Ok(Text(request.payload.0.to_uppercase()))
+        })
+        .handle(Part, |request: ServerRequest<Part>| async move {
+            let range = request.headers.range.trim_start_matches("bytes=");
+            let (first, last) = range.split_once('-').expect("a range");
+            let (first, last): (usize, usize) = (first.parse().unwrap(), last.parse().unwrap());
+            Ok(WithHeaders {
+                body: ByteStream(Body::full(&DIGITS[first..=last])),
+                headers: PartSuccessHeaders {
+                    content_range: format!("bytes {first}-{last}/{}", DIGITS.len()),
+                },
+            })
         })
         .handle(shop_api::Health, |_| async {
             Ok(Json(shop_api::HealthSuccess::Ok))
@@ -221,6 +238,31 @@ async fn call(url: &str) {
                     page: Some(2),
                 })
                 .await,
+        ),
+        outcome(
+            items
+                .echo(rsfx::http_api::Bytes::from_static(b"abc"))
+                .await
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
+        ),
+        outcome(items.shout("hey".into()).await),
+        outcome(
+            match items
+                .part(PartHeaders {
+                    range: "bytes=4-7".into(),
+                })
+                .await
+            {
+                Ok(WithHeaders { body, headers }) => {
+                    let digits = body.bytes().await.expect("reads");
+                    Ok(format!(
+                        "{} {}",
+                        String::from_utf8_lossy(&digits),
+                        headers.content_range
+                    ))
+                }
+                Err(error) => Err(error),
+            },
         ),
         outcome(client.health().await),
     ];
