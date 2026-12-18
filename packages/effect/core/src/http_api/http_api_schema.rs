@@ -535,9 +535,10 @@ impl<T: Schema + Serialize + DeserializeOwned + Send + 'static> Success for Ndjs
 
     async fn from_response(response: Response<Body>) -> Result<Self, String> {
         let lines = Lines::new(response.into_body());
-        let items = MapStream(Box::pin(lines), |line: Result<String, BoxError>| {
-            Ok(rsfx::schema::decode_str(&line?)?)
-        });
+        let items = MapStream(
+            Box::pin(NonBlank(lines)),
+            |line: Result<String, BoxError>| Ok(rsfx::schema::decode_str(&line?)?),
+        );
         Ok(Ndjson(Box::pin(UntilError(Some(items)))))
     }
 }
@@ -773,6 +774,23 @@ impl Stream for Lines {
     }
 }
 
+/// Lines without the blank ones (empty, or only spaces and tabs), which Effect's NDJSON decoder
+/// skips.
+struct NonBlank(Lines);
+
+impl Stream for NonBlank {
+    type Item = Result<String, BoxError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        loop {
+            match std::task::ready!(Pin::new(&mut self.0).poll_next(cx)) {
+                Some(Ok(line)) if line.bytes().all(|b| b == b' ' || b == b'\t') => continue,
+                item => return Poll::Ready(item),
+            }
+        }
+    }
+}
+
 /// Ends `stream` after its first `Err`, as an Effect stream ends at its first failure.
 struct UntilError<S>(Option<S>);
 
@@ -927,6 +945,20 @@ data: [{{\"_tag\":\"Fail\",\"error\":{{\"n\":{UNSAFE}}}}}]
             collect(events).await[..],
             [Err(StreamFailure::Die(_))]
         ));
+    }
+
+    #[tokio::test]
+    async fn ndjson_skips_blank_lines() {
+        let body = "{\"n\":1}\n\n \t\r\n{\"n\":2}\n".to_owned();
+        let Ndjson(lines) = Ndjson::<Small>::from_response(streamed(NDJSON, body))
+            .await
+            .unwrap();
+        let lines = collect(lines).await;
+        let lines = lines
+            .iter()
+            .map(|line| line.as_ref().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(lines, [&Small { n: 1 }, &Small { n: 2 }]);
     }
 
     #[test]
