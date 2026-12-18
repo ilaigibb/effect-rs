@@ -97,6 +97,11 @@ const Items = HttpApiGroup.make("items")
     }),
   )
   .add(
+    HttpApiEndpoint.get("page", "/page", {
+      success: Schema.String.pipe(HttpApiSchema.asText({ contentType: "text/html" })),
+    }),
+  )
+  .add(
     /** The bytes of `DIGITS` that a `Range` of `bytes=<first>-<last>` names. */
     HttpApiEndpoint.get("part", "/digits", {
       headers: { range: Schema.String },
@@ -151,11 +156,6 @@ export class ClashingApi extends HttpApi.make("clashing")
           payload: Schema.Struct({ a: Schema.String }).pipe(
             HttpApiSchema.asJson({ contentType: "application/vnd.acme+json" }),
           ),
-        }),
-      )
-      .add(
-        HttpApiEndpoint.get("csv", "/csv", {
-          success: Schema.String.pipe(HttpApiSchema.asText({ contentType: "text/csv" })),
         }),
       )
       .add(

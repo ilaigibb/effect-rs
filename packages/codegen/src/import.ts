@@ -102,6 +102,8 @@ export interface EndpointItem {
     readonly representation: number | null;
     readonly encoding: "json" | RawEncoding | "stream";
     readonly headers: number | null;
+    /** A raw body's content type when it is not its encoding's default. */
+    readonly contentType: string | null;
   };
   readonly error: number | null;
   readonly errors: ReadonlyArray<ErrorCaseItem>;
@@ -408,6 +410,7 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
               representation: at(own.success.ast),
               encoding: own.success.encoding,
               headers: at(own.success.headers),
+              contentType: own.success.contentType,
             },
             error: own.errors.length === 0 ? null : part(unionOf(own.errors)),
             errors: own.cases,
@@ -519,6 +522,7 @@ interface EndpointParts {
     readonly ast: SchemaAST.AST | null;
     readonly encoding: EndpointItem["success"]["encoding"];
     readonly headers: SchemaAST.AST | null;
+    readonly contentType: string | null;
   };
   /** Each declared error once, as the union the endpoint fails with. */
   readonly errors: ReadonlyArray<SchemaAST.AST>;
@@ -535,7 +539,13 @@ function emptyEndpoint(endpoint: HttpApiEndpoint.Top, problem: string): Endpoint
     query: null,
     headers: null,
     payload: null,
-    success: { status: 204, representation: null, encoding: "json", headers: null },
+    success: {
+      status: 204,
+      representation: null,
+      encoding: "json",
+      headers: null,
+      contentType: null,
+    },
     error: null,
     errors: [],
     problem,
@@ -573,7 +583,13 @@ function describeEndpoint(
     schema.contentTypes.length === 1 && mediaType(schema.contentType) === OCTET_STREAM
       ? undefined
       : `endpoint ${name} streams bytes as \`${schema.contentTypes.join(", ")}\`, and rsfx sends and accepts \`${OCTET_STREAM}\` only. Fix: drop the \`contentType\` option`;
-  let success: EndpointParts["success"] = { status: 204, ast: null, encoding: "json", headers: null };
+  let success: EndpointParts["success"] = {
+    status: 204,
+    ast: null,
+    encoding: "json",
+    headers: null,
+    contentType: null,
+  };
   if (successes[0] !== undefined) {
     // `WithHeaders` keeps its body schema at `.schema` and its headers' codec at `.headers`.
     const withHeaders = HttpApiSchema.isWithHeaders(successes[0]) ? successes[0] : undefined;
@@ -583,7 +599,7 @@ function describeEndpoint(
     if (HttpApiSchema.isStreamUint8Array(declared)) {
       const problem = octetOnly(declared);
       if (problem) return problem;
-      success = { status, ast: null, encoding: "stream", headers };
+      success = { status, ast: null, encoding: "stream", headers, contentType: null };
     } else {
       const schema = original(declared);
       if (special(declared) || special(schema))
@@ -596,14 +612,15 @@ function describeEndpoint(
       const raw = rawBody(encoding, schema);
       if (typeof raw === "string") return `endpoint ${name} answers ${raw}`;
       const expected = DEFAULT_CONTENT_TYPES[encoding as keyof typeof DEFAULT_CONTENT_TYPES];
-      if (raw !== undefined && mediaType(contentType) !== expected)
-        return `endpoint ${name} answers as \`${contentType}\`, and rsfx sends and accepts \`${expected}\` only. Fix: drop the \`contentType\` option`;
+      // A client reads raw bytes and text whatever their content type, so only the server's differs.
+      const own = raw !== undefined && mediaType(contentType) !== expected ? contentType : null;
       if (HttpApiSchema.isNoContent(schema.ast))
-        success = { status, ast: null, encoding: "json", headers };
-      else if (raw !== undefined) success = { status, ast: null, encoding: raw.raw, headers };
+        success = { status, ast: null, encoding: "json", headers, contentType: null };
+      else if (raw !== undefined)
+        success = { status, ast: null, encoding: raw.raw, headers, contentType: own };
       else if (encoding !== "Json")
         return `endpoint ${name} answers as ${encoding}, and rsfx imports JSON, bytes, text and \`StreamUint8Array\` successes only. Fix: answer with JSON`;
-      else success = { status, ast: schema.ast, encoding: "json", headers };
+      else success = { status, ast: schema.ast, encoding: "json", headers, contentType: null };
     }
   }
   const payloads = [...endpoint.payload.values()];

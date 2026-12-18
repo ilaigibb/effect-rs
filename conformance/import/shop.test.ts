@@ -141,6 +141,12 @@ describe.each(["effect", "rust"] as const)("%s server", (name) => {
     expect(output.trim().split("\n").map((line) => JSON.parse(line))).toEqual(expected);
   });
 
+  it("sends text with the content type it declares", async () => {
+    const response = await fetch(`${servers.get(name)}/page`);
+    expect(response.headers.get("content-type")).toBe("text/html");
+    expect(await response.text()).toBe("<p>shop</p>");
+  });
+
   it("sends a no-content error as an empty 404", async () => {
     const response = await fetch(`${servers.get(name)}/items/9`);
     expect(response.status).toBe(404);

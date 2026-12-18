@@ -172,6 +172,9 @@ pub struct SuccessItem {
     pub encoding: SuccessEncoding,
     /// The response headers of a `WithHeaders` success.
     pub headers: Option<usize>,
+    /// A raw body's content type when it is not its encoding's default.
+    #[serde(default, rename = "contentType")]
+    pub content_type: Option<String>,
 }
 
 /// How a success's body crosses: JSON (or none), `asUint8Array`, `asText`, or `StreamUint8Array`.

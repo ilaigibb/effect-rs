@@ -2412,13 +2412,18 @@ fn endpoint_module(
                 let _ = write!(code, "\npub type {ty}{suffix} = {};\n", types[at]);
             }
         }
+        let content_type = endpoint.success.content_type.as_ref().map_or(String::new(), |own| {
+            format!(
+                "    const SUCCESS_CONTENT_TYPE: ::std::option::Option<&'static str> = ::std::option::Option::Some({own:?});\n"
+            )
+        });
         let doc = format!(
             "`{} {}`, the endpoint `{}`.",
             endpoint.method, endpoint.path, endpoint.name
         );
         let _ = write!(
             code,
-            "\n#[doc = {doc:?}]\n#[derive(Clone, Copy, Debug, Default)]\npub struct {ty};\n\nimpl {api}::HttpApiEndpoint for {ty} {{\n    const NAME: &'static str = {:?};\n    const METHOD: {api}::Method = {api}::Method::{};\n    const PATH: &'static str = {:?};\n    type Params = {};\n    type Query = {};\n    type Headers = {};\n    type Payload = {payload_type};\n    type Success = {success_type};\n    type Error = {error_type};\n\n{error_fns}}}\n",
+            "\n#[doc = {doc:?}]\n#[derive(Clone, Copy, Debug, Default)]\npub struct {ty};\n\nimpl {api}::HttpApiEndpoint for {ty} {{\n    const NAME: &'static str = {:?};\n    const METHOD: {api}::Method = {api}::Method::{};\n    const PATH: &'static str = {:?};\n    type Params = {};\n    type Query = {};\n    type Headers = {};\n    type Payload = {payload_type};\n    type Success = {success_type};\n    type Error = {error_type};\n{content_type}\n{error_fns}}}\n",
             endpoint.name,
             endpoint.method,
             endpoint.path,
