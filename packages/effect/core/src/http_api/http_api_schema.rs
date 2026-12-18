@@ -466,8 +466,19 @@ where
     H: rsfx::schema::Schema + Serialize + DeserializeOwned + Send + 'static,
 {
     fn into_response(self) -> Result<Response<Body>, String> {
+        // An empty array is still a header, its value empty, as Effect's `Headers` joins it.
+        let empty: Vec<(String, String)> =
+            match rsfx::schema::encode(&self.headers).map_err(|e| e.to_string())? {
+                serde_json::Value::Object(fields) => fields
+                    .into_iter()
+                    .filter(|(_, value)| value.as_array().is_some_and(Vec::is_empty))
+                    .map(|(name, _)| (name, String::new()))
+                    .collect(),
+                _ => Vec::new(),
+            };
+        let pairs = string_tree::encode(&self.headers).map_err(|e| e.to_string())?;
         let mut joined: Vec<(String, String)> = Vec::new();
-        for (name, value) in string_tree::encode(&self.headers).map_err(|e| e.to_string())? {
+        for (name, value) in pairs.into_iter().chain(empty) {
             let name = name.to_lowercase();
             // An array crosses as one header, its values joined, as Effect's `Headers` does.
             match joined.iter_mut().find(|(joined, _)| *joined == name) {
@@ -524,10 +535,10 @@ impl<T: Schema + Serialize + DeserializeOwned + Send + 'static> Success for Ndjs
 
     async fn from_response(response: Response<Body>) -> Result<Self, String> {
         let lines = Lines::new(response.into_body());
-        Ok(Ndjson(Box::pin(MapStream(
-            Box::pin(lines),
-            |line: Result<String, BoxError>| Ok(rsfx::schema::decode_str(&line?)?),
-        ))))
+        let items = MapStream(Box::pin(lines), |line: Result<String, BoxError>| {
+            Ok(rsfx::schema::decode_str(&line?)?)
+        });
+        Ok(Ndjson(Box::pin(UntilError(Some(items)))))
     }
 }
 
@@ -664,7 +675,11 @@ impl<T: Schema + DeserializeOwned + 'static, E: Schema + DeserializeOwned + 'sta
             };
             return Some(Err(failure));
         }
-        Some(rsfx::schema::decode_str(&data).map_err(|error| StreamFailure::Die(error.to_string())))
+        let item =
+            rsfx::schema::decode_str(&data).map_err(|error| StreamFailure::Die(error.to_string()));
+        // An Effect stream ends at its first failure.
+        self.done = item.is_err();
+        Some(item)
     }
 }
 
@@ -755,6 +770,24 @@ impl Stream for Lines {
                 }
             }
         }
+    }
+}
+
+/// Ends `stream` after its first `Err`, as an Effect stream ends at its first failure.
+struct UntilError<S>(Option<S>);
+
+impl<S: Stream<Item = Result<T, E>> + Unpin, T, E> Stream for UntilError<S> {
+    type Item = Result<T, E>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let Some(stream) = self.0.as_mut() else {
+            return Poll::Ready(None);
+        };
+        let item = std::task::ready!(Pin::new(stream).poll_next(cx));
+        if !matches!(item, Some(Ok(_))) {
+            self.0 = None;
+        }
+        Poll::Ready(item)
     }
 }
 
@@ -849,16 +882,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stream_items_decode_through_their_schema() {
+    async fn stream_items_decode_through_their_schema_and_a_failure_ends_the_stream() {
         let body = format!(
             "{{\"n\":1}}
 {{\"n\":{UNSAFE}}}
+{{\"n\":2}}
 "
         );
         let Ndjson(lines) = Ndjson::<Small>::from_response(streamed(NDJSON, body))
             .await
             .unwrap();
         let lines = collect(lines).await;
+        assert_eq!(lines.len(), 2);
         assert_eq!(lines[0].as_ref().unwrap(), &Small { n: 1 });
         assert!(lines[1].is_err());
 
@@ -867,12 +902,15 @@ mod tests {
 
 data: {{\"n\":{UNSAFE}}}
 
+data: {{\"n\":2}}
+
 "
         );
         let Sse(events) = Sse::<Small>::from_response(streamed(EVENT_STREAM, body))
             .await
             .unwrap();
         let events = collect(events).await;
+        assert_eq!(events.len(), 2);
         assert_eq!(events[0], Ok(Small { n: 1 }));
         assert!(matches!(events[1], Err(StreamFailure::Die(_))));
 
@@ -920,5 +958,29 @@ data: [{{\"_tag\":\"Fail\",\"error\":{{\"n\":{UNSAFE}}}}}]
         let values = |name| response.headers().get_all(name).iter().collect::<Vec<_>>();
         assert_eq!(values("content-type"), ["text/csv"]);
         assert_eq!(values("x-tag"), ["a, b"]);
+    }
+
+    #[derive(Debug, Serialize, serde::Deserialize, rsfx::schema::Schema)]
+    struct Cleared {
+        #[serde(rename = "content-type")]
+        content_type: Vec<String>,
+    }
+
+    #[test]
+    fn an_empty_array_replaces_the_bodys_header_with_an_empty_one() {
+        let response = WithHeaders {
+            body: Text::<200>("x".into()),
+            headers: Cleared {
+                content_type: Vec::new(),
+            },
+        }
+        .into_response()
+        .unwrap();
+        let values = response
+            .headers()
+            .get_all("content-type")
+            .iter()
+            .collect::<Vec<_>>();
+        assert_eq!(values, [""]);
     }
 }
