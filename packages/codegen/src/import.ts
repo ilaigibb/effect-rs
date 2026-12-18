@@ -570,7 +570,7 @@ function describeEndpoint(
   if (successes.length > 1)
     return `endpoint ${name} declares several successes, and rsfx imports one. Fix: declare one success`;
   const octetOnly = (schema: HttpApiSchema.StreamUint8Array) =>
-    schema.contentTypes.length === 1 && schema.contentType === OCTET_STREAM
+    schema.contentTypes.length === 1 && mediaType(schema.contentType) === OCTET_STREAM
       ? undefined
       : `endpoint ${name} streams bytes as \`${schema.contentTypes.join(", ")}\`, and rsfx sends and accepts \`${OCTET_STREAM}\` only. Fix: drop the \`contentType\` option`;
   let success: EndpointParts["success"] = { status: 204, ast: null, encoding: "json", headers: null };
@@ -592,7 +592,7 @@ function describeEndpoint(
       const raw = rawBody(encoding, schema);
       if (typeof raw === "string") return `endpoint ${name} answers ${raw}`;
       const expected = DEFAULT_CONTENT_TYPES[encoding as keyof typeof DEFAULT_CONTENT_TYPES];
-      if (raw !== undefined && contentType !== expected)
+      if (raw !== undefined && mediaType(contentType) !== expected)
         return `endpoint ${name} answers as \`${contentType}\`, and rsfx sends and accepts \`${expected}\` only. Fix: drop the \`contentType\` option`;
       if (HttpApiSchema.isNoContent(schema.ast))
         success = { status, ast: null, encoding: "json", headers };
@@ -623,7 +623,7 @@ function describeEndpoint(
     )
       return `endpoint ${name} takes a ${encoding} payload, and rsfx imports JSON, URL-encoded, bytes, text and \`StreamUint8Array\` payloads only. Fix: take JSON`;
     const expected = DEFAULT_CONTENT_TYPES[encoding as keyof typeof DEFAULT_CONTENT_TYPES];
-    if (contentType !== expected)
+    if (mediaType(contentType) !== expected)
       return `endpoint ${name} takes its payload as \`${contentType}\`, and rsfx sends and accepts \`${expected}\` only. Fix: drop the \`contentType\` option`;
     const form = encoding === "FormUrlEncoded";
     payload =
@@ -711,6 +711,11 @@ function keepContent(ast: SchemaAST.AST): SchemaAST.AST {
 }
 
 const OCTET_STREAM = "application/octet-stream";
+
+/** A `content-type`'s media type, as Effect matches it: lowercased, without its parameters. */
+function mediaType(contentType: string): string {
+  return contentType.toLowerCase().split(";")[0]!.trim();
+}
 
 const DEFAULT_CONTENT_TYPES = {
   Json: "application/json",

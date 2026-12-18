@@ -163,5 +163,20 @@ export class ClashingApi extends HttpApi.make("clashing")
           error: [Missing.pipe(HttpApiSchema.status(404)), Taken.pipe(HttpApiSchema.status(409))],
         }),
       )
-      .add(HttpApiEndpoint.get("fine", "/fine")),
+      .add(HttpApiEndpoint.get("fine", "/fine"))
+      // Effect matches media types without case or parameters, so these are rsfx's own.
+      .add(
+        HttpApiEndpoint.post("shout", "/shout", {
+          payload: Schema.String.pipe(HttpApiSchema.asText({ contentType: "Text/Plain; charset=utf-8" })),
+          success: Schema.String.pipe(HttpApiSchema.asText({ contentType: "Text/Plain" })),
+        }),
+      )
+      .add(
+        HttpApiEndpoint.post("blob", "/blob", {
+          payload: HttpApiSchema.StreamUint8Array({ contentType: "Application/Octet-Stream" }),
+          success: Schema.Uint8Array.pipe(
+            HttpApiSchema.asUint8Array({ contentType: "Application/Octet-Stream" }),
+          ),
+        }),
+      ),
   ) {}
