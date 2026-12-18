@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures_util::StreamExt;
-use rsfx::http::http::{Request, Response, StatusCode, header};
+use rsfx::http::http::{HeaderValue, Request, Response, StatusCode, header};
 use rsfx::http::{Body, Handler, HttpServer, WebSocketUpgrade, empty_response};
 use rsfx::rpc::{RpcSerialization, RpcServer};
 use rsfx::socket::{CloseEvent, Frame, Socket};
@@ -133,11 +133,12 @@ impl DevServer {
             let openers = Arc::clone(&openers);
             let files = format!("/files/{}/", self.secret);
             let allowed = self.allowed(&request);
+            let reader = self.dev_origin(&request).cloned();
             async move {
                 let path = request.uri().path().to_owned();
                 if let Some(file) = path.strip_prefix(&files) {
                     return match file_server::path_of(file) {
-                        Some(file) => serve_file(file, request).await,
+                        Some(file) => serve_file(file, request, reader).await,
                         None => empty_response(StatusCode::NOT_FOUND),
                     };
                 }
@@ -159,18 +160,24 @@ impl DevServer {
 
     /// A websocket from a dev page: its `Origin`, and the run's secret in `?secret=`.
     fn allowed(&self, request: &Request<Body>) -> bool {
-        let origin = request
-            .headers()
-            .get(header::ORIGIN)
-            .and_then(|origin| origin.to_str().ok())
-            .and_then(|origin| Url::parse(origin).ok())
-            .is_some_and(|origin| self.is_dev_page(&origin));
+        let origin = self.dev_origin(request).is_some();
         let secret = request.uri().query().is_some_and(|query| {
             query
                 .split('&')
                 .any(|pair| pair.strip_prefix("secret=") == Some(self.secret.as_str()))
         });
         origin && secret
+    }
+
+    /// The request's `Origin`, when a dev page sent it.
+    fn dev_origin<'a>(&self, request: &'a Request<Body>) -> Option<&'a HeaderValue> {
+        request.headers().get(header::ORIGIN).filter(|origin| {
+            origin
+                .to_str()
+                .ok()
+                .and_then(|origin| Url::parse(origin).ok())
+                .is_some_and(|origin| self.is_dev_page(&origin))
+        })
     }
 
     /// The dev URL's origin, or another `*.localhost` on its port: browsers resolve those to this
@@ -245,10 +252,14 @@ async fn relay(socket: Socket, stream: Opened) {
     futures_util::future::select(std::pin::pin!(up), std::pin::pin!(down)).await;
 }
 
-async fn serve_file(path: String, request: Request<Body>) -> Response<Body> {
+async fn serve_file(
+    path: String,
+    request: Request<Body>,
+    reader: Option<HeaderValue>,
+) -> Response<Body> {
     let headers = request.headers().clone();
     let response = tokio::task::spawn_blocking(move || {
-        file_server::serve(std::path::Path::new(&path), &headers)
+        file_server::serve(std::path::Path::new(&path), &headers, reader.as_ref())
     })
     .await;
     match response {
@@ -330,6 +341,55 @@ mod tests {
             assert!(upgrade(port, &good, Some(origin)).await.contains("403"));
         }
         assert!(upgrade(port, &good, None).await.contains("403"));
+    }
+
+    #[tokio::test]
+    async fn lets_only_a_dev_page_read_a_file() {
+        let dev = DevServer::new(0, &Url::parse("http://localhost:1420").unwrap());
+        let file = std::env::temp_dir().join(format!("rsfx-dev-file-{}.png", dev.secret));
+        std::fs::write(&file, b"png").unwrap();
+        let encoded: String = file
+            .to_string_lossy()
+            .bytes()
+            .map(|byte| format!("%{byte:02X}"))
+            .collect();
+        let path = format!("/files/{}/{encoded}", dev.secret);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = RpcServer::builder::<Pings>()
+            .handle(|_: Ping, _| async { Ok(()) })
+            .build()
+            .unwrap();
+        let handler = dev.handler(server.clone(), server, Arc::default());
+        tokio::spawn(HttpServer::from_listener(listener).serve(handler));
+        let get = |origin: &'static str| {
+            let path = path.clone();
+            async move {
+                let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                    .await
+                    .unwrap();
+                let request = format!(
+                    "GET {path} HTTP/1.1
+Host: 127.0.0.1
+Origin: {origin}
+Connection: close
+
+"
+                );
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut response = String::new();
+                stream.read_to_string(&mut response).await.unwrap();
+                response.to_ascii_lowercase()
+            }
+        };
+
+        let page = get("http://alice.localhost:1420").await;
+        assert!(page.starts_with("http/1.1 200"));
+        assert!(page.contains("access-control-allow-origin: http://alice.localhost:1420"));
+        let other = get("http://evil.example").await;
+        assert!(other.starts_with("http/1.1 200"));
+        assert!(!other.contains("access-control-allow-origin"));
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use rsfx::http::http::{HeaderMap, Response, StatusCode, header};
+use rsfx::http::http::{HeaderMap, HeaderValue, Response, StatusCode, header};
 
 const MAX_RANGE: u64 = 8 * 1024 * 1024;
 
@@ -78,8 +78,9 @@ fn empty(status: StatusCode) -> Response<Vec<u8>> {
     Response::builder().status(status).body(Vec::new()).unwrap()
 }
 
-/// The response for `path`, honoring `Range` and `If-None-Match`.
-pub fn serve(path: &Path, request: &HeaderMap) -> Response<Vec<u8>> {
+/// The response for `path`, honoring `Range` and `If-None-Match`. `reader` is the page origin that
+/// may read the bytes, which `<img crossorigin>` and canvas reads need from another origin.
+pub fn serve(path: &Path, request: &HeaderMap, reader: Option<&HeaderValue>) -> Response<Vec<u8>> {
     let Ok(mut file) = std::fs::File::open(path) else {
         return empty(StatusCode::NOT_FOUND);
     };
@@ -108,7 +109,12 @@ pub fn serve(path: &Path, request: &HeaderMap) -> Response<Vec<u8>> {
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::ETAG, &etag)
         // Revalidate each time: the file can change, and the ETag keeps it cheap.
-        .header(header::CACHE_CONTROL, "no-cache");
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::VARY, "Origin");
+    let builder = match reader {
+        Some(origin) => builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin),
+        None => builder,
+    };
     if request
         .get(header::IF_NONE_MATCH)
         .is_some_and(|value| value.as_bytes() == etag.as_bytes())
