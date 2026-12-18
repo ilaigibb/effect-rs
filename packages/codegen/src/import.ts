@@ -588,9 +588,12 @@ function describeEndpoint(
       const schema = original(declared);
       if (special(declared) || special(schema))
         return `endpoint ${name} answers with a stream of values or an upgrade, which rsfx does not import yet. Fix: answer with one JSON schema or \`StreamUint8Array\``;
-      const encoding = HttpApiSchema.getResponseEncodingSchema(declared)._tag;
+      const { _tag: encoding, contentType } = HttpApiSchema.getResponseEncodingSchema(declared);
       const raw = rawBody(encoding, schema);
       if (typeof raw === "string") return `endpoint ${name} answers ${raw}`;
+      const expected = DEFAULT_CONTENT_TYPES[encoding as keyof typeof DEFAULT_CONTENT_TYPES];
+      if (raw !== undefined && contentType !== expected)
+        return `endpoint ${name} answers as \`${contentType}\`, and rsfx sends and accepts \`${expected}\` only. Fix: drop the \`contentType\` option`;
       if (HttpApiSchema.isNoContent(schema.ast))
         success = { status, ast: null, encoding: "json", headers };
       else if (raw !== undefined) success = { status, ast: null, encoding: raw.raw, headers };

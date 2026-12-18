@@ -7,7 +7,7 @@
 //! The const parameter on a success type is its status, as `HttpApiSchema.status(...)` sets it.
 //! [`WithHeaders`] adds response headers to a success (`HttpApiSchema.WithHeaders`). An endpoint
 //! with several successes or several payload encodings uses its own enum that implements
-//! [`Success`] or [`Payload`]; `import!` writes one for several successes.
+//! [`Success`] or [`Payload`], written by hand: `import!` refuses them.
 
 use std::fmt;
 use std::future::Future;
@@ -466,12 +466,19 @@ where
     H: rsfx::schema::Schema + Serialize + DeserializeOwned + Send + 'static,
 {
     fn into_response(self) -> Result<Response<Body>, String> {
-        let pairs = string_tree::encode(&self.headers).map_err(|error| error.to_string())?;
+        let mut joined: Vec<(String, String)> = Vec::new();
+        for (name, value) in string_tree::encode(&self.headers).map_err(|e| e.to_string())? {
+            let name = name.to_lowercase();
+            // An array crosses as one header, its values joined, as Effect's `Headers` does.
+            match joined.iter_mut().find(|(joined, _)| *joined == name) {
+                Some((_, values)) => *values = format!("{values}, {value}"),
+                None => joined.push((name, value)),
+            }
+        }
         let mut response = self.body.into_response()?;
-        for (name, value) in pairs {
-            let name = HeaderName::from_bytes(name.to_lowercase().as_bytes())
-                .map_err(|error| error.to_string())?;
-            let value = HeaderValue::from_str(&value).map_err(|error| error.to_string())?;
+        for (name, value) in joined {
+            let name = HeaderName::from_bytes(name.as_bytes()).map_err(|e| e.to_string())?;
+            let value = HeaderValue::from_str(&value).map_err(|e| e.to_string())?;
             response.headers_mut().insert(name, value);
         }
         Ok(response)
@@ -804,5 +811,29 @@ mod tests {
         assert!(error.to_string().contains("larger than 6 bytes"));
         assert!(tripped.load(Ordering::Relaxed));
         assert!(next(&mut body).await.is_none());
+    }
+    #[derive(Debug, Serialize, serde::Deserialize, rsfx::schema::Schema)]
+    struct Tags {
+        #[serde(rename = "content-type")]
+        content_type: String,
+        #[serde(rename = "x-tag")]
+        tag: Vec<String>,
+    }
+
+    #[test]
+    fn response_headers_replace_the_bodys_and_join_arrays() {
+        let headers = Tags {
+            content_type: "text/csv".into(),
+            tag: vec!["a".into(), "b".into()],
+        };
+        let response = WithHeaders {
+            body: Text::<200>("x".into()),
+            headers,
+        }
+        .into_response()
+        .unwrap();
+        let values = |name| response.headers().get_all(name).iter().collect::<Vec<_>>();
+        assert_eq!(values("content-type"), ["text/csv"]);
+        assert_eq!(values("x-tag"), ["a, b"]);
     }
 }

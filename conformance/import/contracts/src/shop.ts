@@ -154,6 +154,11 @@ export class ClashingApi extends HttpApi.make("clashing")
         }),
       )
       .add(
+        HttpApiEndpoint.get("csv", "/csv", {
+          success: Schema.String.pipe(HttpApiSchema.asText({ contentType: "text/csv" })),
+        }),
+      )
+      .add(
         HttpApiEndpoint.get("problem", "/problem", {
           error: [Missing.pipe(HttpApiSchema.status(404)), Taken.pipe(HttpApiSchema.status(409))],
         }),
