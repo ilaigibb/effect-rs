@@ -508,7 +508,7 @@ impl<T: Send + 'static> Ndjson<T> {
     }
 }
 
-impl<T: Serialize + DeserializeOwned + Send + 'static> Success for Ndjson<T> {
+impl<T: Schema + Serialize + DeserializeOwned + Send + 'static> Success for Ndjson<T> {
     fn into_response(self) -> Result<Response<Body>, String> {
         let lines = MapStream(self.0, |item: Result<T, BoxError>| {
             let mut line = rsfx::json::to_vec(&item?)?;
@@ -526,7 +526,7 @@ impl<T: Serialize + DeserializeOwned + Send + 'static> Success for Ndjson<T> {
         let lines = Lines::new(response.into_body());
         Ok(Ndjson(Box::pin(MapStream(
             Box::pin(lines),
-            |line: Result<String, BoxError>| Ok(serde_json::from_str(&line?)?),
+            |line: Result<String, BoxError>| Ok(rsfx::schema::decode_str(&line?)?),
         ))))
     }
 }
@@ -561,8 +561,8 @@ const STREAM_FAILURE_EVENT: &str = "effect/http-api/stream/failure";
 
 impl<T, E> Success for Sse<T, E>
 where
-    T: Serialize + DeserializeOwned + Send + 'static,
-    E: Serialize + DeserializeOwned + Send + 'static,
+    T: Schema + Serialize + DeserializeOwned + Send + 'static,
+    E: Schema + Serialize + DeserializeOwned + Send + 'static,
 {
     fn into_response(self) -> Result<Response<Body>, String> {
         let events = SseEncoder {
@@ -634,7 +634,9 @@ struct SseDecoder<T, E> {
     _marker: std::marker::PhantomData<fn() -> (T, E)>,
 }
 
-impl<T: DeserializeOwned, E: DeserializeOwned> SseDecoder<T, E> {
+impl<T: Schema + DeserializeOwned + 'static, E: Schema + DeserializeOwned + 'static>
+    SseDecoder<T, E>
+{
     fn dispatch(&mut self) -> Option<Result<T, StreamFailure<E>>> {
         let event = self.event.take();
         if self.data.is_empty() {
@@ -645,13 +647,16 @@ impl<T: DeserializeOwned, E: DeserializeOwned> SseDecoder<T, E> {
             self.done = true;
             #[derive(serde::Deserialize)]
             #[serde(tag = "_tag")]
-            enum Reason<E> {
-                Fail { error: E },
+            enum Reason {
+                Fail { error: serde_json::Value },
                 Die { defect: serde_json::Value },
             }
-            let failure = match serde_json::from_str::<Vec<Reason<E>>>(&data) {
+            let failure = match serde_json::from_str::<Vec<Reason>>(&data) {
                 Ok(reasons) => match reasons.into_iter().next() {
-                    Some(Reason::Fail { error }) => StreamFailure::Fail(error),
+                    Some(Reason::Fail { error }) => rsfx::schema::decode(error).map_or_else(
+                        |error| StreamFailure::Die(error.to_string()),
+                        StreamFailure::Fail,
+                    ),
                     Some(Reason::Die { defect }) => StreamFailure::Die(defect.to_string()),
                     None => StreamFailure::Die("empty failure".into()),
                 },
@@ -659,11 +664,13 @@ impl<T: DeserializeOwned, E: DeserializeOwned> SseDecoder<T, E> {
             };
             return Some(Err(failure));
         }
-        Some(serde_json::from_str(&data).map_err(|error| StreamFailure::Die(error.to_string())))
+        Some(rsfx::schema::decode_str(&data).map_err(|error| StreamFailure::Die(error.to_string())))
     }
 }
 
-impl<T: DeserializeOwned, E: DeserializeOwned> Stream for SseDecoder<T, E> {
+impl<T: Schema + DeserializeOwned + 'static, E: Schema + DeserializeOwned + 'static> Stream
+    for SseDecoder<T, E>
+{
     type Item = Result<T, StreamFailure<E>>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
@@ -818,6 +825,84 @@ mod tests {
         content_type: String,
         #[serde(rename = "x-tag")]
         tag: Vec<String>,
+    }
+
+    /// Serde reads any `i64`; the schema takes only what a JavaScript number holds exactly.
+    #[derive(Debug, PartialEq, Serialize, serde::Deserialize, rsfx::schema::Schema)]
+    struct Small {
+        #[schema(safe_int)]
+        n: i64,
+    }
+
+    const UNSAFE: i64 = 9_007_199_254_740_993;
+
+    fn streamed(content_type: &'static str, body: String) -> Response<Body> {
+        response(200, Some(content_type), body)
+    }
+
+    async fn collect<T>(mut stream: BoxStream<T>) -> Vec<T> {
+        let mut items = Vec::new();
+        while let Some(item) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            items.push(item);
+        }
+        items
+    }
+
+    #[tokio::test]
+    async fn stream_items_decode_through_their_schema() {
+        let body = format!(
+            "{{\"n\":1}}
+{{\"n\":{UNSAFE}}}
+"
+        );
+        let Ndjson(lines) = Ndjson::<Small>::from_response(streamed(NDJSON, body))
+            .await
+            .unwrap();
+        let lines = collect(lines).await;
+        assert_eq!(lines[0].as_ref().unwrap(), &Small { n: 1 });
+        assert!(lines[1].is_err());
+
+        let body = format!(
+            "data: {{\"n\":1}}
+
+data: {{\"n\":{UNSAFE}}}
+
+"
+        );
+        let Sse(events) = Sse::<Small>::from_response(streamed(EVENT_STREAM, body))
+            .await
+            .unwrap();
+        let events = collect(events).await;
+        assert_eq!(events[0], Ok(Small { n: 1 }));
+        assert!(matches!(events[1], Err(StreamFailure::Die(_))));
+
+        let body = format!(
+            "event: {STREAM_FAILURE_EVENT}
+data: [{{\"_tag\":\"Fail\",\"error\":{{\"n\":{UNSAFE}}}}}]
+
+"
+        );
+        let Sse(events) = Sse::<Small, Small>::from_response(streamed(EVENT_STREAM, body))
+            .await
+            .unwrap();
+        assert!(matches!(
+            collect(events).await[..],
+            [Err(StreamFailure::Die(_))]
+        ));
+    }
+
+    #[test]
+    fn a_derived_error_decodes_through_its_schema() {
+        use crate::http_api::http_api_error::json_from_response;
+        let read = |n: i64| {
+            json_from_response::<Small>(
+                404,
+                StatusCode::NOT_FOUND,
+                format!("{{\"n\":{n}}}").as_bytes(),
+            )
+        };
+        assert_eq!(read(1), Some(Small { n: 1 }));
+        assert_eq!(read(UNSAFE), None);
     }
 
     #[test]

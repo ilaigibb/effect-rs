@@ -1,6 +1,6 @@
-//! `#[derive(HttpApiError)]`: a struct answers with its serde JSON and its
-//! `#[http_api(status = N)]` (500 by default, as an error without `httpApiStatus` in Effect); add
-//! `no_content` for an empty body. An enum of newtype variants delegates to each variant.
+//! `#[derive(HttpApiError)]`: a struct answers with its JSON and its `#[http_api(status = N)]`
+//! (500 by default, as an error without `httpApiStatus` in Effect), and is read back through its
+//! `Schema`; add `no_content` for an empty body. An enum of newtype variants delegates to each variant.
 
 use proc_macro2::TokenStream;
 use quote::quote;

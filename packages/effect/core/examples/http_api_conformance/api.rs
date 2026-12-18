@@ -25,14 +25,15 @@ pub struct User {
     pub email: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, HttpApiError)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema, HttpApiError)]
 #[serde(tag = "_tag")]
 #[http_api(status = 404)]
 pub struct UserNotFound {
+    #[schema(safe_int)]
     pub id: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, HttpApiError)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema, HttpApiError)]
 #[serde(tag = "_tag")]
 #[http_api(status = 409)]
 pub struct EmailTaken {
@@ -40,13 +41,13 @@ pub struct EmailTaken {
 }
 
 /// No status: Effect answers it with 500.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, HttpApiError)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema, HttpApiError)]
 #[serde(tag = "_tag")]
 pub struct NoStatusError {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, HttpApiError)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Schema, HttpApiError)]
 #[serde(tag = "_tag")]
 #[http_api(status = 403)]
 pub struct Blocked {

@@ -1,10 +1,11 @@
 //! Typed errors, mirroring `effect/http-api/HttpApiError`.
 //!
 //! An endpoint's error is any [`EndpointError`]. Derive it with `#[derive(HttpApiError)]`: a
-//! struct answers with its JSON (serde) and `#[http_api(status = N)]` (500 without one, as in
-//! Effect), and an enum of newtype variants delegates to each variant, which is how an endpoint
-//! declares several errors. Tag each error struct with `#[serde(tag = "_tag")]` so its JSON
-//! carries `_tag` the way Effect's `Schema.TaggedError` does.
+//! struct answers with its JSON and `#[http_api(status = N)]` (500 without one, as in Effect),
+//! and the client reads it back through its schema, so a struct also derives `Schema`. An enum of
+//! newtype variants delegates to each variant, which is how an endpoint declares several errors.
+//! Tag each error struct with `#[serde(tag = "_tag")]` so its JSON carries `_tag` the way Effect's
+//! `Schema.TaggedError` does.
 
 use std::convert::Infallible;
 
@@ -49,8 +50,9 @@ pub fn json_response<T: Serialize>(status: u16, error: &T) -> Response {
     }
 }
 
-/// Decodes a JSON error body when the status is the error's. Used by the derive.
-pub fn json_from_response<T: DeserializeOwned>(
+/// Decodes a JSON error body through its schema when the status is the error's. Used by the
+/// derive.
+pub fn json_from_response<T: Schema + DeserializeOwned + 'static>(
     expected: u16,
     status: StatusCode,
     body: &[u8],
@@ -58,7 +60,7 @@ pub fn json_from_response<T: DeserializeOwned>(
     if status.as_u16() != expected {
         return None;
     }
-    serde_json::from_slice(body).ok()
+    rsfx::schema::decode(serde_json::from_slice(body).ok()?).ok()
 }
 
 pub(crate) fn has_tag(body: &[u8], tag: &str) -> bool {
