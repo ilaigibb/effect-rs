@@ -3,7 +3,12 @@
 
 extern crate rsfx_core as rsfx;
 
+use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::task::{Context, Poll, Wake, Waker};
+use std::time::Duration;
 
 use futures_core::Stream;
 use rsfx::{Capacity, Exit, Fiber, Never, PubSub, Subscription};
@@ -41,6 +46,50 @@ async fn taker(subscription: Subscription<i32>, count: usize) -> Fiber<Vec<i32>,
 
 fn range(from: i32, to: i32) -> Vec<i32> {
     (from..=to).collect()
+}
+
+fn poll<F: Future>(future: std::pin::Pin<&mut F>, waker: &Waker) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(waker))
+}
+
+/// What `future` answers without waiting.
+fn now<F: Future>(future: F) -> F::Output {
+    match poll(pin!(future), Waker::noop()) {
+        Poll::Ready(value) => value,
+        Poll::Pending => panic!("it waited"),
+    }
+}
+
+/// A waker that counts its wakes.
+#[derive(Default)]
+struct Counted(AtomicUsize);
+
+impl Wake for Counted {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A waker that looks at its PubSub when woken, as a scheduler may.
+struct Looks(PubSub<i32>);
+
+impl Wake for Looks {
+    fn wake(self: Arc<Self>) {
+        let _ = self.0.size();
+    }
+}
+
+/// Runs `test` on its own thread, failing if it deadlocks.
+fn finishes(test: impl FnOnce() + Send + 'static) {
+    let (done, finished) = mpsc::channel();
+    std::thread::spawn(move || {
+        test();
+        let _ = done.send(());
+    });
+    assert!(
+        finished.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "it deadlocked or panicked"
+    );
 }
 
 #[tokio::test]
@@ -515,4 +564,72 @@ async fn shutdown_still_interrupts_after_end() {
     assert!(interrupted(
         &spawn(async move { subscription.take().await }).join().await
     ));
+}
+
+#[test]
+fn a_dropped_take_leaves_the_next_message_to_the_take_still_waiting() {
+    let pubsub = PubSub::unbounded();
+    let subscription = pubsub.subscribe();
+    let waiting = Arc::new(Counted::default());
+    let waiting_waker = Waker::from(Arc::clone(&waiting));
+    let mut dropped = Box::pin(subscription.take());
+    assert!(poll(dropped.as_mut(), &Waker::from(Arc::new(Counted::default()))).is_pending());
+    let mut take = pin!(subscription.take());
+    assert!(poll(take.as_mut(), &waiting_waker).is_pending());
+    drop(dropped);
+    pubsub.try_publish(1);
+    assert_eq!(waiting.0.load(Ordering::SeqCst), 1);
+    assert_eq!(poll(take.as_mut(), &waiting_waker), Poll::Ready(1));
+}
+
+#[test]
+fn a_message_handed_to_a_waiting_take_is_not_taken_by_a_later_one() {
+    let pubsub = PubSub::unbounded();
+    let subscription = pubsub.subscribe();
+    let mut waiting = pin!(subscription.take());
+    assert!(poll(waiting.as_mut(), Waker::noop()).is_pending());
+    pubsub.try_publish(1);
+    assert_eq!(now(subscription.take_up_to(1)), Vec::<i32>::new());
+    let mut later = pin!(subscription.take());
+    assert!(poll(later.as_mut(), Waker::noop()).is_pending());
+    assert_eq!(poll(waiting.as_mut(), Waker::noop()), Poll::Ready(1));
+}
+
+#[test]
+fn remaining_counts_only_messages_no_take_was_handed() {
+    let pubsub = PubSub::unbounded();
+    let subscription = pubsub.subscribe();
+    let mut waiting = Box::pin(subscription.take());
+    assert!(poll(waiting.as_mut(), Waker::noop()).is_pending());
+    pubsub.try_publish(1);
+    pubsub.try_publish(2);
+    assert_eq!(now(subscription.remaining()), 1);
+    drop(waiting);
+    assert_eq!(now(subscription.remaining()), 2);
+    assert_eq!(now(subscription.take_up_to(2)), [1, 2]);
+}
+
+#[test]
+fn a_waker_may_use_the_pubsub() {
+    finishes(|| {
+        let pubsub = PubSub::unbounded();
+        let subscription = pubsub.subscribe();
+        let waker = Waker::from(Arc::new(Looks(pubsub.clone())));
+        let mut waiting = pin!(subscription.take());
+        assert!(poll(waiting.as_mut(), &waker).is_pending());
+        pubsub.try_publish(1);
+        assert_eq!(poll(waiting.as_mut(), &waker), Poll::Ready(1));
+    });
+}
+
+#[test]
+fn reading_the_messages_to_publish_may_use_the_pubsub() {
+    finishes(|| {
+        let pubsub = PubSub::unbounded();
+        let subscription = pubsub.subscribe();
+        let looked = pubsub.clone();
+        let values = std::iter::once_with(move || looked.size() as i32 + 1);
+        assert!(now(pubsub.publish_all(values)));
+        assert_eq!(now(subscription.take_up_to(1)), [1]);
+    });
 }

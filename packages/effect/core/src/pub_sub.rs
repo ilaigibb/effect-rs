@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::future::poll_fn;
+use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
@@ -64,8 +66,11 @@ struct State<A> {
     outcomes: HashMap<u64, bool>,
     publisher_wakers: HashMap<u64, Waker>,
     shutdown: bool,
-    shutdown_wakers: Vec<Waker>,
+    /// Each waiting `await_shutdown`, by its id.
+    shutdown_wakers: HashMap<u64, Waker>,
     ended: Option<A>,
+    /// Tasks to wake once the lock is released, so a waker may use the PubSub.
+    wakes: Vec<Waker>,
 }
 
 struct Publisher<A> {
@@ -74,21 +79,48 @@ struct Publisher<A> {
     last: bool,
 }
 
+/// The id of a subscription's stream among its takes: one registration, kept until it is served
+/// or the subscription is dropped.
+const STREAM: u64 = 0;
+
 struct Subscriber<A> {
     cursor: u64,
     replay: ReplayWindow<A>,
-    /// Messages handed to this subscriber's waiting takes, so the PubSub has room again at once,
-    /// as Effect completes a waiting take on publish.
-    ready: VecDeque<A>,
-    /// One per waiting take.
-    wakers: Vec<Waker>,
+    /// Messages handed to a take that was dropped before it took them, by their index, so they
+    /// go out again first and in order.
+    returned: VecDeque<(u64, A)>,
+    /// Waiting takes, oldest first, as Effect's pollers. A take that finds others waiting joins
+    /// the queue rather than taking a message they were promised.
+    pollers: VecDeque<u64>,
+    takes: HashMap<u64, Take<A>>,
 }
 
-impl<A> Subscriber<A> {
-    fn wait(&mut self, waker: &Waker) {
-        if !self.wakers.iter().any(|waiting| waiting.will_wake(waker)) {
-            self.wakers.push(waker.clone());
-        }
+/// A waiting take: its task, and the message handed to it once there is one.
+struct Take<A> {
+    waker: Waker,
+    message: Option<(u64, A)>,
+}
+
+impl<A: Clone> Subscriber<A> {
+    /// The next message no take was handed: one a dropped take gave back, then the PubSub's.
+    fn next(&mut self, atomic: &mut Atomic<A>) -> Option<(u64, A)> {
+        self.returned.pop_front().or_else(|| {
+            let index = self.cursor.max(atomic.subscribers_index);
+            atomic.poll(&mut self.cursor).map(|value| (index, value))
+        })
+    }
+
+    /// Gives back the message of a take dropped before it took it.
+    fn give_back(&mut self, message: (u64, A)) {
+        let at = self
+            .returned
+            .partition_point(|(index, _)| *index < message.0);
+        self.returned.insert(at, message);
+    }
+
+    fn wakers(&mut self) -> impl Iterator<Item = Waker> + '_ {
+        self.pollers.clear();
+        self.takes.drain().map(|(_, take)| take.waker)
     }
 }
 
@@ -97,20 +129,21 @@ impl<A: Clone> State<A> {
         self.shutdown || self.ended.is_some()
     }
 
-    /// Hands messages to waiting takes and lets waiting publishers in, until neither moves.
+    /// Hands messages to waiting takes, oldest first, and lets waiting publishers in, until
+    /// neither moves. A message handed to a take is its own: no later take gets it.
     fn deliver(&mut self) {
         loop {
             for subscriber in self.subscriptions.values_mut() {
-                let waiting = subscriber.wakers.len();
-                let mut handed = 0;
-                while handed < waiting {
-                    match self.atomic.poll(&mut subscriber.cursor) {
-                        Some(value) => subscriber.ready.push_back(value),
-                        None => break,
+                while let Some(&id) = subscriber.pollers.front() {
+                    let Some(message) = subscriber.next(&mut self.atomic) else {
+                        break;
+                    };
+                    subscriber.pollers.pop_front();
+                    if let Some(take) = subscriber.takes.get_mut(&id) {
+                        take.message = Some(message);
+                        self.wakes.push(take.waker.clone());
                     }
-                    handed += 1;
                 }
-                subscriber.wakers.drain(..handed).for_each(Waker::wake);
             }
             if !self.on_empty_space() {
                 return;
@@ -138,31 +171,81 @@ impl<A: Clone> State<A> {
     fn finish(&mut self, id: u64, published: bool) {
         self.outcomes.insert(id, published);
         if let Some(waker) = self.publisher_wakers.remove(&id) {
-            waker.wake();
+            self.wakes.push(waker);
         }
     }
 
     fn wake_subscribers(&mut self) {
-        for subscriber in self.subscriptions.values_mut() {
-            subscriber.wakers.drain(..).for_each(Waker::wake);
+        for subscriber in self.subscriptions.values() {
+            let wakers = subscriber.takes.values().map(|take| take.waker.clone());
+            self.wakes.extend(wakers);
         }
     }
 
     fn unsubscribe(&mut self, id: u64) {
-        if let Some(subscriber) = self.subscriptions.remove(&id) {
+        if let Some(mut subscriber) = self.subscriptions.remove(&id) {
             self.atomic.unsubscribe(subscriber.cursor);
-            subscriber.wakers.into_iter().for_each(Waker::wake);
+            self.wakes.extend(subscriber.wakers());
+            self.deliver();
+        }
+    }
+
+    /// Ends a take's wait: a message handed to it goes back to the next take.
+    fn cancel(&mut self, subscription: u64, id: u64) {
+        let Some(subscriber) = self.subscriptions.get_mut(&subscription) else {
+            return;
+        };
+        let Some(take) = subscriber.takes.remove(&id) else {
+            return;
+        };
+        subscriber.pollers.retain(|poller| *poller != id);
+        if let Some(message) = take.message {
+            subscriber.give_back(message);
             self.deliver();
         }
     }
 }
 
+/// The PubSub's state, locked. Wakes what the state queued only after unlocking, so a woken
+/// task, or a waker that looks at the PubSub, never meets the lock held.
+struct Locked<'a, A> {
+    guard: Option<MutexGuard<'a, State<A>>>,
+}
+
+impl<A> Deref for Locked<'_, A> {
+    type Target = State<A>;
+
+    fn deref(&self) -> &State<A> {
+        self.guard.as_ref().expect("locked until dropped")
+    }
+}
+
+impl<A> DerefMut for Locked<'_, A> {
+    fn deref_mut(&mut self) -> &mut State<A> {
+        self.guard.as_mut().expect("locked until dropped")
+    }
+}
+
+impl<A> Drop for Locked<'_, A> {
+    fn drop(&mut self) {
+        let wakes = self
+            .guard
+            .as_mut()
+            .map(|state| std::mem::take(&mut state.wakes))
+            .unwrap_or_default();
+        drop(self.guard.take());
+        wakes.into_iter().for_each(Waker::wake);
+    }
+}
+
 impl<A> PubSub<A> {
-    fn lock(&self) -> MutexGuard<'_, State<A>> {
+    fn lock(&self) -> Locked<'_, A> {
         // A panic while locked leaves the state as it got; Effect has no poisoning either.
-        self.shared
+        let guard = self
+            .shared
             .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+            .unwrap_or_else(|poison| poison.into_inner());
+        Locked { guard: Some(guard) }
     }
 }
 
@@ -181,8 +264,9 @@ impl<A: Clone + Send + 'static> PubSub<A> {
                 outcomes: HashMap::new(),
                 publisher_wakers: HashMap::new(),
                 shutdown: false,
-                shutdown_wakers: Vec::new(),
+                shutdown_wakers: HashMap::new(),
                 ended: None,
+                wakes: Vec::new(),
             })),
         }
     }
@@ -250,8 +334,13 @@ impl<A: Clone + Send + 'static> PubSub<A> {
         self.publish_all([value]).await
     }
 
-    /// `PubSub.publishAll`.
+    /// `PubSub.publishAll`. A closed PubSub leaves `values` unread; otherwise they are read
+    /// before the PubSub is locked, so reading them may use it.
     pub async fn publish_all(&self, values: impl IntoIterator<Item = A>) -> bool {
+        if self.lock().closed() {
+            return false;
+        }
+        let values: Vec<A> = values.into_iter().collect();
         let id = {
             let mut state = self.lock();
             if state.closed() {
@@ -341,22 +430,23 @@ impl<A: Clone + Send + 'static> PubSub<A> {
 
     /// `PubSub.shutdown`: unsubscribes everyone and interrupts every waiting take and publish.
     pub fn shutdown(&self) {
-        let mut state = self.lock();
+        let mut guard = self.lock();
+        let state = &mut *guard;
         if state.shutdown {
             return;
         }
         state.shutdown = true;
-        let subscriptions = std::mem::take(&mut state.subscriptions);
-        for subscriber in subscriptions.into_values() {
+        for mut subscriber in std::mem::take(&mut state.subscriptions).into_values() {
             state.atomic.unsubscribe(subscriber.cursor);
-            subscriber.wakers.into_iter().for_each(Waker::wake);
+            state.wakes.extend(subscriber.wakers());
         }
         state.publishers.clear();
         state
-            .publisher_wakers
-            .drain()
-            .for_each(|(_, waker)| waker.wake());
-        state.shutdown_wakers.drain(..).for_each(Waker::wake);
+            .wakes
+            .extend(state.publisher_wakers.drain().map(|(_, waker)| waker));
+        state
+            .wakes
+            .extend(state.shutdown_wakers.drain().map(|(_, waker)| waker));
     }
 
     /// `PubSub.isShutdown`.
@@ -366,12 +456,18 @@ impl<A: Clone + Send + 'static> PubSub<A> {
 
     /// `PubSub.awaitShutdown`.
     pub async fn await_shutdown(&self) {
+        let id = {
+            let mut state = self.lock();
+            state.next_id += 1;
+            state.next_id - 1
+        };
+        let _waiting = AwaitingShutdown { pubsub: self, id };
         poll_fn(|context| {
             let mut state = self.lock();
             if state.shutdown {
                 return Poll::Ready(());
             }
-            state.shutdown_wakers.push(context.waker().clone());
+            state.shutdown_wakers.insert(id, context.waker().clone());
             Poll::Pending
         })
         .await
@@ -386,14 +482,16 @@ impl<A: Clone + Send + 'static> PubSub<A> {
             let subscriber = Subscriber {
                 replay: state.atomic.replay_window(),
                 cursor: state.atomic.subscribe(),
-                ready: VecDeque::new(),
-                wakers: Vec::new(),
+                returned: VecDeque::new(),
+                pollers: VecDeque::new(),
+                takes: HashMap::new(),
             };
             state.subscriptions.insert(id, subscriber);
         }
         Subscription {
             pubsub: self.clone(),
             id,
+            next_take: AtomicU64::new(STREAM + 1),
         }
     }
 }
@@ -413,11 +511,25 @@ impl<A> Drop for Waiting<'_, A> {
     }
 }
 
+/// A waiting `await_shutdown`; dropping it forgets its task.
+struct AwaitingShutdown<'a, A> {
+    pubsub: &'a PubSub<A>,
+    id: u64,
+}
+
+impl<A> Drop for AwaitingShutdown<'_, A> {
+    fn drop(&mut self) {
+        self.pubsub.lock().shutdown_wakers.remove(&self.id);
+    }
+}
+
 /// A subscription to a [`PubSub`], until dropped. As a `Stream`, it is Effect's
 /// `Stream.fromSubscription`: each message, ending when the PubSub shuts down.
 pub struct Subscription<A: Clone> {
     pubsub: PubSub<A>,
     id: u64,
+    /// The id the next take waits under; [`STREAM`] is the stream's.
+    next_take: AtomicU64,
 }
 
 impl<A: Clone> Drop for Subscription<A> {
@@ -426,62 +538,110 @@ impl<A: Clone> Drop for Subscription<A> {
     }
 }
 
+/// A take of `subscription` waiting as `id`; dropping it before it took its message gives the
+/// message back.
+struct Taking<'a, A: Clone> {
+    subscription: &'a Subscription<A>,
+    id: u64,
+    done: bool,
+}
+
+impl<A: Clone> Drop for Taking<'_, A> {
+    fn drop(&mut self) {
+        if !self.done {
+            let subscription = self.subscription;
+            subscription.pubsub.lock().cancel(subscription.id, self.id);
+        }
+    }
+}
+
 impl<A: Clone + Send + 'static> Subscription<A> {
-    /// `None` once unsubscribed by a shutdown.
-    fn poll_take(&self, context: &mut Context<'_>) -> Poll<Option<A>> {
+    /// The next message for the take waiting as `id`: one handed to it, or, with no take waiting
+    /// before it, one there is now. `None` once unsubscribed by a shutdown.
+    fn poll_take(&self, id: u64, context: &mut Context<'_>) -> Poll<Option<A>> {
         let mut guard = self.pubsub.lock();
         let state = &mut *guard;
         let Some(subscriber) = state.subscriptions.get_mut(&self.id) else {
             return Poll::Ready(None);
         };
+        if let Some(take) = subscriber.takes.get_mut(&id) {
+            if let Some((_, value)) = take.message.take() {
+                subscriber.takes.remove(&id);
+                return Poll::Ready(Some(value));
+            }
+            if let Some(end) = &state.ended {
+                subscriber.takes.remove(&id);
+                subscriber.pollers.retain(|poller| *poller != id);
+                return Poll::Ready(Some(end.clone()));
+            }
+            take.waker.clone_from(context.waker());
+            return Poll::Pending;
+        }
         if let Some(value) = subscriber.replay.take(state.atomic.replay.as_ref()) {
             return Poll::Ready(Some(value));
         }
-        if let Some(value) = subscriber.ready.pop_front() {
-            return Poll::Ready(Some(value));
-        }
-        if let Some(value) = state.atomic.poll(&mut subscriber.cursor) {
+        if subscriber.pollers.is_empty()
+            && let Some((_, value)) = subscriber.next(&mut state.atomic)
+        {
             state.deliver();
             return Poll::Ready(Some(value));
         }
         if let Some(end) = &state.ended {
             return Poll::Ready(Some(end.clone()));
         }
-        subscriber.wait(context.waker());
+        subscriber.pollers.push_back(id);
+        subscriber.takes.insert(
+            id,
+            Take {
+                waker: context.waker().clone(),
+                message: None,
+            },
+        );
         Poll::Pending
     }
 
-    /// Up to `max` messages taken now, replayed ones first, or `None` once unsubscribed. Given a
-    /// waker, a take that finds nothing answers an ended PubSub's final message, or waits.
-    fn take_now(&self, max: usize, waker: Option<&Waker>) -> Option<Vec<A>> {
+    /// The next message, or `None` once unsubscribed, waiting as a take that a drop cancels.
+    async fn wait(&self) -> Option<A> {
+        let id = self.next_take.fetch_add(1, Ordering::Relaxed);
+        let mut taking = Taking {
+            subscription: self,
+            id,
+            done: false,
+        };
+        poll_fn(|context| {
+            let taken = self.poll_take(id, context);
+            taking.done = taken.is_ready();
+            taken
+        })
+        .await
+    }
+
+    /// Up to `max` messages there are now, replayed ones first, or `None` once unsubscribed.
+    /// None while other takes wait for theirs.
+    fn take_now(&self, max: usize) -> Option<Vec<A>> {
         let mut guard = self.pubsub.lock();
         let state = &mut *guard;
         let subscriber = state.subscriptions.get_mut(&self.id)?;
         let mut taken = Vec::new();
         while taken.len() < max {
-            let next = subscriber
-                .replay
-                .take(state.atomic.replay.as_ref())
-                .or_else(|| subscriber.ready.pop_front())
-                .or_else(|| state.atomic.poll(&mut subscriber.cursor));
-            match next {
+            match subscriber.replay.take(state.atomic.replay.as_ref()) {
                 Some(value) => taken.push(value),
                 None => break,
             }
         }
-        match waker {
-            Some(waker) if taken.is_empty() => match &state.ended {
-                Some(end) => taken.push(end.clone()),
-                None => subscriber.wait(waker),
-            },
-            _ => state.deliver(),
+        while taken.len() < max && subscriber.pollers.is_empty() {
+            match subscriber.next(&mut state.atomic) {
+                Some((_, value)) => taken.push(value),
+                None => break,
+            }
         }
+        state.deliver();
         Some(taken)
     }
 
     /// `PubSub.take`: the next message, waiting for one.
     pub async fn take(&self) -> A {
-        match poll_fn(|context| self.poll_take(context)).await {
+        match self.wait().await {
             Some(value) => value,
             None => match crate::interrupt().await {},
         }
@@ -489,13 +649,17 @@ impl<A: Clone + Send + 'static> Subscription<A> {
 
     /// `PubSub.takeAll`: every message there is, waiting for at least one.
     pub async fn take_all(&self) -> Vec<A> {
-        let taken = poll_fn(
-            |context| match self.take_now(usize::MAX, Some(context.waker())) {
-                Some(taken) if taken.is_empty() => Poll::Pending,
-                taken => Poll::Ready(taken),
+        let taken = match self.take_now(usize::MAX) {
+            Some(taken) if taken.is_empty() => match self.wait().await {
+                Some(first) => self.take_now(usize::MAX).map(|rest| {
+                    let mut taken = vec![first];
+                    taken.extend(rest);
+                    taken
+                }),
+                None => None,
             },
-        )
-        .await;
+            taken => taken,
+        };
         match taken {
             Some(taken) => taken,
             None => match crate::interrupt().await {},
@@ -504,7 +668,7 @@ impl<A: Clone + Send + 'static> Subscription<A> {
 
     /// `PubSub.takeUpTo`: at most `max` of the messages there are now, without waiting.
     pub async fn take_up_to(&self, max: usize) -> Vec<A> {
-        match self.take_now(max, None) {
+        match self.take_now(max) {
             Some(taken) => taken,
             None => match crate::interrupt().await {},
         }
@@ -531,13 +695,13 @@ impl<A: Clone + Send + 'static> Subscription<A> {
         taken
     }
 
-    /// `PubSub.remaining`: the messages waiting for this subscriber.
+    /// `PubSub.remaining`: the messages waiting for this subscriber that no take was handed.
     pub async fn remaining(&self) -> usize {
         let remaining = {
             let state = self.pubsub.lock();
             state.subscriptions.get(&self.id).map(|subscriber| {
                 subscriber.replay.values.len()
-                    + subscriber.ready.len()
+                    + subscriber.returned.len()
                     + state.atomic.size_from(subscriber.cursor)
             })
         };
@@ -552,7 +716,7 @@ impl<A: Clone + Send + 'static> Stream for Subscription<A> {
     type Item = A;
 
     fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<A>> {
-        self.poll_take(context)
+        self.poll_take(STREAM, context)
     }
 }
 
@@ -789,6 +953,19 @@ mod tests {
 
     fn poll_all<A: Clone>(atomic: &mut Atomic<A>, cursor: &mut u64) -> Vec<A> {
         std::iter::from_fn(|| atomic.poll(cursor)).collect()
+    }
+
+    #[test]
+    fn an_await_shutdown_keeps_one_waker_until_dropped() {
+        let pubsub = PubSub::<i32>::unbounded();
+        let mut waiting = Box::pin(pubsub.await_shutdown());
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        for _ in 0..3 {
+            assert!(waiting.as_mut().poll(&mut context).is_pending());
+        }
+        assert_eq!(pubsub.lock().shutdown_wakers.len(), 1);
+        drop(waiting);
+        assert!(pubsub.lock().shutdown_wakers.is_empty());
     }
 
     #[test]
