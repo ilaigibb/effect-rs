@@ -159,6 +159,13 @@ export class ClashingApi extends HttpApi.make("clashing")
         }),
       )
       .add(
+        HttpApiEndpoint.get("greet", "/greet", {
+          success: HttpApiSchema.WithHeaders(Schema.String.pipe(HttpApiSchema.asText()), {
+            "x-greeting": Schema.String,
+          }).pipe(HttpApiSchema.asJson()),
+        }),
+      )
+      .add(
         HttpApiEndpoint.get("problem", "/problem", {
           error: [Missing.pipe(HttpApiSchema.status(404)), Taken.pipe(HttpApiSchema.status(409))],
         }),

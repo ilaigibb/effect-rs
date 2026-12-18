@@ -589,6 +589,10 @@ function describeEndpoint(
       if (special(declared) || special(schema))
         return `endpoint ${name} answers with a stream of values or an upgrade, which rsfx does not import yet. Fix: answer with one JSON schema or \`StreamUint8Array\``;
       const { _tag: encoding, contentType } = HttpApiSchema.getResponseEncodingSchema(declared);
+      // Effect's server encodes with the wrapper's encoding and its client decodes with the body's.
+      const outer = withHeaders && HttpApiSchema.getResponseEncodingSchema(withHeaders);
+      if (outer && (outer._tag !== encoding || mediaType(outer.contentType) !== mediaType(contentType)))
+        return `endpoint ${name} gives its \`WithHeaders\` an encoding apart from its body's, so Effect's server sends \`${outer.contentType}\` and its client reads \`${contentType}\`. Fix: set the encoding on the body`;
       const raw = rawBody(encoding, schema);
       if (typeof raw === "string") return `endpoint ${name} answers ${raw}`;
       const expected = DEFAULT_CONTENT_TYPES[encoding as keyof typeof DEFAULT_CONTENT_TYPES];

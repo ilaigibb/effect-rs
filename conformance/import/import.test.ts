@@ -445,6 +445,7 @@ describe("a name Rust cannot make imports, and fails where it is used", () => {
         "endpoint `file` has the path segment `:id.json`, and rsfx matches a parameter or `*` only as a whole segment. Fix: give the parameter a segment of its own, such as `/:id`;",
         "endpoint `vendor` takes its payload as `application/vnd.acme+json`, and rsfx sends and accepts `application/json` only. Fix: drop the `contentType` option;",
         "endpoint `csv` answers as `text/csv`, and rsfx sends and accepts `text/plain` only. Fix: drop the `contentType` option;",
+        "endpoint `greet` gives its `WithHeaders` an encoding apart from its body's, so Effect's server sends `application/json` and its client reads `text/plain`. Fix: set the encoding on the body;",
         "endpoint `problem` declares several errors tagged `Problem`, so Rust cannot tell them apart",
       ].join(" "),
       "fix: give each error its own `_tag`",
