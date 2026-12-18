@@ -1343,6 +1343,7 @@ big files: the handler reads it as it arrives, and a payload's `maxBytes` caps
 it. Any other payload is read whole, so a server that takes requests from
 strangers sets `HttpApiBuilder::max_body_size`, Effect's `MaxBodySize`, which
 has no default. Bytes (`asUint8Array`) and text (`asText`) cross as `Bytes` and `String`,
+a success answering with the `contentType` they declare, such as `text/html`,
 and a `WithHeaders` success as `WithHeaders { body, headers }`, its headers
 read and written like request headers. An endpoint Rust cannot make yet (a
 stream of values, several successes, a form response, middleware) fails where it is
