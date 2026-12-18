@@ -87,9 +87,8 @@ pub trait Success: Sized + Send + 'static {
     ) -> Result<Response<Body>, String> {
         let mut response = self.into_response()?;
         if let Some(content_type) = content_type {
-            response
-                .headers_mut()
-                .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+            let value = HeaderValue::from_str(content_type).map_err(|error| error.to_string())?;
+            response.headers_mut().insert(CONTENT_TYPE, value);
         }
         Ok(response)
     }

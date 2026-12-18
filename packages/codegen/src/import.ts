@@ -612,11 +612,13 @@ function describeEndpoint(
       const raw = rawBody(encoding, schema);
       if (typeof raw === "string") return `endpoint ${name} answers ${raw}`;
       const expected = DEFAULT_CONTENT_TYPES[encoding as keyof typeof DEFAULT_CONTENT_TYPES];
+      // Effect's server sends the wrapper's content type, parameters and all.
+      const sent = outer ? outer.contentType : contentType;
       // A client reads raw bytes and text whatever their content type, so only the server's differs.
-      const own = raw !== undefined && contentType !== expected ? contentType : null;
-      // A header value holds no control character but a tab.
-      if (own !== null && /[\x00-\x08\x0a-\x1f\x7f]/.test(own))
-        return `endpoint ${name} declares the content type ${JSON.stringify(own)}, which holds a control character, so no response can carry it. Fix: remove the control character from \`contentType\``;
+      const own = raw !== undefined && sent !== expected ? sent : null;
+      // A header value holds only visible ASCII, spaces and tabs.
+      if (own !== null && /[^\x20-\x7e\t]/.test(own))
+        return `endpoint ${name} declares the content type ${JSON.stringify(own)}, which holds a character no header can carry. Fix: use only visible ASCII in \`contentType\``;
       if (HttpApiSchema.isNoContent(schema.ast))
         success = { status, ast: null, encoding: "json", headers, contentType: null };
       else if (raw !== undefined)
