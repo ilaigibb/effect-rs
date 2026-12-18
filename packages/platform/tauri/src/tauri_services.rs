@@ -421,7 +421,11 @@ pub(crate) fn serve_file<R: Runtime>(
     let headers = request.headers().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let response = match path {
-            Some(path) if allowed => file_server::serve(Path::new(&path), &headers),
+            Some(path) if allowed => file_server::serve(
+                Path::new(&path),
+                &headers,
+                headers.get(tauri::http::header::ORIGIN),
+            ),
             _ => tauri::http::Response::builder()
                 .status(tauri::http::StatusCode::FORBIDDEN)
                 .body(Vec::new())
