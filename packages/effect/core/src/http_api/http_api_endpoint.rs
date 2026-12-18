@@ -33,6 +33,9 @@ pub trait HttpApiEndpoint: Send + Sync + 'static {
     type Success: Success;
     /// [`std::convert::Infallible`] when the endpoint declares no error.
     type Error: Send + 'static;
+    /// The success's content type when it is not its encoding's default, as
+    /// `HttpApiSchema.asText({ contentType: "text/html" })` declares.
+    const SUCCESS_CONTENT_TYPE: Option<&'static str> = None;
 
     /// The response for one of its errors. An error's status belongs to the endpoint, as in
     /// Effect, so one error type can answer with different statuses. A type that implements

@@ -79,6 +79,20 @@ pub trait Payload: Sized + Send + 'static {
 pub trait Success: Sized + Send + 'static {
     fn into_response(self) -> Result<Response<Body>, String>;
 
+    /// The response with its body sent as `content_type`, when given. A header the success
+    /// carries still replaces it, as Effect sets explicit headers after encoding the body.
+    fn into_response_as(
+        self,
+        content_type: Option<&'static str>,
+    ) -> Result<Response<Body>, String> {
+        let mut response = self.into_response()?;
+        if let Some(content_type) = content_type {
+            let value = HeaderValue::from_str(content_type).map_err(|error| error.to_string())?;
+            response.headers_mut().insert(CONTENT_TYPE, value);
+        }
+        Ok(response)
+    }
+
     /// Whether the client decodes a response with this status as a success.
     fn accepts(status: StatusCode) -> bool;
 
@@ -466,6 +480,13 @@ where
     H: rsfx::schema::Schema + Serialize + DeserializeOwned + Send + 'static,
 {
     fn into_response(self) -> Result<Response<Body>, String> {
+        self.into_response_as(None)
+    }
+
+    fn into_response_as(
+        self,
+        content_type: Option<&'static str>,
+    ) -> Result<Response<Body>, String> {
         // An empty array is still a header, its value empty, as Effect's `Headers` joins it.
         let empty: Vec<(String, String)> =
             match rsfx::schema::encode(&self.headers).map_err(|e| e.to_string())? {
@@ -486,7 +507,7 @@ where
                 None => joined.push((name, value)),
             }
         }
-        let mut response = self.body.into_response()?;
+        let mut response = self.body.into_response_as(content_type)?;
         for (name, value) in joined {
             let name = HeaderName::from_bytes(name.as_bytes()).map_err(|e| e.to_string())?;
             let value = HeaderValue::from_str(&value).map_err(|e| e.to_string())?;

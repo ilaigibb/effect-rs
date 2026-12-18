@@ -116,10 +116,13 @@ impl HttpApiBuilder {
                     return empty_response(StatusCode::PAYLOAD_TOO_LARGE);
                 }
                 match result {
-                    Ok(success) => success.into_response().unwrap_or_else(|error| {
-                        tracing::error!(endpoint = E::NAME, %error, "failed to encode the success response");
-                        empty_response(StatusCode::INTERNAL_SERVER_ERROR)
-                    }),
+                    Ok(success) => match success.into_response_as(E::SUCCESS_CONTENT_TYPE) {
+                        Ok(response) => response,
+                        Err(error) => {
+                            tracing::error!(endpoint = E::NAME, %error, "failed to encode the success response");
+                            empty_response(StatusCode::INTERNAL_SERVER_ERROR)
+                        }
+                    },
                     Err(error) => E::error_response(error),
                 }
             })

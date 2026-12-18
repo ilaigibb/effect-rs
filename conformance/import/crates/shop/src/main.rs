@@ -118,6 +118,20 @@ async fn serve() -> std::io::Result<()> {
         .handle(Shout, |request: ServerRequest<Shout>| async move {
             Ok(Text(request.payload.0.to_uppercase()))
         })
+        .handle(Page, |_: ServerRequest<Page>| async move {
+            Ok(Text("<p>shop</p>".into()))
+        })
+        .handle(Latin, |_: ServerRequest<Latin>| async move {
+            Ok(Text("shop".into()))
+        })
+        .handle(Labeled, |_: ServerRequest<Labeled>| async move {
+            Ok(WithHeaders {
+                body: Text("<p>shop</p>".into()),
+                headers: LabeledSuccessHeaders {
+                    content_type: "text/html; charset=utf-8".into(),
+                },
+            })
+        })
         .handle(Part, |request: ServerRequest<Part>| async move {
             let range = request.headers.range.trim_start_matches("bytes=");
             let (first, last) = range.split_once('-').expect("a range");
