@@ -1857,8 +1857,8 @@ mod tests {
         assert!(!module.contains("ListSuccess"));
     }
 
-    /// `LiveMap.Change(Row, Id)` from `@rsfx/effect`, as its document carries it.
-    fn map_change(row: Value, id: Value, places: Value) -> Value {
+    /// A keyed change, `Snapshot`, `Upsert` or `Remove`, marked as the generic `changes::Change`.
+    fn change_of(row: Value, id: Value, places: Value) -> Value {
         let member = |tag: &str, key: &str, ty: Value| {
             serde_json::json!({ "_tag": "Objects", "checks": [], "indexSignatures": [], "propertySignatures": [
                 { "name": { "type": "string", "value": "_tag" }, "isOptional": false, "isMutable": false,
@@ -1868,7 +1868,7 @@ mod tests {
         };
         let rows = serde_json::json!({ "_tag": "Arrays", "checks": [], "elements": [], "rest": [row.clone()] });
         serde_json::json!({ "_tag": "Union", "checks": [],
-            "annotations": { "rsfx/rust": "rsfx::MapChange", "rsfx/rustParameters": places },
+            "annotations": { "rsfx/rust": "changes::Change", "rsfx/rustParameters": places },
             "types": [member("Snapshot", "rows", rows), member("Upsert", "row", row), member("Remove", "id", id)] })
     }
 
@@ -1883,12 +1883,12 @@ mod tests {
         let document = document(serde_json::json!({
             "representations": [
                 { "_tag": "Reference", "$ref": "TodoChange" },
-                map_change(serde_json::json!({ "_tag": "Reference", "$ref": "Todo" }),
+                change_of(serde_json::json!({ "_tag": "Reference", "$ref": "Todo" }),
                            serde_json::json!({ "_tag": "String", "checks": [] }), places),
             ],
             "references": {
                 "Todo": todo,
-                "TodoChange": map_change(serde_json::json!({ "_tag": "Reference", "$ref": "Todo" }),
+                "TodoChange": change_of(serde_json::json!({ "_tag": "Reference", "$ref": "Todo" }),
                                          serde_json::json!({ "_tag": "String", "checks": [] }),
                                          serde_json::json!([[1, "row"], [2, "id"]])),
             }
@@ -1896,24 +1896,24 @@ mod tests {
         let names = ["WatchSuccess".into(), "Inline".into()];
         let Types { module, types, .. } =
             generate_types(&document, &names, &HashMap::new(), &[]).unwrap();
-        assert_eq!(types, ["::rsfx::MapChange<Todo, String>"; 2]);
+        assert_eq!(types, ["::changes::Change<Todo, String>"; 2]);
         assert!(module.contains("pub struct Todo {"), "{module}");
         assert!(!module.contains("enum"), "{module}");
 
         let module = generate(&document, &names).unwrap();
         assert!(
-            module.contains("pub type WatchSuccess = ::rsfx::MapChange<Todo, String>;"),
+            module.contains("pub type WatchSuccess = ::changes::Change<Todo, String>;"),
             "{module}"
         );
         assert!(
-            module.contains("pub type Inline = ::rsfx::MapChange<Todo, String>;"),
+            module.contains("pub type Inline = ::changes::Change<Todo, String>;"),
             "{module}"
         );
     }
 
     #[test]
     fn a_generic_mark_whose_place_holds_nothing_fails() {
-        let change = map_change(
+        let change = change_of(
             serde_json::json!({ "_tag": "String", "checks": [] }),
             serde_json::json!({ "_tag": "String", "checks": [] }),
             serde_json::json!([[1, "row"], [2, "key"]]),
@@ -1924,24 +1924,24 @@ mod tests {
         assert!(
             errors[0]
                 .message
-                .contains("type parameter 1 of `rsfx::MapChange`"),
+                .contains("type parameter 1 of `changes::Change`"),
             "{errors:?}"
         );
     }
 
-    /// `MapChange`'s schema is its parameters' schemas, so a parameter's check needs a type to hold it.
+    /// A generic type's schema is its parameters' schemas, so a parameter's check needs a type to hold it.
     #[test]
     fn a_checked_parameter_of_a_generic_rust_type_keeps_its_check() {
         let id = serde_json::json!({ "_tag": "String", "checks": [{ "_tag": "Filter", "aborted": false,
             "representation": { "id": "effect/schema/isMinLength", "payload": { "minLength": 3 } } }] });
         let row = serde_json::json!({ "_tag": "Objects", "checks": [], "indexSignatures": [], "propertySignatures": [] });
-        let change = map_change(row, id, serde_json::json!([[1, "row"], [2, "id"]]));
+        let change = change_of(row, id, serde_json::json!([[1, "row"], [2, "id"]]));
         let document =
             document(serde_json::json!({ "representations": [change], "references": {} }));
         let module = generate(&document, &["TodoChange".into()]).unwrap();
         assert!(
             module
-                .contains("pub type TodoChange = ::rsfx::MapChange<TodoChangeRow, TodoChangeId>;"),
+                .contains("pub type TodoChange = ::changes::Change<TodoChangeRow, TodoChangeId>;"),
             "{module}"
         );
         assert!(
@@ -1962,10 +1962,10 @@ mod tests {
         let string = serde_json::json!({ "_tag": "String", "checks": [] });
         let reference = |name: &str| serde_json::json!({ "_tag": "Reference", "$ref": name });
         let inline = serde_json::json!({
-            "Node": map_change(row(reference("Node")), string.clone(), places.clone())
+            "Node": change_of(row(reference("Node")), string.clone(), places.clone())
         });
         let named = serde_json::json!({
-            "Node": map_change(reference("Row"), string, places),
+            "Node": change_of(reference("Row"), string, places),
             "Row": row(reference("Node")),
         });
         for references in [inline, named] {
@@ -1977,7 +1977,7 @@ mod tests {
             assert!(
                 errors[0]
                     .message
-                    .contains("`Node` holds itself through `rsfx::MapChange`"),
+                    .contains("`Node` holds itself through `changes::Change`"),
                 "{errors:?}"
             );
         }

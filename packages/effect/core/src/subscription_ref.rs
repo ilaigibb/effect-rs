@@ -61,9 +61,19 @@ impl<A: Clone + Send + 'static> SubscriptionRef<A> {
     pub fn update<B>(&self, f: impl FnOnce(&mut A) -> B) -> B {
         let mut shared = self.lock();
         let answer = f(&mut shared.value);
-        let Shared { value, subscribers } = &mut *shared;
-        subscribers.retain(|subscriber| subscriber.send(value.clone()).is_ok());
+        shared.publish();
         answer
+    }
+
+    /// Sets the value `f` answers and publishes it; when `f` answers `None`, nothing changes and
+    /// nothing is published. Effect's `updateSome`. `f` must not use this ref, whose lock it runs
+    /// under.
+    pub fn update_some(&self, f: impl FnOnce(&A) -> Option<A>) {
+        let mut shared = self.lock();
+        if let Some(value) = f(&shared.value) {
+            shared.value = value;
+            shared.publish();
+        }
     }
 
     /// The value now, then each new value.
@@ -86,6 +96,13 @@ impl<A: Clone + Send + 'static> SubscriptionRef<A> {
         self.shared
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
+    }
+}
+
+impl<A: Clone> Shared<A> {
+    fn publish(&mut self) {
+        let Self { value, subscribers } = self;
+        subscribers.retain(|subscriber| subscriber.send(value.clone()).is_ok());
     }
 }
 
@@ -123,6 +140,18 @@ mod tests {
         assert_eq!(next(&mut changes).await, Some(vec!["a", "b"]));
         assert_eq!(next(&mut changes).await, Some(vec![]));
         assert_eq!(list.update(|items| items.len()), 0);
+    }
+
+    #[tokio::test]
+    async fn update_some_publishes_only_a_new_value() {
+        let count = SubscriptionRef::new(0);
+        let mut changes = count.changes();
+        count.update_some(|_| None);
+        count.update_some(|count| Some(count + 1));
+        assert_eq!(next(&mut changes).await, Some(0));
+        assert_eq!(next(&mut changes).await, Some(1));
+        let mut context = Context::from_waker(std::task::Waker::noop());
+        assert!(Pin::new(&mut changes).poll_next(&mut context).is_pending());
     }
 
     #[tokio::test]

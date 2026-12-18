@@ -6,7 +6,6 @@
     "./todos": "./src/10_contracts/01_todos.ts",
     "./admin": "./src/22_errors/01_admin.ts",
     "./hosts": "./src/20_rpc-server/03_hosts.ts",
-    "./mods": "./src/23_streams/02_mods.ts",
     "./orders": "./src/80_guides/30_workflow/01_orders.ts",
     "./catalog": "./src/50_http/02_catalog.ts"
   },
