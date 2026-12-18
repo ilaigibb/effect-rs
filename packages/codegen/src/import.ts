@@ -613,7 +613,10 @@ function describeEndpoint(
       if (typeof raw === "string") return `endpoint ${name} answers ${raw}`;
       const expected = DEFAULT_CONTENT_TYPES[encoding as keyof typeof DEFAULT_CONTENT_TYPES];
       // A client reads raw bytes and text whatever their content type, so only the server's differs.
-      const own = raw !== undefined && mediaType(contentType) !== expected ? contentType : null;
+      const own = raw !== undefined && contentType !== expected ? contentType : null;
+      // A header value holds no control character but a tab.
+      if (own !== null && /[\x00-\x08\x0a-\x1f\x7f]/.test(own))
+        return `endpoint ${name} declares the content type ${JSON.stringify(own)}, which holds a control character, so no response can carry it. Fix: remove the control character from \`contentType\``;
       if (HttpApiSchema.isNoContent(schema.ast))
         success = { status, ast: null, encoding: "json", headers, contentType: null };
       else if (raw !== undefined)

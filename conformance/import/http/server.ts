@@ -49,6 +49,15 @@ const ItemsLive = HttpApiBuilder.group(ShopApi, "items", (handlers) =>
     .handle("echo", ({ payload }) => Effect.succeed(payload))
     .handle("shout", ({ payload }) => Effect.succeed(payload.toUpperCase()))
     .handle("page", () => Effect.succeed("<p>shop</p>"))
+    .handle("latin", () => Effect.succeed("shop"))
+    .handle("labeled", () =>
+      Effect.succeed(
+        HttpApiSchema.withHeaders({
+          body: "<p>shop</p>",
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+      ),
+    )
     .handle("part", ({ headers }) => {
       const [first, last] = headers.range.slice("bytes=".length).split("-").map(Number);
       return Effect.succeed(

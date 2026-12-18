@@ -102,6 +102,22 @@ const Items = HttpApiGroup.make("items")
     }),
   )
   .add(
+    HttpApiEndpoint.get("latin", "/latin", {
+      success: Schema.String.pipe(
+        HttpApiSchema.asText({ contentType: "text/plain; charset=latin1" }),
+      ),
+    }),
+  )
+  .add(
+    /** Answers with its own `content-type`, which replaces the one its body declares. */
+    HttpApiEndpoint.get("labeled", "/labeled", {
+      success: HttpApiSchema.WithHeaders(
+        Schema.String.pipe(HttpApiSchema.asText({ contentType: "text/html" })),
+        { "content-type": Schema.String },
+      ).pipe(HttpApiSchema.asText({ contentType: "text/html" })),
+    }),
+  )
+  .add(
     /** The bytes of `DIGITS` that a `Range` of `bytes=<first>-<last>` names. */
     HttpApiEndpoint.get("part", "/digits", {
       headers: { range: Schema.String },
@@ -155,6 +171,13 @@ export class ClashingApi extends HttpApi.make("clashing")
         HttpApiEndpoint.post("vendor", "/vendor", {
           payload: Schema.Struct({ a: Schema.String }).pipe(
             HttpApiSchema.asJson({ contentType: "application/vnd.acme+json" }),
+          ),
+        }),
+      )
+      .add(
+        HttpApiEndpoint.get("garbled", "/garbled", {
+          success: Schema.String.pipe(
+            HttpApiSchema.asText({ contentType: "text/plain\nx-injected: 1" }),
           ),
         }),
       )

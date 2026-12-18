@@ -147,6 +147,18 @@ describe.each(["effect", "rust"] as const)("%s server", (name) => {
     expect(await response.text()).toBe("<p>shop</p>");
   });
 
+  it("sends a declared content type whole, parameters included", async () => {
+    const response = await fetch(`${servers.get(name)}/latin`);
+    expect(response.headers.get("content-type")).toBe("text/plain; charset=latin1");
+    expect(await response.text()).toBe("shop");
+  });
+
+  it("lets a success's own content-type header replace the declared one", async () => {
+    const response = await fetch(`${servers.get(name)}/labeled`);
+    expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(await response.text()).toBe("<p>shop</p>");
+  });
+
   it("sends a no-content error as an empty 404", async () => {
     const response = await fetch(`${servers.get(name)}/items/9`);
     expect(response.status).toBe(404);
