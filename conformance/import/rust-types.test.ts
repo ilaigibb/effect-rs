@@ -4,7 +4,7 @@
 // schema a TypeScript user would write, and tsc the crate's real types.
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { generate, toExport } from "@rsfx/codegen";
 import { Schema } from "effect";
@@ -113,6 +113,13 @@ describe("a crate's package follows its source", () => {
 
       write(note("    pub text: String,\n    pub pinned: bool,\n"));
       await generate(project);
+      expect(schemas()).toContain('"pinned": Schema.Boolean');
+
+      // A new checkout of the same sources has no target folder, and reuses the build above.
+      const cache = join(workspace, "target", "rsfx-typescript", name);
+      rmSync(cache, { recursive: true, force: true });
+      await generate(project);
+      expect(existsSync(join(cache, "Cargo.toml"))).toBe(false);
       expect(schemas()).toContain('"pinned": Schema.Boolean');
 
       // A module outside the crate's folder, through `#[path]`, is a source too. The second
