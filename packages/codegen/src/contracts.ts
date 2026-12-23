@@ -20,13 +20,8 @@ const asSchema = (value: unknown): Schema.Top | undefined =>
 /** A stream RPC's success schema carries its element and error schemas. */
 function streamParts(schema: Schema.Top): ReadonlyArray<readonly [string, Schema.Top]> | undefined {
   if (!RpcSchema.isStreamSchema(schema)) return undefined;
-  const success = asSchema(schema.success);
-  const error = asSchema(schema.error);
-  if (success === undefined || error === undefined) return undefined;
-  return [
-    ["streamSuccess", success],
-    ["streamError", error],
-  ];
+  const parts = { streamSuccess: asSchema(schema.success), streamError: asSchema(schema.error) };
+  return Object.entries(parts).flatMap(([name, part]) => (part ? [[name, part] as const] : []));
 }
 
 function rpcGroupSchemas(

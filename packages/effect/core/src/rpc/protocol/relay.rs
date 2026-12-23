@@ -43,7 +43,7 @@ pub async fn relay(
                 Err(error) => {
                     let defect = json!({ "_tag": "Defect", "defect": error.defect() });
                     let frame = client_parser.lock().unwrap().encode(&defect);
-                    // Held through the close, so no reply follows the defect.
+                    // Held through the 1009, so no reply lands between it and the defect.
                     let mut client_writer = client_writer.lock().await;
                     if let Some(frame) = frame {
                         let _ = client_writer.write(Frame::Text(frame)).await;
