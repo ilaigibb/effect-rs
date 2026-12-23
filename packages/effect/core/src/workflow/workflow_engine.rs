@@ -132,7 +132,7 @@ enum Abort {
     Defect(Cause<Never>),
 }
 
-/// What the engine keeps in memory about one execution.
+/// What the engine keeps in memory about one execution, for as long as it is in use.
 struct Execution {
     /// A run is in progress. At most one runs at a time.
     inflight: bool,
@@ -152,6 +152,11 @@ impl Execution {
         self.inflight = true;
         self.cut = Arc::new(watch::Sender::new(false));
         Arc::clone(&self.cut)
+    }
+
+    /// Storage has everything else about the execution, so an unused entry is as good as none.
+    fn is_unused(&self) -> bool {
+        !self.inflight && self.resume_requested.is_none() && self.result.receiver_count() == 0
     }
 }
 
@@ -424,6 +429,11 @@ impl Inner {
 
     /// Waits until the execution's result is complete.
     async fn await_complete(&self, execution_id: &str) -> Exit<Value, Value> {
+        // Declared before `results`, so it drops after it, also when the caller stops waiting.
+        let _release = Release {
+            inner: self,
+            execution_id,
+        };
         // Subscribed before the read, so a result saved in between still arrives.
         let mut results = self.execution(execution_id).result.subscribe();
         let row = or_die(storage::load_execution(&self.sql, execution_id).await)
@@ -805,7 +815,7 @@ impl Inner {
     }
 }
 
-/// A locked execution, by id.
+/// A locked execution, by id. Unlocking it forgets it if it is unused.
 struct MappedExecution<'a> {
     executions: MutexGuard<'a, HashMap<String, Execution>>,
     id: String,
@@ -825,6 +835,26 @@ impl std::ops::DerefMut for MappedExecution<'_> {
     }
 }
 
+impl Drop for MappedExecution<'_> {
+    fn drop(&mut self) {
+        if self.is_unused() {
+            self.executions.remove(&self.id);
+        }
+    }
+}
+
+/// Forgets an execution its last caller stopped waiting for, if it is unused.
+struct Release<'a> {
+    inner: &'a Inner,
+    execution_id: &'a str,
+}
+
+impl Drop for Release<'_> {
+    fn drop(&mut self) {
+        drop(self.inner.execution(self.execution_id));
+    }
+}
+
 /// Clears the in-progress mark of a run that dies before it ends.
 struct Running<'a> {
     inner: &'a Inner,
@@ -833,9 +863,7 @@ struct Running<'a> {
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        if let Some(execution) = lock(&self.inner.executions).get_mut(self.execution_id) {
-            execution.inflight = false;
-        }
+        self.inner.execution(self.execution_id).inflight = false;
     }
 }
 
@@ -1246,4 +1274,70 @@ async fn catch_unwind<F: Future>(future: F) -> Result<F::Output, Defect> {
         }
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::StreamExt;
+    use serde::Deserialize;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    struct Approval {
+        id: String,
+    }
+
+    impl Workflow for Approval {
+        const TAG: &'static str = "Approval";
+        type Success = ();
+        type Error = Never;
+    }
+
+    #[tokio::test]
+    async fn an_execution_nobody_runs_or_waits_for_is_forgotten() {
+        let pool = SqlitePoolOptions::new().max_connections(1);
+        let sql = SqlClient::new(pool.connect("sqlite::memory:").await.unwrap());
+        let engine = WorkflowEngine::make(sql).await.unwrap();
+        let approved = DurableDeferred::<(), Never>::make("approved");
+        engine
+            .register(|approval: &Approval| approval.id.clone(), {
+                let approved = approved.clone();
+                move |_, workflow| {
+                    let approved = approved.clone();
+                    async move { workflow.await_deferred(&approved).await }
+                }
+            })
+            .await;
+        let approval = || Approval { id: "a".into() };
+        let id = engine.execution_id(&approval());
+        let held = || lock(&engine.inner.executions).len();
+        let mut runs = engine.runs().changes();
+
+        // The caller gives up once the run is suspended.
+        let suspended = async {
+            while !matches!(
+                runs.next().await.unwrap().get(&id).map(|run| &run.status),
+                Some(RunStatus::Suspended { .. })
+            ) {}
+            assert_eq!(held(), 1, "the caller waits for the result");
+        };
+        tokio::select! {
+            _ = engine.execute(approval()) => panic!("nobody approved"),
+            () = suspended => {}
+        }
+        assert_eq!(held(), 0, "suspended, with no caller");
+
+        let (result, ()) = tokio::join!(
+            engine.execute(approval()),
+            engine.deferred_done(&id, &approved, Exit::succeed(())),
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(held(), 0, "complete");
+
+        assert_eq!(engine.execute(approval()).await, Ok(()));
+        engine.resume(&id).await;
+        assert_eq!(held(), 0, "asked for again after it completed");
+    }
 }
