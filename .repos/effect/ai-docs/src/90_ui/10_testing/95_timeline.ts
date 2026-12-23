@@ -4,7 +4,8 @@
  * Read a Play's timeline, check every render timing, and replay with
  * `Story.fromLog`.
  */
-import type { Note } from "#domain/Note"
+import type { Note } from "#domain/notes/Note"
+import { NoteEditor } from "#notes/components/NoteEditor"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Layer } from "effect"
 import { TestClock } from "effect/testing"
@@ -12,7 +13,6 @@ import { Router } from "effect/ui"
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing"
 import { Story, TestHost } from "effect/ui/testing"
 import { App } from "../fixtures/App.ts"
-import { NoteEditor } from "../fixtures/notes/components/NoteEditor.ts"
 import { AppRoute } from "../fixtures/routes.ts"
 import { NotesHttpFake } from "./fixtures/NotesHttpFake.ts"
 

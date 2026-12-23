@@ -6,12 +6,12 @@
     "test": "vp test run"
   },
   "devDependencies": {
-    "@effect/platform-node": "4.2.0",
-    "@effect/sql-sqlite-node": "4.2.0",
+    "@effect/platform-node": "4.2.2",
+    "@effect/sql-sqlite-node": "4.2.2",
     "@rsfx/codegen": "workspace:*",
     "@rsfx/effect": "workspace:*",
     "@rsfx/vitest": "workspace:*",
-    "effect": "4.2.0",
+    "effect": "4.2.2",
     "typescript": "7.0.2"
   }
 }

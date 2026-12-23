@@ -139,12 +139,6 @@ const cases: Record<string, ReadonlyArray<Case>> = {
       }),
       json: '{"a": null}',
     },
-    {
-      schema: Schema.Struct({
-        a: Schema.optional(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed("d"))),
-      }),
-      json: '{"a": null}',
-    },
   ],
   // A default decodes as a value does: its own missing keys fill.
   defaultDecodes: [

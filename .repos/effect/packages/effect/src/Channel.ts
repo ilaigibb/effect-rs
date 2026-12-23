@@ -1802,7 +1802,12 @@ export const pullIntoWritableStream = <A, IE, E>(options: {
             { discard: true }
           )
         ),
-        Effect.forever({ disableYield: true })
+        Effect.forever({ disableYield: true }),
+        // Fail on a destination error even while an upstream pull is pending.
+        Effect.raceFirst(Effect.andThen(
+          Effect.tryPromise({ try: () => writer.closed, catch: options.onError }),
+          Effect.never
+        ))
       )
       const withClose = options.closeOnDone !== false
         ? Pull.catchDone(loop, (done) =>
@@ -7166,16 +7171,21 @@ export const unwrapUpstreamFailure = <E>(cause: Cause.Cause<E>): Cause.Cause<unk
     )
     : cause
 
+const failUnwrapped = (cause: Cause.Cause<unknown>) => Effect.failCause(unwrapUpstreamFailure(cause))
+
 /**
  * The type parameters are explicit because the restored error type includes
  * the upstream error, which is not part of the input effect's type.
+ *
+ * The handler runs uninterruptibly, because an interrupted fiber skips
+ * interruptible handlers and would otherwise expose the encoded failure.
  *
  * @internal
  */
 export const restoreUpstreamFailure = <A, E, R>(
   effect: Effect.Effect<A, NoInfer<E>, R>
 ): Effect.Effect<A, E, R> =>
-  Effect.catchCause(effect, (cause) => Effect.failCause(unwrapUpstreamFailure(cause) as Cause.Cause<E>))
+  Effect.uninterruptibleMask((restore) => Effect.catchCause(restore(effect), failUnwrapped)) as Effect.Effect<A, E, R>
 
 /**
  * Constructs a `Channel` from a scoped effect that will result in a

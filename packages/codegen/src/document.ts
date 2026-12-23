@@ -2,6 +2,7 @@
 // `SchemaRepresentation.toJsonMultiDocument`) plus a name for each representation.
 
 import { Codegen, Exit, Option, Schema, SchemaAST, SchemaRepresentation } from "effect";
+import { Ast, mapChildren } from "./effect.ts";
 
 export interface ExportJson {
   readonly names: ReadonlyArray<string>;
@@ -82,7 +83,7 @@ export function identifier(name: string): string {
 }
 
 /** Every reviver Effect ships, for turning a document back into live schemas. */
-export const revivers: ReadonlyArray<SchemaRepresentation.AnyReviver> = Object.values(
+export const revivers: ReadonlyArray<SchemaRepresentation.AnyReviver> = Object.values<unknown>(
   SchemaRepresentation,
 ).filter(
   (value): value is SchemaRepresentation.AnyReviver =>
@@ -127,16 +128,6 @@ const DECODING_DEFAULT = "rsfx/decodingDefault";
 
 const DEFAULT_FIX = "Fix: write the default as `Effect.succeed(<value>)`";
 
-// Effect 4.2.0 keeps these out of its published types; rsfx pins that version.
-const Internal = SchemaAST as typeof SchemaAST & {
-  replaceEncoding<A extends SchemaAST.AST>(
-    ast: A,
-    encoding: ReadonlyArray<SchemaAST.Link> | undefined,
-  ): A;
-  replaceContext<A extends SchemaAST.AST>(ast: A, context: SchemaAST.Context | undefined): A;
-};
-type Recur = (f: (ast: SchemaAST.AST) => SchemaAST.AST) => SchemaAST.AST;
-
 /**
  * Rewrites a schema so its document describes what Effect's JSON codec (`Schema.toCodecJson`, the
  * effect/rpc wire) sends, where Effect's own document does not:
@@ -175,7 +166,7 @@ export function wireForm(): (ast: SchemaAST.AST) => SchemaAST.AST {
       if (
         fallback !== undefined &&
         links.length === 1 &&
-        !holdsChecks(last.to, SchemaAST.toEncoded(Internal.replaceEncoding(ast, undefined)).checks)
+        !holdsChecks(last.to, SchemaAST.toEncoded(Ast.replaceEncoding(ast, undefined)).checks)
       ) {
         throw new Error(
           "uses `.check` after `catchDecoding`, and the document Rust reads keeps only the checks before it. Fix: put `.check` before `catchDecoding`",
@@ -184,22 +175,17 @@ export function wireForm(): (ast: SchemaAST.AST) => SchemaAST.AST {
       let to =
         fixed === undefined ? recur(last.to) : recur(defaulted(ast, links.slice(0, -1), last));
       if (fallback !== undefined) to = withFallback(to, fallback);
-      if (fixed !== undefined) to = SchemaAST.annotate(to, { [DECODING_DEFAULT]: fixed.value });
+      if (fixed !== undefined) to = Ast.annotate(to, { [DECODING_DEFAULT]: fixed.value });
       if (to !== last.to)
-        out = Internal.replaceEncoding(ast, [
+        out = Ast.replaceEncoding(ast, [
           ...links.slice(0, -1),
           new SchemaAST.Link(to, last.transformation),
         ]);
     } else {
       const link = declaredLink(ast);
       if (link !== undefined)
-        out = Internal.replaceEncoding(ast, [
-          new SchemaAST.Link(recur(link.to), link.transformation),
-        ]);
-      else {
-        const children = (ast as { readonly recur?: Recur }).recur;
-        if (children !== undefined) out = children.call(ast, recur);
-      }
+        out = Ast.replaceEncoding(ast, [new SchemaAST.Link(recur(link.to), link.transformation)]);
+      else out = mapChildren(ast, recur);
     }
     memo.set(ast, out);
     return out;
@@ -218,16 +204,13 @@ function defaulted(
   link: SchemaAST.Link,
 ): SchemaAST.AST {
   const self = Schema.make(
-    Internal.replaceContext(
-      Internal.replaceEncoding(ast, links.length > 0 ? links : undefined),
-      undefined,
-    ),
+    Ast.replaceContext(Ast.replaceEncoding(ast, links.length > 0 ? links : undefined), undefined),
   );
   // `withDecodingDefault` reads `optional(...)`, a union ending in `Undefined`, and
   // `withDecodingDefaultKey` reads `optionalKey(...)`.
   const optional = link.to._tag === "Union" && link.to.types.at(-1)?._tag === "Undefined";
   const to = optional ? Schema.optional(self).ast : held(self.ast);
-  return Internal.replaceContext(to, link.to.context);
+  return Ast.replaceContext(to, link.to.context);
 }
 
 /**
@@ -236,8 +219,8 @@ function defaulted(
  * (`Representation::held`).
  */
 function held(ast: SchemaAST.AST): SchemaAST.AST {
-  const member = Schema.make(Internal.replaceContext(ast, undefined));
-  return Internal.replaceContext(Schema.Union([member]).ast, ast.context);
+  const member = Schema.make(Ast.replaceContext(ast, undefined));
+  return Ast.replaceContext(Schema.Union([member]).ast, ast.context);
 }
 
 /**
@@ -251,18 +234,18 @@ function withFallback(ast: SchemaAST.AST, fallback: { value?: unknown }): Schema
     if (links === undefined)
       return node.annotations?.[DECODING_DEFAULT] === undefined
         ? undefined
-        : SchemaAST.annotate(node, annotations);
+        : Ast.annotate(node, annotations);
     const last = links[links.length - 1]!;
     const to = shared(last.to);
     return (
       to &&
-      Internal.replaceEncoding(node, [
+      Ast.replaceEncoding(node, [
         ...links.slice(0, -1),
         new SchemaAST.Link(to, last.transformation),
       ])
     );
   };
-  return shared(ast) ?? SchemaAST.annotate(held(ast), annotations);
+  return shared(ast) ?? Ast.annotate(held(ast), annotations);
 }
 
 /** Whether `ast`, or a union member it holds, has `checks`, annotated or not. */
@@ -332,7 +315,9 @@ function fallbackOf(ast: SchemaAST.AST, link: SchemaAST.Link): { value?: unknown
   if (!Exit.isExit(passed) || !Exit.isSuccess(passed) || passed.value !== kept)
     return fail("in a middleware that also changes values that decode");
   if (Option.isNone(option)) return {};
-  const encoded = Schema.encodeUnknownExit(Schema.toCodecJson(Schema.make(ast)))(option.value);
+  const encoded = Schema.encodeUnknownExit(
+    Schema.toCodecJson(Schema.make<Schema.Codec<unknown>>(ast)),
+  )(option.value);
   if (Exit.isFailure(encoded)) return fail("whose value fails the schema's checks");
   if (!isConstant(encoded.value)) return fail("whose value has no JSON form");
   return { value: encoded.value };
@@ -377,12 +362,28 @@ function defaultOf(link: SchemaAST.Link): { value: unknown } | undefined {
     Option.getOrUndefined(present.value) !== kept
   )
     return fail("in a transformation that also changes present values");
+  // `withDecodingDefaultKey` fills a missing key only, so a sender's `undefined`, `null` in JSON,
+  // stays `undefined`, and the Rust field has no such value.
+  const sent = run(Option.some(undefined));
+  const filled =
+    Exit.isExit(sent) &&
+    Exit.isSuccess(sent) &&
+    Option.isOption(sent.value) &&
+    Option.getOrUndefined(sent.value) !== undefined;
+  const wire = Schema.toCodecJson(Schema.make<Schema.Codec<unknown>>(link.to));
+  if (!filled && option.value !== undefined) {
+    const read = Schema.decodeUnknownExit(wire)(null);
+    if (Exit.isSuccess(read) && read.value === undefined)
+      throw new Error(
+        "uses `withDecodingDefaultKey` on a schema that takes `undefined`, which it does not fill. Fix: use `withDecodingDefault`, which fills both",
+      );
+  }
   if (transformation.encode._tag !== "Passthrough")
     throw new Error(
       'uses a decoding default that the encoding leaves out. Fix: remove `encodingStrategy: "omit"`',
     );
   // Effect takes the default in encoded form, so only its JSON form is left to make.
-  const encoded = Schema.encodeUnknownExit(Schema.toCodecJson(Schema.make(link.to)))(option.value);
+  const encoded = Schema.encodeUnknownExit(wire)(option.value);
   if (Exit.isFailure(encoded)) return fail("whose value fails the schema's checks");
   if (!isConstant(encoded.value)) return fail("whose value has no JSON form");
   return { value: encoded.value };

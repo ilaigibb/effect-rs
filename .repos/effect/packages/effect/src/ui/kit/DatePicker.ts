@@ -20,7 +20,7 @@
  *
  * The parts also carry `open`, `side` and `align`, and the values of
  * `DateField` (`value`, `inputValue`, `pattern`, `disabled`, `readOnly`,
- * `required`) and `Calendar` (`weekdays` and `months`).
+ * `required`) and `Calendar` (`weekdays`, `dayNumber` and `months`).
  *
  * The positioner uses a manual popover in the top layer unless
  * `topLayer: false`. It anchors to the input with `side: "bottom"` and
@@ -130,7 +130,7 @@
  *                                 ...week.map((date) =>
  *                                   month.cell({ element: h.td, date }).children(
  *                                     month.day({ element: h.button, date }).children(
- *                                       String(DateTime.getPartUtc(date, "day"))
+ *                                       datePicker.dayNumber(date)
  *                                     )
  *                                   )
  *                                 )
@@ -153,7 +153,7 @@
  * if (!/<button[^>]* aria-haspopup="dialog" aria-expanded="false"/.test(html)) throw new Error("the trigger doesn't name its popup")
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 import type * as DateTime from "../../DateTime.ts"
@@ -177,7 +177,8 @@ import {
   isOutOfRange,
   monthCount,
   normalizeOptional,
-  startOfMonth
+  startOfMonth,
+  windowOf
 } from "./internal/calendar.ts"
 import { isElement } from "./internal/dom.ts"
 import { trackComposing } from "./internal/interaction.ts"
@@ -193,9 +194,10 @@ import * as Positioning from "./Positioning.ts"
  *
  * - `value`: the date, any `DateTime`, or `null` for none.
  * - `open`: whether the popup shows. Required: the consumer owns it.
- * - `month`, `months`, `today`, `min`, `max`, `firstDayOfWeek`: as
- *   `Calendar` takes them. A typed date outside `min` or `max` emits
- *   nothing, and the input reverts to `value`.
+ * - `month`, `months`, `today`, `min`, `max`, `unavailable`,
+ *   `firstDayOfWeek`: as `Calendar` takes them. A typed date outside `min`
+ *   or `max` emits nothing and reverts to `value`; `unavailable` applies only
+ *   to the calendar grid.
  * - `locale`: the locale of both the input and the calendar.
  * - `name`, `form`, `required`: as `DateField` takes them.
  * - `disabled`: disables the input, the trigger and the calendar, and
@@ -205,7 +207,7 @@ import * as Positioning from "./Positioning.ts"
  * - `side`, `align` and the other positioning options: as `Positioning`
  *   describes them. `side` is `"bottom"` and `align` `"start"` by default.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -220,7 +222,7 @@ export const DatePickerProps = Schema.Struct({
 /**
  * The props of a `DatePicker`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -237,7 +239,7 @@ export type DatePickerProps = typeof DatePickerProps.Type
  * - `"focus-out"`: focus left the input, the trigger and the popup
  * - `"day-press"`: a day was picked
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -252,7 +254,7 @@ export const DatePickerChangeReason = Schema.Literals([
 /**
  * Why a `DatePicker` asks to open or close its popup.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -272,7 +274,7 @@ export type DatePickerChangeReason = typeof DatePickerChangeReason.Type
  *   `Picked` whose date is outside the shown months, so the popup opens on
  *   it as the first month.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -286,7 +288,7 @@ export const DatePickerEvents = UiSchema.TaggedEnum({
 /**
  * What a `DatePicker` emits.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -325,10 +327,10 @@ type DatePickerUpdate = Component.Update<
 const pick = ($: DatePickerUpdate, date: DateTime.Utc | null) => {
   const picked = $.emit(DatePickerEvents.Picked({ date }))
   return date === null ||
-      inWindow({
-        monthStart: startOfMonth($.props.month),
-        months: monthCount($.props.months)
-      }, date)
+      inWindow(
+        windowOf(startOfMonth($.props.month), monthCount($.props.months)),
+        date
+      )
     ? picked
     : picked.emit(
       DatePickerEvents.RequestedMonth({ month: startOfMonth(date) })
@@ -429,7 +431,7 @@ const TrackDatePicker = Mount.makeStream(
  *
  * Internal placement state is not restored from history.
  *
- * @stability unstable
+ * @stability experimental
  * @category components
  * @since 4.2.0
  */
@@ -561,6 +563,7 @@ export const DatePicker = Html.component({
             today: props.today,
             min: props.min,
             max: props.max,
+            unavailable: props.unavailable,
             firstDayOfWeek: props.firstDayOfWeek,
             locale: props.locale,
             disabled: props.disabled,

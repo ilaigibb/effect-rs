@@ -83,6 +83,15 @@ pub struct TextReader {
 }
 
 impl TextReader {
+    /// Reads and drops what the peer still sends after this side closed. Dropping the socket with
+    /// frames unread resets the connection, and the peer would miss the close code.
+    #[cfg(feature = "rpc")]
+    pub(crate) async fn drain(mut self) {
+        let closed = async { while let Some(Ok(_)) = self.frames.next().await {} };
+        // As long as `ws`, under Effect's server, waits for the peer to close too.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(30), closed).await;
+    }
+
     fn decode(&mut self, frame: Frame) -> String {
         let bytes = match frame {
             Frame::Text(text) => return text,

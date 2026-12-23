@@ -448,12 +448,13 @@ const decodeKey = (frame: string, serialization: SerializationName): string => {
   }
 };
 
-/** One websocket frame can carry a whole batch reply: lines when framed, else an array. */
+/** One frame can carry several replies: lines when framed, or an array, which is one line. */
 const splitFrame = (frame: string, serialization: SerializationName): Array<string> => {
   if (frame.startsWith("<")) return [frame];
   if (!serializations[serialization].includesFraming) return splitArray(frame);
   const lines = frame.split("\n").filter((line) => line.length > 0);
-  return lines.length > 1 ? ["<lines>", ...lines] : [frame];
+  if (lines.length > 1) return ["<lines>", ...lines];
+  return lines[0]?.startsWith("[") ? ["<batch>", ...splitArray(lines[0])] : [frame];
 };
 
 /** A window in comparable form: replies grouped per request, each request's replies in order. */

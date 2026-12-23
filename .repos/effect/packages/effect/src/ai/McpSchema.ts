@@ -2774,6 +2774,14 @@ export class UntitledSingleSelectEnum extends Schema.Class<UntitledSingleSelectE
   default: optional(Schema.String)
 }) {}
 
+const ElicitationEnumOption = Schema.StructWithRest(
+  Schema.Struct({
+    const: Schema.String,
+    title: Schema.String
+  }),
+  [UnknownObject]
+)
+
 /**
  * Schema for a titled single-select field in an MCP elicitation form.
  *
@@ -2787,10 +2795,7 @@ export class TitledSingleSelectEnum extends Schema.Class<TitledSingleSelectEnum>
   type: Schema.tag("string"),
   title: optional(Schema.String),
   description: optional(Schema.String),
-  oneOf: Schema.Array(Schema.Struct({
-    const: Schema.String,
-    title: Schema.String
-  })),
+  oneOf: Schema.Array(ElicitationEnumOption),
   default: optional(Schema.String)
 }) {}
 
@@ -2853,10 +2858,7 @@ export class TitledMultiSelectEnum extends Schema.Class<TitledMultiSelectEnum>(
   minItems: optional(Schema.Int),
   maxItems: optional(Schema.Int),
   items: Schema.Struct({
-    anyOf: Schema.Array(Schema.Struct({
-      const: Schema.String,
-      title: Schema.String
-    }))
+    anyOf: Schema.Array(ElicitationEnumOption)
   }),
   default: optional(Schema.Array(Schema.String))
 }) {}
@@ -3267,6 +3269,17 @@ export interface McpReverseClient {
  * Unlike `McpServerClient`, this service does not imply an initialized session
  * or support for server-initiated requests.
  *
+ * `requestId` is the JSON-RPC id chosen by the client, and is `undefined` for
+ * notifications. `sessionId` identifies the HTTP session of the request. It is
+ * `undefined` on transports without sessions, which include every `2026-07-28`
+ * request, and while a session is being initialized.
+ *
+ * **Gotchas**
+ *
+ * Clients choose request ids independently, so two clients can use the same
+ * `requestId` at once. Do not use it alone as a lookup key or for
+ * authorization.
+ *
  * @stability unstable
  * @category services
  * @since 4.0.0
@@ -3276,6 +3289,8 @@ export class McpRequestContext extends Context.Service<McpRequestContext, {
   readonly protocolVersion: string
   readonly clientCapabilities: ClientCapabilities
   readonly clientInfo?: Implementation | undefined
+  readonly requestId?: RequestId | undefined
+  readonly sessionId?: string | undefined
   readonly requestMetadata?:
     | NonNullable<typeof Initialize.payloadSchema.Type["_meta"]>
     | Readonly<Record<string, unknown>>
@@ -3301,6 +3316,8 @@ export class McpServerClient extends Context.Service<McpServerClient, {
   readonly protocolVersion: StatefulProtocolVersion
   readonly clientCapabilities: ClientCapabilities
   readonly clientInfo: Implementation
+  readonly requestId?: RequestId | undefined
+  readonly sessionId?: string | undefined
   readonly initializePayload: typeof Initialize.payloadSchema["Type"]
   readonly requestMetadata?: Readonly<Record<string, unknown>> | undefined
   readonly getClient: Effect.Effect<

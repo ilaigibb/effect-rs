@@ -1,7 +1,8 @@
 // The Effect half of `rsfx::testing::roundtrip`: makes values with Effect's `Arbitrary` for Rust
 // to decode and encode.
 
-import { Arbitrary, Effect, Exit, Predicate, Schema } from "effect";
+import { Arbitrary, Effect, Exit, Schema } from "effect";
+import { isWorkflow } from "./effect.ts";
 import { loadModules } from "./load.ts";
 
 export interface Request {
@@ -30,9 +31,7 @@ export async function roundtrip(request: Request): Promise<Answer> {
   const types = request.types.map((type) => {
     const exported = modules[files.indexOf(type.file)]?.[type.name];
     // A `Workflow.make` imports as its payload.
-    const schema = Predicate.hasProperty(exported, "~effect/workflow/Workflow")
-      ? exported["payloadSchema"]
-      : exported;
+    const schema = isWorkflow(exported) ? exported.payloadSchema : exported;
     if (!Schema.isSchema(schema)) {
       return { effect: [], error: `${type.file} exports no schema named ${type.name}` };
     }

@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import { Cause, Effect, Layer, Option, Redacted, Schema, Stream } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { Command, Component, Query, Route, Router, Subscription, UiSchema, View } from "effect/ui"
+import { Command, Component, Head, Query, Route, Router, Subscription, UiSchema, View } from "effect/ui"
 import { Html } from "effect/ui/html"
 import { Locator, Scene, Story } from "effect/ui/testing"
 import {
@@ -214,14 +214,14 @@ describe("Story", () => {
     it.effect("click bubbles from the matched element to the nearest ancestor that handles it", () =>
       Effect.gen(function*() {
         const scene = yield* Scene.make(Form, {})
-        scene.click(Locator.text("Save", { exact: true }))
+        scene.click("Save")
           .click(Locator.tag("span"))
           .expect(Locator.testId("presses")).toHaveText("2")
       }))
 
     it("a locator that matches nothing or several elements throws", () => {
       assert.throws(
-        () => Scene.start(Form, {}).click("Save"),
+        () => Scene.start(Form, {}).click(Locator.text("Save", { exact: false })),
         /Scene\.click: 2 elements match text "Save"/
       )
       assert.throws(
@@ -670,6 +670,32 @@ describe("Story", () => {
       }))
   })
 
+  it.effect("each step reports the view transition its update asked for", () =>
+    Effect.gen(function*() {
+      const Message = UiSchema.TaggedEnum({ Next: {}, Select: {}, Jump: {} })
+      const Slides = Component.define({
+        name: "Slides",
+        model: Schema.Number,
+        message: Message
+      }).make({
+        init: () => 0,
+        update: ($, message) =>
+          Message.match(message, {
+            Next: () => $.set($.model + 1).viewTransition(["slide-fade", "forward", "forward"]),
+            Select: () => $.model,
+            Jump: () => $.set(0).viewTransition()
+          }),
+        view: (h, model) => h.text(String(model))
+      })
+      const story = yield* Story.make(Slides, {})
+      story.send(Message.Next()).expectViewTransition(["forward", "slide-fade"])
+      assert.deepStrictEqual(story.current.viewTransition, ["slide-fade", "forward"])
+      assert.throws(() => story.expectViewTransition(["slide-fade"]), /Story\.expectViewTransition: expected/)
+      assert.throws(() => story.expectNoViewTransition(), /Story\.expectNoViewTransition: the last step asked for one/)
+      story.send(Message.Select()).expectNoViewTransition()
+      story.send(Message.Jump()).expectViewTransition()
+    }))
+
   describe("view defects", () => {
     const Message = UiSchema.TaggedEnum({ Bump: {} })
     const Broken = Component.define({
@@ -790,6 +816,32 @@ describe("Story", () => {
         assert.isTrue(
           AsyncResult.isFailure(other) && Option.isNone(other.previousSuccess)
         )
+      }))
+
+    it.effect("props sends the onPropsChange message for props that differ, and keeps equal ones out", () =>
+      Effect.gen(function*() {
+        const seen: Array<unknown> = []
+        const Draft = Component.define({
+          name: "Draft",
+          props: Schema.Struct({ value: Schema.String }),
+          model: Schema.String,
+          message: Schema.String
+        }).make({
+          onPropsChange: (props, previous) => {
+            seen.push(previous)
+            return `${previous.value}>${props.value}`
+          },
+          init: ($) => $.props.value,
+          update: (_, message) => message,
+          view: (h, model) => h.el("span", model)
+        })
+        const first = { value: "a" }
+        const story = yield* Story.make(Draft, first)
+        story.props({ value: "a" })
+        assert.strictEqual(story.model, "a")
+        story.props({ value: "b" })
+        assert.strictEqual(story.model, "a>b")
+        assert.strictEqual(seen[0], first)
       }))
 
     it.effect("given takes an updater and keeps the results, and loaded throws for a name that isn't a query", () =>
@@ -1143,7 +1195,7 @@ describe("Story", () => {
                     text,
                     kind === "emit"
                       ? `"at":{"~unserialisable":"number"}`
-                      : `{"~redacted":true} to the owner SecretReceiver`
+                      : `{"~redacted":true} to the provider SecretReceiver`
                   )
                 }
                 assert.notMatch(text, /synthetic-\w+-secret/)
@@ -1787,5 +1839,54 @@ Story.start(FilterList, {})
         transition: ({ after, before }) => after === before + 1
       })
     })
+  })
+
+  describe("shared values in check and explore", () => {
+    const Locale = Component.define({
+      name: "Locale",
+      model: Schema.Null,
+      message: Schema.Never,
+      shares: { schema: Schema.String, value: () => "en" }
+    }).make({ init: () => null, update: ($) => $.model })
+    const Message = UiSchema.TaggedEnum({ Clicked: {} })
+    const Greeting = Component.define({
+      name: "Greeting",
+      model: Schema.Struct({ clicks: Schema.Int }),
+      message: Message,
+      reads: { locale: { provider: Locale, onChange: () => Message.Clicked() } }
+    }).make({
+      init: () => ({ clicks: 0 }),
+      update: ($) => ({ clicks: $.model.clicks + $.reads.locale.length }),
+      head: ({ reads }) => [Head.title(reads.locale)],
+      view: (h) => h.el("p", h.reads.locale)
+    })
+    // Fails on the first `update`, which an `onChange` message would make the start itself.
+    const invariant = (story: Story.ExploredRecord<typeof Greeting>) => {
+      assert.deepStrictEqual(Story.head(story), [Head.title("en-US")])
+      return story.model.clicks === 0
+    }
+    const report = `Story.start(Greeting, {})
+  .shared(Locale, "en-US")
+  .send({"_tag":"Clicked"})
+
+  model: {"clicks":5}`
+
+    it("explore starts from them, sends no onChange and reports them", () => {
+      assert.throws(
+        () =>
+          Story.explore(Greeting, {}, {
+            shared: [[Locale, "en-US"]],
+            messages: [Message.Clicked()],
+            depth: 1,
+            invariant
+          }),
+        report
+      )
+    })
+
+    it.effect("check starts from them, sends no onChange and reports them", () =>
+      Effect.gen(function*() {
+        assert.include(yield* defect(Story.check(Greeting, {}, { shared: [[Locale, "en-US"]], invariant })), report)
+      }))
   })
 })

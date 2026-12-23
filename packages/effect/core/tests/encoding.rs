@@ -1,4 +1,4 @@
-//! Exit encodings as real effect@4.2.0 produced them with
+//! Exit encodings as real Effect produced them with
 //! `Schema.toCodecJson(Schema.Exit(Schema.String, Schema.Number, Schema.Defect()))`.
 //! The RPC conformance suite checks the same shapes live against a running Effect server.
 

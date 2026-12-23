@@ -152,7 +152,7 @@
  *     )
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 import * as Context from "../../Context.ts"
@@ -163,7 +163,7 @@ import { handle } from "../internal/handler.ts"
 import * as Renderer from "../Renderer.ts"
 import * as View from "../View.ts"
 import type * as HtmlHead from "./HtmlHead.ts"
-import { cssProperty } from "./internal/cssProperty.ts"
+import { cssProperty, cssPropertyName } from "./internal/cssProperty.ts"
 import * as elements from "./internal/elements.ts"
 
 // ---------------------------------------------------------------------------
@@ -182,7 +182,7 @@ import * as elements from "./internal/elements.ts"
  * `Layer.succeed(Html.Host, ...)`. `showPicker` returns whether the browser
  * opened the picker.
  *
- * @stability unstable
+ * @stability experimental
  * @category services
  * @since 4.2.0
  */
@@ -211,7 +211,7 @@ declare module "../Command.ts" {
 /**
  * An element's box, from `measure`, in CSS pixels relative to the viewport.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -229,7 +229,7 @@ export interface Rect {
 /**
  * The options of `focus`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -240,7 +240,7 @@ export interface FocusOptions {
 /**
  * The options of `scrollIntoView`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -254,7 +254,7 @@ export interface ScrollOptions {
  * The options of `select`: the range to select, in UTF-16 code units. `end`
  * defaults to `start`, which places the caret there.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -271,16 +271,16 @@ export interface SelectOptions {
  * What pressed an element: `"mouse"`, `"touch"` or `"pen"`, or `""` for a
  * click no pointer made, such as a button activated with Enter or Space.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
 export type PointerType = "mouse" | "touch" | "pen" | ""
 
 /**
- * The payload of `click`, `dblclick`, `contextmenu`, `mousedown`,
- * `mouseup` and the pointer events: the button, the position in the
- * viewport, the modifier keys, and the pointer.
+ * The payload of `contextmenu` and the pointer events, and the base of
+ * `ClickPayload`: the button, the position in the viewport, the modifier
+ * keys, and the pointer.
  *
  * **Details**
  *
@@ -292,7 +292,7 @@ export type PointerType = "mouse" | "touch" | "pen" | ""
  * `pointerId` tells the pointers of a multi-touch apart, and is `-1` for an
  * event that carries none, such as a `mousedown` or a click from the keyboard.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -306,6 +306,30 @@ export interface PointerPayload {
   readonly meta: boolean
   readonly pointerId: number
   readonly pointerType: PointerType
+}
+
+/**
+ * The payload of `click`, `dblclick`, `mousedown` and `mouseup`: a
+ * `PointerPayload` with `clickCount`, the number of clicks in quick
+ * succession at the same place, this one included.
+ *
+ * **Details**
+ *
+ * `clickCount` is the DOM event's `detail`. A double-click sends `click` with
+ * 1, `click` with 2, then `dblclick` with 2. A click from the keyboard or a
+ * script has 0.
+ *
+ * **Gotchas**
+ *
+ * The browser counts any click that soon follows another, so a handler that
+ * ignores `clickCount > 1` also ignores a deliberate quick second click.
+ *
+ * @stability experimental
+ * @category events
+ * @since 4.2.2
+ */
+export interface ClickPayload extends PointerPayload {
+  readonly clickCount: number
 }
 
 /**
@@ -328,7 +352,7 @@ export interface PointerPayload {
  * `selectionStart` and `selectionEnd` are the target's selection as the key
  * finds it, as `SelectionPayload` describes.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -355,7 +379,7 @@ export interface KeyPayload extends SelectionPayload {
  * `textarea` or an `input` type with a selection, such as `text` or
  * `search`: an `email` or `number` input reports none.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -382,7 +406,7 @@ export interface SelectionPayload {
  * `value`: `selectionchange` comes later, or not at all if the range didn't
  * move.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -410,7 +434,7 @@ export interface ValuePayload extends SelectionPayload {
  * same file again sends `change` again. Without `.value` the input keeps
  * what the user chose.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -430,7 +454,7 @@ export interface InputPayload extends ValuePayload {
  * Send files to a Command and keep only metadata, such as name and size,
  * in the Model. See `InputPayload` for file encoding details.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -445,7 +469,7 @@ export interface PastePayload {
  * `input` events sent while it composed have `composing` set, so a handler
  * can wait for this one to act on the text.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -462,7 +486,7 @@ export interface CompositionPayload {
  * name and value in document order, for names used more than once. Files are
  * left out. The browser's own submission is always prevented.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -474,7 +498,7 @@ export interface SubmitPayload {
 /**
  * The payload of `toggle` on a `details` or `dialog`: whether it's open now.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -496,7 +520,7 @@ export interface TogglePayload {
  * follow them rather than the transition. On a `details` or `dialog`, a
  * browser without `ToggleEvent` gets states derived from `open`.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -518,7 +542,7 @@ export interface PopoverTogglePayload extends TogglePayload {
  * auto popover only when the Model's value changes, and never reverts the
  * browser.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -527,7 +551,7 @@ export type PopoverMode = "manual" | "auto"
 /**
  * The payload of `scroll`: the element's scroll offsets.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -549,7 +573,7 @@ export interface ScrollPayload {
  * plain facts about it, such as its name and size, in the Model, which must
  * stay encodable.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -566,7 +590,7 @@ export interface DropPayload {
  * The payload of `dragover`: the pointer's position in the drop target's box,
  * from its top-left corner, with the box's size.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -582,7 +606,7 @@ export interface DragOverPayload {
  * dropped, on one of the app's drop targets or anywhere the browser reports
  * it accepted, or was cancelled.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -594,7 +618,7 @@ export interface DragEndPayload {
  * What a drop does, as a drop target shows it with the pointer: `"copy"`,
  * `"move"` or `"link"`.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -604,7 +628,7 @@ export type DropEffect = "copy" | "move" | "link"
  * The drop effects a drag source allows. A drop target whose `dropEffect` the
  * source doesn't allow can't take the drop.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -622,7 +646,7 @@ export type EffectAllowed =
  * A drag source, set with `draggable`: the strings it carries by type, and
  * the drop effects it allows. Stored as the element's `dragstart` options.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -636,7 +660,7 @@ export interface DragSourceOptions extends View.EventOptions {
  * case with `"Files"` for files, and the drop effect it shows. Stored as the
  * element's `drop` options.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -658,7 +682,7 @@ export interface DropTargetOptions extends View.EventOptions {
  * element instead. A touch drag needs CSS `touch-action: none` on the
  * element, or the browser scrolls and sends `pointercancel`.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -682,7 +706,7 @@ type EventOptionsOf<K> = [K] extends ["pointerdown"] ? PointerDownOptions
  * another window, or nowhere, counts as outside, as does an event a script
  * dispatched with a `relatedTarget` that isn't a node, such as the window.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -701,7 +725,7 @@ export interface FocusWithinPayload {
  * handler moved focus. A component that opens on keyboard focus only reads
  * it here. `focusVisible` is `true` where the browser can't tell.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -722,7 +746,7 @@ export interface FocusPayload {
  * the components below the disabled element have their new props, so a
  * handler reads it here and not from its own state.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -734,7 +758,7 @@ export interface BlurPayload {
  * The payload of `focusout`: `within`, as for `focusin`, and `disabled`,
  * as for `blur`, read from the descendant that lost focus.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -767,16 +791,16 @@ export interface FocusOutPayload extends FocusWithinPayload, BlurPayload {}
  * A capture-phase document subscriber hears the press or release before
  * that move. To follow a drag outside the element, see `PointerDownOptions`.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
 export interface Events {
-  readonly click: PointerPayload
-  readonly dblclick: PointerPayload
+  readonly click: ClickPayload
+  readonly dblclick: ClickPayload
   readonly contextmenu: PointerPayload
-  readonly mousedown: PointerPayload
-  readonly mouseup: PointerPayload
+  readonly mousedown: ClickPayload
+  readonly mouseup: ClickPayload
   readonly pointerdown: PointerPayload
   readonly pointermove: PointerPayload
   readonly pointerup: PointerPayload
@@ -817,7 +841,7 @@ export interface Events {
  * A `slot`'s `slotchange` carries no data, and hydration doesn't replay earlier
  * `slotchange` events. Read the initial assigned nodes in a mount.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -853,7 +877,7 @@ export type EventsOf<K extends string> =
  * The concrete WAI-ARIA 1.2 roles and the Graphics ARIA roles, accepted by
  * `attr("role", role)` and `HtmlLocator` role queries.
  *
- * @stability unstable
+ * @stability experimental
  * @category attributes
  * @since 4.2.0
  */
@@ -951,7 +975,7 @@ type AriaTristate = AriaBoolean | "mixed"
  * listed; ID references, numbers and text are any string. Write a boolean
  * as `${open}`; `undefined` removes the attribute.
  *
- * @stability unstable
+ * @stability experimental
  * @category attributes
  * @since 4.2.0
  */
@@ -1041,7 +1065,7 @@ export interface AriaAttributes {
  * Names are checked as written, so write them in lowercase: HTML treats
  * `Role` as `role`, but the check takes it for a custom attribute.
  *
- * @stability unstable
+ * @stability experimental
  * @category attributes
  * @since 4.2.0
  */
@@ -1082,7 +1106,7 @@ type UnknownAria<A> = {
 /**
  * The nodes whose `value` is controlled.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -1104,7 +1128,7 @@ export type ValueNode =
  * is itself a valid child or view, so `h.input.value(draft)` needs no
  * terminal call.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -1136,18 +1160,22 @@ export class VoidElement<
    * **Details**
    *
    * Values are strings with explicit units. Skips `false`, `null`, `undefined`
-   * and `""`. Each call replaces the previous style; an empty result removes
-   * the attribute. Merge objects with spread to keep earlier declarations.
-   * Raw CSS text can still be set with `attr("style", text)`.
+   * and `""`. Omits properties whose names contain ASCII characters other
+   * than letters, digits, `-` and `_`, including CSS escapes such as
+   * `CSS.escape` output. Each call replaces the previous style; an empty
+   * result removes the attribute. Merge objects with spread to keep earlier
+   * declarations. Use `attr("style", text)` for raw CSS.
    *
    * Declarations written through `element.style` (such as from `onMount`)
    * whose value or priority differs from the previous view's survive when the
    * view's style text changes and win over the view on the same property,
-   * except shorthands set to a `var()` value. A Content Security Policy must
-   * allow inline style attributes (for example,
-   * `style-src-attr 'unsafe-inline'`). Values are not
-   * parsed: a semicolon can start another declaration. Do not pass untrusted
-   * input as a raw value.
+   * except shorthands set to a `var()` value.
+   *
+   * `BrowserHost` applies both `style` and `attr("style", text)` through the
+   * CSS object model, so they work under `style-src-attr 'none'` and the
+   * browser can normalize the style text. Server-rendered HTML still requires
+   * a policy that allows inline style attributes. Only use trusted CSS values.
+   * A semicolon in a value can start another declaration.
    *
    * **Example** (Defining inline styles)
    *
@@ -1170,7 +1198,9 @@ export class VoidElement<
     const declarations: Array<string> = []
     for (const [name, value] of Object.entries(style)) {
       if (!value) continue
-      declarations.push(cssProperty(name) + ":" + value)
+      const property = cssProperty(name)
+      if (!cssPropertyName.test(property)) continue
+      declarations.push(property + ":" + value)
     }
     return this.attr(
       "style",
@@ -1338,10 +1368,24 @@ export class VoidElement<
    * layer or light dismiss: `open` sets a `dialog`'s `open` attribute or
    * clears another element's `hidden`.
    *
+   * `source` is the id of the element the popover shows from, such as the
+   * button that opens it, looked up in the popover's document or shadow root
+   * each time it shows. The browser then puts the popover just after that
+   * element in Tab order and anchors it there. Tab order stays document
+   * order when no element has that id, in a browser without
+   * `showPopover({ source })`, or without the Popover API. When `source`
+   * changes or is removed while the popover shows, the host shows it again,
+   * keeping focus, once no layer it showed above the popover still shows.
+   *
    * @since 4.2.0
    */
-  popover(mode: PopoverMode, open: boolean): this {
-    return this.attr("popover", mode).prop("popoverOpen", open)
+  popover(
+    mode: PopoverMode,
+    open: boolean,
+    options?: { readonly source?: string | undefined } | undefined
+  ): this {
+    const popover = this.attr("popover", mode).prop("popoverOpen", open)
+    return options?.source === undefined ? popover : popover.prop("popoverSource", options.source)
   }
   /**
    * Makes this element a drag source carrying `data`, strings by type such
@@ -1449,7 +1493,7 @@ export class VoidElement<
  * Adds compile-time attribute checks; runtime methods are inherited from
  * `View.ElementBuilder`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -1490,7 +1534,7 @@ export interface VoidElement<
  * children and attributes can follow, and a second `children` adds after
  * the first.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -1532,7 +1576,7 @@ export class Element<
  * `true` and numbers aren't tokens, which catches `cond || "x"` and
  * `count && "x"` mistakes at compile time.
  *
- * @stability unstable
+ * @stability experimental
  * @category attributes
  * @since 4.2.0
  */
@@ -1541,7 +1585,7 @@ export type ClassToken = string | false | null | undefined
 /**
  * An inline CSS value, or `false`, `null` or `undefined` to omit a declaration.
  *
- * @stability unstable
+ * @stability experimental
  * @category attributes
  * @since 4.2.0
  */
@@ -1561,7 +1605,7 @@ type StyleProperty = {
  * include units where CSS requires them. Use `float` rather than `cssFloat`.
  * Empty strings and other falsy values omit the declaration.
  *
- * @stability unstable
+ * @stability experimental
  * @category attributes
  * @since 4.2.0
  */
@@ -1597,7 +1641,7 @@ export type Style =
  * tabClass(false) // => "tab"
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category attributes
  * @since 4.2.0
  */
@@ -1615,7 +1659,7 @@ const joinClassTokens = (tokens: ReadonlyArray<ClassToken>): string => {
 /**
  * The tags that take children.
  *
- * @stability unstable
+ * @stability experimental
  * @category vocabulary
  * @since 4.2.0
  */
@@ -1714,7 +1758,7 @@ export const containerTags = [
  * Tags whose builders take no children, including `textarea`.
  * Set textarea content with `.value(...)`; it is not an HTML void element.
  *
- * @stability unstable
+ * @stability experimental
  * @category vocabulary
  * @since 4.2.0
  */
@@ -1733,7 +1777,7 @@ export const voidTags = [
 /**
  * A tag that takes children.
  *
- * @stability unstable
+ * @stability experimental
  * @category vocabulary
  * @since 4.2.0
  */
@@ -1742,7 +1786,7 @@ export type ContainerTag = typeof containerTags[number]
 /**
  * A tag that takes no children.
  *
- * @stability unstable
+ * @stability experimental
  * @category vocabulary
  * @since 4.2.0
  */
@@ -1755,7 +1799,7 @@ export type VoidTag = typeof voidTags[number]
 /**
  * Tags with named builders on `h` that render in the SVG namespace.
  *
- * @stability unstable
+ * @stability experimental
  * @category svg
  * @since 4.2.0
  */
@@ -1764,7 +1808,7 @@ export const svgTags = elements.svgTags
 /**
  * An SVG tag.
  *
- * @stability unstable
+ * @stability experimental
  * @category svg
  * @since 4.2.0
  */
@@ -1773,7 +1817,7 @@ export type SvgTag = typeof svgTags[number]
 /**
  * Pointer, mouse, keyboard and focus events supported by SVG builders.
  *
- * @stability unstable
+ * @stability experimental
  * @category svg
  * @since 4.2.0
  */
@@ -1947,7 +1991,7 @@ interface SvgOwnAttributes {
  * Names are case-sensitive: use `viewBox`, not `viewbox`. For an unlisted
  * name, pass a `Record<string, string>` to `attrs`, or use `h.el(tag)`.
  *
- * @stability unstable
+ * @stability experimental
  * @category svg
  * @since 4.2.0
  */
@@ -1966,7 +2010,7 @@ export type SvgAttribute<Tag extends SvgTag> =
  * `Node` types the DOM element for `ref` and `onMount`; `Tag` selects the
  * attribute names. See the module example for an icon.
  *
- * @stability unstable
+ * @stability experimental
  * @category svg
  * @since 4.2.0
  */
@@ -2044,7 +2088,7 @@ export interface SvgElement<
  * The SVG tags are here too, as `SvgElement` builders, with SVG's `text` as
  * `svgText`.
  *
- * @stability unstable
+ * @stability experimental
  * @category vocabulary
  * @since 4.2.0
  */
@@ -2072,7 +2116,7 @@ export type Tags<Msg> =
 /**
  * The type-level HTML vocabulary.
  *
- * @stability unstable
+ * @stability experimental
  * @category vocabulary
  * @since 4.2.0
  */
@@ -2117,7 +2161,7 @@ export interface Elements extends View.Elements {
  * })
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category utility types
  * @since 4.2.0
  */
@@ -2127,7 +2171,7 @@ export type H<Msg> = View.WithTags<Msg, unknown, Elements>
  * Phantom: carries `Elements` on the module, so the module namespace is a
  * `View.Vocabulary<Elements>`. It's `undefined` at runtime.
  *
- * @stability unstable
+ * @stability experimental
  * @category vocabulary
  * @since 4.2.0
  */
@@ -2136,7 +2180,7 @@ export const Elements: Elements | undefined = undefined
 /**
  * The vocabulary's name, which a host lists to show it.
  *
- * @stability unstable
+ * @stability experimental
  * @category vocabulary
  * @since 4.2.0
  */
@@ -2160,7 +2204,7 @@ const makeTags = (): Readonly<
  * render: a callable `View.shorthand` builder for a tag that takes
  * children, SVG tags included, and a `VoidElement` for a void tag.
  *
- * @stability unstable
+ * @stability experimental
  * @category vocabulary
  * @since 4.2.0
  */
@@ -2177,7 +2221,7 @@ export const tags: Readonly<Record<string, VoidElement<any, any, any, any>>> = m
  * `Host`, `classNames` and `ref`. With `Html.vocabulary` a bundle holds
  * only the exports the app names.
  *
- * @stability unstable
+ * @stability experimental
  * @category vocabulary
  * @since 4.2.0
  */
@@ -2204,7 +2248,7 @@ export const vocabulary: View.Vocabulary<Elements> = { name, tags }
  * })
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */
@@ -2219,7 +2263,7 @@ export const component: Component.Define<Elements> = Component
  * Declares a ref to an element of tag `tag`, HTML or SVG. Attaching it to
  * another tag doesn't compile. List rows use `Row.at(id)`.
  *
- * @stability unstable
+ * @stability experimental
  * @category refs
  * @since 4.2.0
  */
@@ -2237,7 +2281,7 @@ export const ref = <K extends keyof HTMLElementTagNameMap | SvgTag>(
  * object has, such as `toString`, plus `id`, `class` and `style`. Set a
  * property with one of these names with `prop`.
  *
- * @stability unstable
+ * @stability experimental
  * @category custom elements
  * @since 4.2.0
  */
@@ -2295,7 +2339,7 @@ type Properties<P, T> = Types.IsUnion<T> extends true ? P
  * for an unregistered tag, and types `ref` and `onMount`.
  * `CustomElement` adds a method per declared property.
  *
- * @stability unstable
+ * @stability experimental
  * @category custom elements
  * @since 4.2.0
  */
@@ -2328,7 +2372,7 @@ type Undeclared<P, K extends string> = K extends keyof P ? never : unknown
 /**
  * A declared property method replaces any HTML method of the same name.
  *
- * @stability unstable
+ * @stability experimental
  * @category custom elements
  * @since 4.2.0
  */
@@ -2367,7 +2411,8 @@ export interface CustomElementBuilder<
   popover(
     this: Undeclared<P, "popover">,
     mode: PopoverMode,
-    open: boolean
+    open: boolean,
+    options?: { readonly source?: string | undefined } | undefined
   ): this
   draggable(
     this: Undeclared<P, "draggable">,
@@ -2392,7 +2437,7 @@ export interface CustomElementBuilder<
  * declared signature as the first overload. A name in
  * `CustomElementReserved` gets no method.
  *
- * @stability unstable
+ * @stability experimental
  * @category custom elements
  * @since 4.2.0
  */
@@ -2412,7 +2457,7 @@ export type CustomElement<
  * `properties` and its `events`, each described by a Schema. An event's
  * Schema decodes its `detail`.
  *
- * @stability unstable
+ * @stability experimental
  * @category custom elements
  * @since 4.2.0
  */
@@ -2432,7 +2477,7 @@ export interface CustomElementConfig<Tag extends string, P, E> {
  * It takes an `Html.H`, so only an HTML view can use it. `tag`,
  * `properties` and `events` are what it was defined with.
  *
- * @stability unstable
+ * @stability experimental
  * @category custom elements
  * @since 4.2.0
  */
@@ -2477,6 +2522,10 @@ export interface CustomElementBinding<Tag extends string, P, E> {
  * `null` `detail` that the Schema rejects is decoded again as `{}`, so
  * `Schema.Struct({})` declares an event without a payload. An event that
  * doesn't bubble reaches the element's own handler only.
+ *
+ * For a widget that sends a cancelable event before it changes its own
+ * state, `{ preventDefault: "always" }` keeps the Model the only writer:
+ * the widget never commits on its own.
  *
  * `prop` accepts declared properties, including names without a method
  * (see `CustomElementReserved`). For a single tag registered in
@@ -2530,7 +2579,7 @@ export interface CustomElementBinding<Tag extends string, P, E> {
  * })
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category custom elements
  * @since 4.2.0
  */

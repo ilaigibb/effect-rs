@@ -4,7 +4,7 @@ import { Effect, Schema } from "effect"
 import { UiSchema } from "effect/ui"
 import { BrowserHost, Html } from "effect/ui/html"
 import { Tooltip } from "effect/ui/kit"
-import { byId, container, mouse, popovers, press, tick } from "./utils/document.ts"
+import { byId, click, container, mouse, popovers, press, retarget, tick } from "./utils/document.ts"
 
 const rects = new Map<
   string,
@@ -164,7 +164,8 @@ const geometry = Effect.acquireRelease(
 const Message = UiSchema.TaggedEnum({
   Closed: {},
   RequestedOpen: {},
-  Restyled: {}
+  Restyled: {},
+  ClickedRow: {}
 })
 
 const Page = Html.component({
@@ -172,16 +173,22 @@ const Page = Html.component({
   props: Schema.Struct({
     sideOffset: Schema.Number,
     disableAnchorTracking: Schema.Boolean,
-    anchor: Schema.optional(Schema.String)
+    anchor: Schema.optional(Schema.String),
+    closeOnClick: Schema.optional(Schema.Boolean)
   }),
-  model: Schema.Struct({ open: Schema.Boolean, tinted: Schema.Boolean }),
+  model: Schema.Struct({
+    open: Schema.Boolean,
+    tinted: Schema.Boolean,
+    rowClicks: Schema.Number
+  }),
   message: Message
 }).make({
-  init: () => ({ open: true, tinted: false }),
+  init: () => ({ open: true, tinted: false, rowClicks: 0 }),
   update: {
     Closed: ($) => ({ ...$.model, open: false }),
     RequestedOpen: ($) => ({ ...$.model, open: true }),
-    Restyled: ($) => ({ ...$.model, tinted: !$.model.tinted })
+    Restyled: ($) => ({ ...$.model, tinted: !$.model.tinted }),
+    ClickedRow: ($) => ({ ...$.model, rowClicks: $.model.rowClicks + 1 })
   },
   view: (h, model) =>
     Tooltip(h, {
@@ -190,7 +197,8 @@ const Page = Html.component({
         side: "bottom",
         sideOffset: h.props.sideOffset,
         disableAnchorTracking: h.props.disableAnchorTracking,
-        anchor: h.props.anchor
+        anchor: h.props.anchor,
+        closeOnClick: h.props.closeOnClick
       },
       onEmit: (event) =>
         event._tag === "RequestedOpen"
@@ -198,7 +206,7 @@ const Page = Html.component({
           : Message.Closed(),
       view: (tooltip) =>
         h.div.attr("id", "clip").children(
-          h.div.attr("id", "layer").children(
+          h.div.attr("id", "layer").on("click", Message.ClickedRow()).children(
             tooltip.trigger(h.button.attr("id", "trigger")).children("B")
           ),
           tooltip.positioner(
@@ -216,14 +224,19 @@ const Page = Html.component({
 })
 
 const mountPage = Effect.fnUntraced(
-  function*(sideOffset = 8, disableAnchorTracking = false, anchor?: string) {
+  function*(
+    sideOffset = 8,
+    disableAnchorTracking = false,
+    anchor?: string,
+    shadow?: ShadowRoot
+  ) {
     yield* popovers
     yield* geometry
     rects.set(
       "trigger",
       rects.get("trigger") ?? { x: 400, y: 700, width: 100, height: 40 }
     )
-    const app = yield* container
+    const app = shadow?.appendChild(document.createElement("div")) ?? (yield* container)
     const root = yield* BrowserHost.mountEffect(Page, {
       sideOffset,
       disableAnchorTracking,
@@ -233,6 +246,40 @@ const mountPage = Effect.fnUntraced(
     return root
   }
 )
+
+const SharedMessage = UiSchema.TaggedEnum({
+  RequestedOpenFor: { id: Schema.NullOr(Schema.String) },
+  RequestedClose: {}
+})
+
+// One tooltip for two triggers, open for the first.
+const Shared = Html.component({
+  name: "Shared",
+  model: Schema.Struct({ open: Schema.Boolean, trigger: Schema.NullOr(Schema.String) }),
+  message: SharedMessage
+}).make({
+  init: () => ({ open: true, trigger: "s1" }),
+  update: {
+    RequestedOpenFor: (_, { id }) => ({ open: true, trigger: id }),
+    RequestedClose: ($) => ({ ...$.model, open: false })
+  },
+  view: (h, model) =>
+    Tooltip(h, {
+      // The delay is a minute, so a move can't be the hover waiting.
+      props: { open: model.open, triggerId: model.trigger, side: "top", sideOffset: 8, delay: 60000 },
+      onEmit: (event) =>
+        event._tag === "RequestedOpen"
+          ? SharedMessage.RequestedOpenFor({ id: event.triggerId })
+          : SharedMessage.RequestedClose(),
+      view: (tooltip) =>
+        h.div(
+          ...["s1", "s2"].map((id) => tooltip.trigger(h.button.attr("id", id)).children(id)),
+          tooltip.positioner(h.div.attr("id", "positioner")).children(
+            tooltip.popup(h.div.attr("id", "popup")).children(model.trigger ?? "")
+          )
+        )
+    })
+})
 
 const style = (name: string) => byId("positioner").style.getPropertyValue(name)
 
@@ -268,6 +315,82 @@ describe("Tooltip in a document", { concurrent: false }, () => {
       assert.isFalse(open())
     }).pipe(Effect.scoped))
 
+  it.effect("entering an iframe closes the tooltip only when the iframe is outside the hover area", () =>
+    Effect.gen(function*() {
+      rects.set("trigger", { x: 400, y: 300, width: 40, height: 20 })
+      const root = yield* mountPage()
+      const open = () => root.model()!.open
+      rects.set("positioner", { x: 320, y: 320, width: 200, height: 108 })
+      const trigger = byId("trigger")
+      const popup = byId("popup")
+      const iframeIn = (parent: ParentNode) =>
+        parent.appendChild(Object.assign(document.createElement("iframe"), { srcdoc: "" }))
+      const inside = iframeIn(popup)
+      const outside = iframeIn(yield* container)
+      const shadowed = iframeIn((yield* container).attachShadow({ mode: "open" }))
+      const hostOf = (node: Element) => (node.getRootNode() as Partial<ShadowRoot>).host ?? node
+      const enter = (frame: Element, from: Element, leave?: () => void) => {
+        const out = new PointerEvent("pointerout", {
+          bubbles: true,
+          composed: true,
+          pointerType: "mouse",
+          relatedTarget: hostOf(frame)
+        })
+        retarget(out, from)
+        from.dispatchEvent(out)
+        leave?.()
+        const over = new PointerEvent("pointerover", {
+          bubbles: true,
+          composed: true,
+          pointerType: "mouse",
+          relatedTarget: hostOf(from)
+        })
+        retarget(over, frame)
+        frame.dispatchEvent(over)
+      }
+
+      enter(outside, document.body)
+      yield* tick
+      assert.isTrue(open())
+      enter(outside, popup)
+      yield* tick
+      assert.isFalse(open())
+
+      root.send(Message.RequestedOpen())
+      yield* tick
+      mouse(popup, "mousemove", 480, 360)
+      enter(inside, popup)
+      yield* tick
+      assert.isTrue(open())
+      enter(shadowed, inside)
+      yield* tick
+      assert.isFalse(open())
+
+      root.send(Message.RequestedOpen())
+      yield* tick
+      mouse(trigger, "mouseenter", 430, 310)
+      mouse(trigger, "mouseleave", 440.5, 315)
+      mouse(document.body, "mousemove", 450, 318)
+      yield* tick
+      assert.isTrue(open())
+      enter(outside, document.body)
+      yield* tick
+      assert.isFalse(open())
+
+      root.send(Message.RequestedOpen())
+      yield* tick
+      mouse(trigger, "mouseenter", 430, 310)
+      enter(outside, trigger, () => mouse(trigger, "mouseleave", 430, 310))
+      yield* tick
+      assert.isFalse(open())
+
+      const shadow = (yield* container).attachShadow({ mode: "open" })
+      const shadowRoot = yield* mountPage(8, false, undefined, shadow)
+      enter(outside, shadow.getElementById("popup")!)
+      yield* tick
+      assert.isFalse(shadowRoot.model()!.open)
+    }).pipe(Effect.scoped))
+
   it.effect("a tooltip the consumer opened stays open as the pointer moves elsewhere, until a press, whatever an earlier visit's pointer did", () =>
     Effect.gen(function*() {
       rects.set("trigger", { x: 400, y: 300, width: 40, height: 20 })
@@ -297,6 +420,46 @@ describe("Tooltip in a document", { concurrent: false }, () => {
       document.body.dispatchEvent(
         new MouseEvent("mousedown", { clientX: 10, clientY: 10, bubbles: true })
       )
+      yield* tick
+      assert.isFalse(open())
+    }).pipe(Effect.scoped))
+
+  it.effect("in an open shadow root, the triangle keeps it open, and a move away after one over the trigger closes it", () =>
+    Effect.gen(function*() {
+      rects.set("trigger", { x: 400, y: 300, width: 40, height: 20 })
+      const shadow = (yield* container).attachShadow({ mode: "open" })
+      const root = yield* mountPage(8, false, undefined, shadow)
+      rects.set("positioner", { x: 320, y: 320, width: 200, height: 108 })
+      const open = () => root.model()!.open
+      const trigger = shadow.getElementById("trigger")!
+      // Match browser behavior: document listeners see the shadow host as
+      // the pointermove target; pointerleave stays inside the shadow root.
+      const send = (type: "pointerleave" | "pointermove", x: number, y: number) => {
+        const moved = type === "pointermove"
+        const event = new PointerEvent(type, {
+          clientX: x,
+          clientY: y,
+          bubbles: moved,
+          composed: moved,
+          pointerType: "mouse"
+        })
+        retarget(event, trigger)
+        trigger.dispatchEvent(event)
+      }
+
+      send("pointermove", 430, 310)
+      send("pointerleave", 440.5, 315)
+      mouse(document.body, "mousemove", 450, 318)
+      yield* tick
+      assert.isTrue(open())
+      mouse(document.body, "mousemove", 800, 100)
+      yield* tick
+      assert.isFalse(open())
+
+      root.send(Message.RequestedOpen())
+      yield* tick
+      send("pointermove", 430, 310)
+      mouse(document.body, "mousemove", 800, 100)
       yield* tick
       assert.isFalse(open())
     }).pipe(Effect.scoped))
@@ -496,16 +659,17 @@ describe("Tooltip in a document", { concurrent: false }, () => {
       const root = yield* mountPage()
       rects.set("trigger", { x: 400, y: 300, width: 100, height: 40 })
       document.dispatchEvent(new Event("scroll"))
+      yield* tick
       assert.strictEqual(style("top"), "340px")
       assert.strictEqual(style("padding-top"), "8px")
       assert.strictEqual(style("padding-bottom"), "")
-      yield* tick
       assert.strictEqual(byId("positioner").getAttribute("data-side"), "bottom")
 
       root.send(Message.Closed())
       yield* tick
       rects.set("trigger", { x: 0, y: 0, width: 100, height: 40 })
       document.dispatchEvent(new Event("scroll"))
+      yield* tick
       assert.strictEqual(style("top"), "340px")
 
       rects.set("trigger", { x: 400, y: 700, width: 100, height: 40 })
@@ -514,5 +678,46 @@ describe("Tooltip in a document", { concurrent: false }, () => {
       assert.strictEqual(style("padding-top"), "")
       assert.strictEqual(style("padding-bottom"), "8px")
       assert.strictEqual(style("top"), "592px")
+    }).pipe(Effect.scoped))
+
+  it.effect("a click on the trigger reaches a clickable ancestor only when closeOnClick is false", () =>
+    Effect.gen(function*() {
+      const root = yield* mountPage()
+      // Before the render flush, the old handler still dispatches, but update must use the new props.
+      root.setProps({ sideOffset: 8, disableAnchorTracking: false, closeOnClick: false })
+      click(byId("trigger"))
+      yield* tick
+      assert.isTrue(root.model()!.open)
+
+      click(byId("trigger"))
+      yield* tick
+      assert.isTrue(root.model()!.open)
+      assert.strictEqual(root.model()!.rowClicks, 1)
+
+      root.setProps({ sideOffset: 8, disableAnchorTracking: false })
+      yield* tick
+      click(byId("trigger"))
+      yield* tick
+      assert.isFalse(root.model()!.open)
+      assert.strictEqual(root.model()!.rowClicks, 1)
+    }).pipe(Effect.scoped))
+
+  it.effect("re-anchors the same popup to another trigger as soon as the pointer moves to it", () =>
+    Effect.gen(function*() {
+      yield* popovers
+      yield* geometry
+      rects.set("s1", { x: 100, y: 400, width: 40, height: 20 })
+      rects.set("s2", { x: 300, y: 400, width: 40, height: 20 })
+      yield* BrowserHost.mountEffect(Shared, {}, yield* container)
+      yield* tick
+      const popup = byId("popup")
+      assert.strictEqual(style("left"), "20px")
+
+      mouse(byId("s1"), "mouseenter", 120, 410)
+      mouse(byId("s1"), "mouseleave", 140, 410)
+      mouse(byId("s2"), "mouseenter", 320, 410)
+      yield* tick
+      assert.strictEqual(byId("popup"), popup)
+      assert.strictEqual(style("left"), "220px")
     }).pipe(Effect.scoped))
 })

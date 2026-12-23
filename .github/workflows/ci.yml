@@ -32,15 +32,18 @@ jobs:
             . -> target
             conformance/import -> target
       - run: node scripts/version.ts
+      - run: node scripts/effect-version.ts
       - run: node scripts/licenses.ts
       - run: cargo fmt --check
       - run: pnpm install --frozen-lockfile
       # LLMS.md is generated from ai-docs/src, whose `.ts` examples type-check here and whose
       # `.rs` examples clippy compiles below.
       - run: node scripts/ai-docgen.ts --check
-      - run: pnpm --filter @acme/contracts check
+      - run: pnpm --filter @acme/contracts --filter @rsfx/codegen check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
+      # Includes what codegen reads of Effect beyond its public types, by name.
+      - run: npx vp test run packages/codegen packages/effect packages/vitest
       - run: npx vp test run
         working-directory: conformance
       - run: node conformance/rpc/diff.ts

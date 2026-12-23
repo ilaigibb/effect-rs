@@ -10,8 +10,9 @@
  *
  * Hidden elements (the `hidden` attribute or property, `aria-hidden="true"`,
  * `<input type="hidden">`) and their descendants are excluded from role
- * queries, as are inert elements. `hidden: true` includes both, but does not
- * make inert elements interactive.
+ * queries, as are inert elements and the content of a closed `<details>`
+ * outside its first `<summary>` child. `hidden: true` includes them, but does
+ * not make inert elements interactive.
  *
  * Inertness comes from `inert` on an element or ancestor, or being outside
  * the topmost modal. The last open modal in document order is treated as
@@ -41,7 +42,7 @@
  * console.log(HtmlLocator.nameOf(tree, HtmlLocator.getByRole(tree, "textbox"))) // "New todo"
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 import { matcher, own } from "../../internal/attrs.ts"
@@ -219,20 +220,29 @@ const nameFromContent: ReadonlySet<string> = new Set([
 // the index of a tree
 // ---------------------------------------------------------------------------
 
+/**
+ * One occurrence of an element. A view node used in several places is the same object in each, so elements are
+ * told apart by entry, not by node.
+ */
 interface Entry<N> {
   readonly node: N
   readonly role: string | undefined
   readonly hidden: boolean
+  readonly inert: boolean
   readonly inSection: boolean
+  /** The elements and text directly inside, looking through structural wrappers such as scene slots. */
+  readonly children: ReadonlyArray<Entry<N> | string>
 }
 
 interface Index<N> {
   readonly reader: Reader<N>
   readonly entries: ReadonlyArray<Entry<N>>
+  /** The first entry of each node. */
   readonly byNode: Map<N, Entry<N>>
-  readonly byId: Map<string, N>
+  /** The first entry with each id. */
+  readonly byId: Map<string, Entry<N>>
   /** Associated labels by control, in document order. */
-  readonly labels: Map<N, Array<N>>
+  readonly labels: Map<Entry<N>, Array<Entry<N>>>
 }
 
 /** Whether a `dialog` is open: its `open` property, or its `open` attribute when no property was set. */
@@ -264,6 +274,22 @@ const notShown = <N>(reader: Reader<N>, node: N): boolean => {
   if (!dialog && !popover) return false
   return !((dialog && dialogOpen(reader, node)) ||
     (popover && popoverOpen(reader, node)))
+}
+
+const isClosedDetails = <N>(reader: Reader<N>, node: N): boolean =>
+  reader.tag(node) === "details" && !reader.flag(node, "open")
+
+/** Finds the first `summary` child, looking through structural wrappers such as scene slots. */
+const firstSummary = <N>(reader: Reader<N>, node: N): N | undefined => {
+  for (const child of reader.children(node)) {
+    if (reader.isElement(child)) {
+      if (reader.tag(child) === "summary") return child
+    } else if (reader.text(child) === undefined) {
+      const found = firstSummary(reader, child)
+      if (found !== undefined) return found
+    }
+  }
+  return undefined
 }
 
 /** Approximates top-layer order with document order, including open shadow roots. */
@@ -344,22 +370,27 @@ const buildIndex = <N>(root: N): Index<N> => {
     labels: new Map()
   }
   // Every label in document order, with its first labelable descendant.
-  const labels = new Map<N, N | undefined>()
+  const labels = new Map<Entry<N>, Entry<N> | undefined>()
   const entries = index.entries as Array<Entry<N>>
   const modal = topModal(reader, root)
   const walk = (
     node: N,
+    siblings: Array<Entry<N> | string>,
     hidden: boolean,
     inert: boolean,
-    open: ReadonlyArray<N>,
-    inSection: boolean
+    open: ReadonlyArray<Entry<N>>,
+    inSection: boolean,
+    shownSummary?: N
   ) => {
     if (!reader.isElement(node)) {
       // A document, a fragment or a structural wrapper isn't indexed, but what it holds is.
-      if (reader.text(node) === undefined) {
-        for (const child of reader.children(node)) {
-          walk(child, hidden, inert, open, inSection)
-        }
+      const text = reader.text(node)
+      if (text !== undefined) {
+        siblings.push(text)
+        return
+      }
+      for (const child of reader.children(node)) {
+        walk(child, siblings, hidden, inert, open, inSection, shownSummary)
       }
       return
     }
@@ -367,35 +398,43 @@ const buildIndex = <N>(root: N): Index<N> => {
     // The topmost modal escapes the inertness around it, not its own.
     const inertHere = reader.flag(node, "inert") ||
       (inert && node !== modal)
-    const isHiddenHere = hidden || isHidden(reader, node)
+    const isHiddenHere = (hidden && node !== shownSummary) ||
+      isHidden(reader, node)
     const explicit = reader.attr(node, "role")?.trim().split(/\s+/)[0]
+    const children: Array<Entry<N> | string> = []
     const entry: Entry<N> = {
       node,
       role: explicit !== undefined && explicit !== ""
         ? explicit
         : implicitRole(reader, node, inSection),
-      hidden: isHiddenHere || inertHere,
-      inSection
+      hidden: isHiddenHere,
+      inert: inertHere,
+      inSection,
+      children
     }
+    siblings.push(entry)
     entries.push(entry)
-    index.byNode.set(node, entry)
+    if (!index.byNode.has(node)) index.byNode.set(node, entry)
     const id = reader.attr(node, "id")
-    if (id !== undefined && !index.byId.has(id)) index.byId.set(id, node)
+    if (id !== undefined && !index.byId.has(id)) index.byId.set(id, entry)
     const isLabel = tag === "label"
-    if (isLabel) labels.set(node, undefined)
+    if (isLabel) labels.set(entry, undefined)
     else if (open.length > 0 && isLabelable(reader, node)) {
       for (const label of open) {
-        if (labels.get(label) === undefined) labels.set(label, node)
+        if (labels.get(label) === undefined) labels.set(label, entry)
       }
     }
-    const childOpen = isLabel ? [...open, node] : open
+    const childOpen = isLabel ? [...open, entry] : open
     const childSection = inSection || sectioning.has(tag)
     const host = isDom(node) &&
       (node as unknown as globalThis.Element).shadowRoot != null
+    const collapsed = !isHiddenHere && isClosedDetails(reader, node)
+    const summary = collapsed ? firstSummary(reader, node) : undefined
     for (const child of reader.children(node)) {
       walk(
         child,
-        isHiddenHere,
+        children,
+        isHiddenHere || collapsed,
         host
           ? slottedInert(
             node as globalThis.Node,
@@ -405,15 +444,16 @@ const buildIndex = <N>(root: N): Index<N> => {
           )
           : inertHere,
         childOpen,
-        childSection
+        childSection,
+        summary
       )
     }
   }
-  walk(root, false, modal !== undefined, [], false)
+  walk(root, [], false, modal !== undefined, [], false)
   for (const [label, first] of labels) {
-    const target = reader.attr(label, "for")
+    const target = reader.attr(label.node, "for")
     const control = target === undefined ? first : index.byId.get(target)
-    if (control === undefined || !isLabelable(reader, control)) continue
+    if (control === undefined || !isLabelable(reader, control.node)) continue
     const list = index.labels.get(control)
     if (list === undefined) index.labels.set(control, [label])
     else list.push(label)
@@ -457,18 +497,21 @@ const phrasing: ReadonlySet<string> = new Set([
   "var"
 ])
 
-/** The text an element contributes as content: its text, with hidden parts and controls left out. */
+/**
+ * The text an element contributes as content: its text, with hidden parts, controls and the elements in `skip`
+ * left out. The elements read are added to `read`, which can be the same set as `skip`.
+ */
 const contentText = <N>(
   index: Index<N>,
-  node: N,
-  skip: N | undefined,
-  includeHidden: boolean
+  entry: Entry<N>,
+  includeHidden: boolean,
+  skip?: ReadonlySet<Entry<N>>,
+  read?: Set<Entry<N>>
 ): string => {
   const { reader } = index
-  const text = reader.text(node)
-  if (text !== undefined) return text
-  if (!reader.isElement(node) || node === skip) return ""
-  if (!includeHidden && isHidden(reader, node)) return ""
+  const node = entry.node
+  if (skip?.has(entry) || (!includeHidden && isHidden(reader, node))) return ""
+  read?.add(entry)
   const tag = reader.tag(node)
   if (tag === "br") return " "
   if (tag === "img") return reader.attr(node, "alt") ?? ""
@@ -476,27 +519,58 @@ const contentText = <N>(
   const label = reader.attr(node, "aria-label")
   const inner = label !== undefined && label.trim() !== ""
     ? label
-    : reader.children(node).map((child) => contentText(index, child, skip, includeHidden)).join("")
+    : entry.children.map((child) =>
+      typeof child === "string" ? child : contentText(index, child, includeHidden, skip, read)
+    ).join("")
   return phrasing.has(tag) ? inner : ` ${inner} `
 }
 
-const textOfIds = <N>(index: Index<N>, ids: string): string =>
-  normalize(
+/**
+ * The name a checkbox or radio button contributes where it's referenced, as it has no text of its own. Its
+ * `aria-labelledby` isn't followed, so references can't cycle. What's in `read` is left out of its labels.
+ * Other inputs contribute nothing.
+ */
+const referencedInputText = <N>(index: Index<N>, entry: Entry<N>, read: Set<Entry<N>>): string => {
+  const { reader } = index
+  const type = (reader.attr(entry.node, "type") ?? "").toLowerCase()
+  if (type !== "checkbox" && type !== "radio") return ""
+  return [
+    reader.attr(entry.node, "aria-label"),
+    index.labels.get(entry)?.filter((label) => !label.hidden)
+      .map((label) => contentText(index, label, false, read, read)).join(" "),
+    reader.attr(entry.node, "title")
+  ].find((text) => text !== undefined && text.trim() !== "") ?? ""
+}
+
+/**
+ * The text of the elements `ids` refers to. Hidden parts count only when the referenced element is itself
+ * hidden. An inert one is still visible, so its hidden parts are left out. As in browsers, each reference
+ * contributes its own content in full, but a referenced control's labels leave out what was already read.
+ */
+const textOfIds = <N>(index: Index<N>, ids: string): string => {
+  const read = new Set<Entry<N>>()
+  return normalize(
     ids.trim().split(/\s+/).map((id) => {
-      const node = index.byId.get(id)
-      return node === undefined ? "" : contentText(index, node, undefined, true)
+      const entry = index.byId.get(id)
+      if (entry === undefined) return ""
+      return index.reader.tag(entry.node) === "input"
+        ? referencedInputText(index, entry, read)
+        : contentText(index, entry, entry.hidden, undefined, read)
     }).join(" ")
   )
+}
 
 const firstChildText = <N>(
   index: Index<N>,
-  node: N,
+  entry: Entry<N>,
   tag: string
 ): string | undefined => {
-  const child = index.reader.children(node).find((c) => index.reader.isElement(c) && index.reader.tag(c) === tag)
-  return child === undefined
-    ? undefined
-    : normalize(contentText(index, child, undefined, false))
+  for (const child of entry.children) {
+    if (typeof child !== "string" && index.reader.tag(child.node) === tag) {
+      return normalize(contentText(index, child, false))
+    }
+  }
+  return undefined
 }
 
 const computeName = <N>(index: Index<N>, entry: Entry<N>): string => {
@@ -523,10 +597,11 @@ const computeName = <N>(index: Index<N>, entry: Entry<N>): string => {
   if (tag === "input" && type === "image") {
     return normalize(reader.attr(node, "alt") ?? "")
   }
-  const labels = index.labels.get(node)
+  const labels = index.labels.get(entry)
   if (labels !== undefined) {
+    const skip = new Set([entry])
     const fromLabels = normalize(
-      labels.map((l) => contentText(index, l, node, false)).join(" ")
+      labels.map((l) => contentText(index, l, false, skip)).join(" ")
     )
     if (fromLabels !== "") return fromLabels
   }
@@ -535,19 +610,19 @@ const computeName = <N>(index: Index<N>, entry: Entry<N>): string => {
     if (alt !== undefined && alt.trim() !== "") return normalize(alt)
   }
   if (tag === "fieldset") {
-    const legend = firstChildText(index, node, "legend")
+    const legend = firstChildText(index, entry, "legend")
     if (legend !== undefined && legend !== "") return legend
   }
   if (tag === "table") {
-    const caption = firstChildText(index, node, "caption")
+    const caption = firstChildText(index, entry, "caption")
     if (caption !== undefined && caption !== "") return caption
   }
   if (tag === "figure") {
-    const caption = firstChildText(index, node, "figcaption")
+    const caption = firstChildText(index, entry, "figcaption")
     if (caption !== undefined && caption !== "") return caption
   }
   if (entry.role !== undefined && nameFromContent.has(entry.role)) {
-    const content = normalize(contentText(index, node, undefined, false))
+    const content = normalize(contentText(index, entry, false))
     if (content !== "") return content
   }
   const title = reader.attr(node, "title")
@@ -591,7 +666,7 @@ const levelOf = <N>(reader: Reader<N>, node: N): number | undefined => {
  * hidden and inert elements for inspection; simulated user actions still
  * refuse inert targets.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -635,7 +710,7 @@ const select = <N>(
     : matcher(typeof name === "string" ? normalize(name) : name)
   for (const entry of index.entries) {
     if (entry.role !== role) continue
-    if (entry.hidden && options?.hidden !== true) continue
+    if ((entry.hidden || entry.inert) && options?.hidden !== true) continue
     if (
       options?.checked !== undefined &&
       isChecked(index.reader, entry.node) !== options.checked
@@ -660,7 +735,7 @@ const select = <N>(
  * Every element under `root`, `root` included, with role `role` and matching
  * `options`, in document order.
  *
- * @stability unstable
+ * @stability experimental
  * @category queries
  * @since 4.2.0
  */
@@ -681,7 +756,7 @@ export const queryAllByRole: {
  * The one element under `root` with role `role` and matching `options`.
  * Throws when there's none or several, listing the roles and names there are.
  *
- * @stability unstable
+ * @stability experimental
  * @category queries
  * @since 4.2.0
  */
@@ -702,10 +777,17 @@ export const getByRole: {
   )
 }
 
+const accessible = <N>(index: Index<N>): ReadonlyArray<AccessibleElement<N>> => {
+  const out: Array<AccessibleElement<N>> = []
+  for (const entry of index.entries) {
+    if (entry.role === undefined || entry.hidden || entry.inert) continue
+    out.push({ node: entry.node, role: entry.role, name: computeName(index, entry) })
+  }
+  return out
+}
+
 const describeIndex = <N>(index: Index<N>): string => {
-  const lines = index.entries
-    .filter((entry) => entry.role !== undefined && !entry.hidden)
-    .map((entry) => `  ${entry.role} ${JSON.stringify(computeName(index, entry))}`)
+  const lines = accessible(index).map(({ name, role }) => `  ${role} ${JSON.stringify(name)}`)
   return lines.length === 0 ? "  (none)" : lines.join("\n")
 }
 
@@ -714,7 +796,7 @@ const describeIndex = <N>(index: Index<N>): string => {
  * and attributes, else `undefined`. `root` is the tree it's in, which decides
  * the role of `header` and `footer`.
  *
- * @stability unstable
+ * @stability experimental
  * @category getters
  * @since 4.2.0
  */
@@ -729,7 +811,7 @@ export const roleOf: {
  * its content for roles named by their content, then `title` and
  * `placeholder`.
  *
- * @stability unstable
+ * @stability experimental
  * @category getters
  * @since 4.2.0
  */
@@ -743,10 +825,57 @@ export const nameOf: {
 }
 
 /**
+ * An element's role and accessible name, as `accessibleElements` read them.
+ *
+ * **Details**
+ *
+ * `node` is the element itself, while `role` and `name` keep the values they
+ * had when the tree was read.
+ *
+ * @see {@link accessibleElements} for listing the elements of a tree
+ *
+ * @stability experimental
+ * @category models
+ * @since 4.2.2
+ */
+export interface AccessibleElement<N> {
+  readonly node: N
+  readonly role: string
+  readonly name: string
+}
+
+/**
+ * Every element under `root`, `root` included, that has a role, with its role
+ * and accessible name, in document order.
+ *
+ * **When to use**
+ *
+ * Use to check many elements at once, such as that no two controls share a
+ * name. `nameOf` and `roleOf` read the whole tree again on every call.
+ *
+ * **Details**
+ *
+ * Lists the elements `queryAllByRole` finds without `hidden: true`, so hidden
+ * and inert elements are left out. An element without an accessible name has
+ * the name `""`.
+ *
+ * @see {@link queryAllByRole} for the elements with one role
+ * @see {@link nameOf} for the name of one element
+ *
+ * @stability experimental
+ * @category queries
+ * @since 4.2.2
+ */
+export const accessibleElements: {
+  (root: globalThis.Node): ReadonlyArray<AccessibleElement<HTMLElement>>
+  (root: Locator.Node): ReadonlyArray<AccessibleElement<Locator.Node>>
+} = (root: any): ReadonlyArray<AccessibleElement<any>> => accessible(buildIndex(root))
+
+/**
  * A `Locator` for elements with role `role` and matching `options`, to
  * combine with `Locator.inside` and the other locators.
  *
- * @stability unstable
+ * @stability experimental
  * @category locators
  * @since 4.2.0
  */
@@ -786,7 +915,7 @@ export const role = (
  * console.log(Locator.get(tree, HtmlLocator.label("Zip code")) === tree.children[1]) // true
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category locators
  * @since 4.2.0
  */
@@ -853,7 +982,7 @@ const isLabelable = <N>(reader: Reader<N>, node: N): boolean => {
 /**
  * The elements whose `placeholder` is `text`.
  *
- * @stability unstable
+ * @stability experimental
  * @category locators
  * @since 4.2.0
  */
@@ -875,7 +1004,7 @@ export const placeholder = (text: string): Locator.Locator => Locator.attr("plac
  * console.log(HtmlLocator.dialogState(dialog)) // "modal"
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category getters
  * @since 4.2.0
  */
@@ -915,7 +1044,7 @@ export const dialogState = (node: unknown): "closed" | "open" | "modal" => {
  * ```
  *
  * @see {@link checked} for a checkbox or radio button
- * @stability unstable
+ * @stability experimental
  * @category getters
  * @since 4.2.0
  */
@@ -948,7 +1077,7 @@ export const value = (node: unknown): string | undefined => {
  * ```
  *
  * @see {@link value} for a field's text
- * @stability unstable
+ * @stability experimental
  * @category getters
  * @since 4.2.0
  */
@@ -969,7 +1098,7 @@ export const checked = (node: unknown): boolean | undefined => isChecked(readerO
  * console.log(HtmlLocator.popoverState(menu)) // "closed"
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category getters
  * @since 4.2.0
  */
@@ -988,8 +1117,7 @@ export const isRendered = <N>(path: ReadonlyArray<N>): boolean => {
   return path.every((at, i) =>
     !reader.flag(at, "hidden") && reader.tag(at) !== "template" &&
     !notShown(reader, at) &&
-    (i === 0 || reader.tag(at) !== "details" || reader.flag(at, "open") ||
-      reader.children(at).find((child) => reader.isElement(child) && reader.tag(child) === "summary") === path[i - 1])
+    (i === 0 || !isClosedDetails(reader, at) || path.includes(firstSummary(reader, at)!))
   )
 }
 
@@ -1066,7 +1194,7 @@ const refuseInert = (step: string, element: globalThis.Element): void => {
  * checkbox or radio button changes and fires `input` and `change`.
  * Throws on an inert element.
  *
- * @stability unstable
+ * @stability experimental
  * @category actions
  * @since 4.2.0
  */
@@ -1079,7 +1207,7 @@ export const click = (element: globalThis.Element): void => {
  * Types into a text field as the user would: replaces its value with `value`
  * and fires `input`, then `change`. Throws on an inert element.
  *
- * @stability unstable
+ * @stability experimental
  * @category actions
  * @since 4.2.0
  */
@@ -1104,7 +1232,7 @@ export const type = (element: globalThis.Element, value: string): void => {
  * Presses `key` on `element`: fires `keydown`, then `keyup`. Throws on an
  * inert element.
  *
- * @stability unstable
+ * @stability experimental
  * @category actions
  * @since 4.2.0
  */
@@ -1138,7 +1266,7 @@ export const keydown = (
  * Submits `form`, or the form `element` belongs to, as pressing Enter in it
  * would. Throws on an inert element.
  *
- * @stability unstable
+ * @stability experimental
  * @category actions
  * @since 4.2.0
  */

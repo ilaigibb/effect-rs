@@ -3,6 +3,8 @@ import * as Equal from "effect/Equal"
 import * as Hash from "effect/Hash"
 import * as HashMap from "effect/HashMap"
 import * as Option from "effect/Option"
+import { Window } from "happy-dom"
+import { runInNewContext } from "node:vm"
 import { describe, expect, it, vi } from "vitest"
 
 class Key implements Equal.Equal, Hash.Hash {
@@ -476,6 +478,17 @@ describe("Equal.equals", () => {
       assert.strictEqual(Hash.hash(a), Hash.hash([1]))
       assert.isTrue(Equal.equals(a, [1]))
       assert.strictEqual(Hash.array(a), Hash.array([...a]))
+    })
+
+    it("distinguishes sparse array holes from explicit undefined elements", () => {
+      const sparse = () => {
+        const arr = [1, 2, 3]
+        delete arr[1]
+        return arr
+      }
+      assert.isFalse(Equal.equals(sparse(), [1, undefined, 3]))
+      assert.isTrue(Equal.equals(sparse(), sparse()))
+      assert.strictEqual(Hash.hash(sparse()), Hash.hash(sparse()))
     })
   })
 
@@ -1664,5 +1677,222 @@ describe("Equal.equals", () => {
       expect(() => Equal.equals(obj1, obj2)).not.toThrow()
       expect(Equal.equals(obj1, obj2)).toBe(false)
     })
+  })
+
+  it("compares DOM nodes and ranges by reference while preserving ordinary objects", async () => {
+    const window = new Window()
+    const other = new Window()
+    try {
+      const { document } = window
+      const detached = document.implementation.createHTMLDocument()
+      const div = document.createElement("div")
+      class Bookmark {
+        constructor(readonly startContainer: unknown, readonly offset: number) {}
+      }
+      class FakeNode {
+        constructor(readonly nodeType: number, readonly ownerDocument: unknown) {}
+      }
+      class SelectionSnapshot {
+        #tag = "SelectionSnapshot"
+        constructor(readonly _start: unknown, readonly endContainer: unknown, readonly collapsed: boolean) {}
+        get startContainer() {
+          return this._start
+        }
+        get [Symbol.toStringTag]() {
+          return this.#tag
+        }
+      }
+      class GuardedNode {
+        #kind = 1
+        constructor(readonly ownerDocument: unknown) {}
+        get nodeType() {
+          return this.#kind
+        }
+        get ELEMENT_NODE() {
+          return this.#kind
+        }
+      }
+      class Interval {
+        constructor(readonly start: number) {}
+        compareBoundaryPoints() {
+          return 0
+        }
+      }
+      class SourceSpan {
+        constructor(readonly start: number, readonly length: number) {}
+        get startOffset() {
+          return this.start
+        }
+        get endOffset() {
+          return this.start + this.length
+        }
+      }
+      class NodeKinds {
+        constructor(readonly kind: number) {}
+        get DOCUMENT_NODE() {
+          return 9
+        }
+      }
+      const makeForeignRecord = window.eval(
+        "(node, doc) => ({ startContainer: node, nodeType: 1, ownerDocument: doc, offset: 0 })"
+      ) as (node: unknown, doc: unknown) => object
+
+      const pairs = [
+        [document, other.document],
+        [document.createElement("div"), document.createElement("div")],
+        [detached.createElement("div"), detached.createElement("div")],
+        [document.createRange(), other.document.createRange()],
+        [detached.createRange(), detached.createRange()]
+      ]
+      for (const [a, b] of pairs) {
+        assert.isTrue(Equal.equals({ a }, { a }))
+        assert.isFalse(Equal.equals({ a }, { a: b }))
+      }
+      assert.isTrue(Equal.equals(new Bookmark(div, 0), new Bookmark(div, 0)))
+      assert.isFalse(Equal.equals(new Bookmark(div, 0), new Bookmark(div, 1)))
+      assert.isTrue(Equal.equals(new FakeNode(1, document), new FakeNode(1, document)))
+      assert.isTrue(Equal.equals(new SelectionSnapshot(div, div, true), new SelectionSnapshot(div, div, true)))
+      assert.isTrue(Equal.equals(new GuardedNode(document), new GuardedNode(document)))
+      assert.isTrue(Equal.equals(makeForeignRecord(div, document), makeForeignRecord(div, document)))
+      assert.isTrue(Equal.equals(new Interval(0), new Interval(0)))
+      assert.isTrue(Equal.equals(new NodeKinds(1), new NodeKinds(1)))
+      assert.isTrue(Equal.equals(new SourceSpan(8, 3), new SourceSpan(8, 3)))
+
+      const custom = (tag: number) =>
+        Object.assign(document.createElement("div"), {
+          tag,
+          [Equal.symbol](that: any) {
+            return that?.tag === tag
+          },
+          [Hash.symbol]() {
+            return tag
+          }
+        })
+      assert.isTrue(Equal.equals(custom(1), custom(1)))
+      assert.isFalse(Equal.equals(custom(1), custom(2)))
+    } finally {
+      await window.happyDOM.close()
+      await other.happyDOM.close()
+    }
+  })
+
+  it("compares Headers and FormData by reference and URLSearchParams by serialization", () => {
+    const form = (key: string, value: string) => {
+      const fd = new FormData()
+      fd.append(key, value)
+      return fd
+    }
+    for (
+      const [a, b] of [
+        [form("a", "1"), form("b", "2")],
+        [new URLSearchParams("a=1"), new URLSearchParams("b=2")],
+        [new Headers({ a: "1" }), new Headers({ b: "2" })]
+      ]
+    ) {
+      assert.isFalse(Equal.equals(a, b))
+      assert.isFalse(Equal.equals({ value: a }, { value: b }))
+    }
+    assert.isFalse(Equal.equals(form("a", "1"), form("a", "1")))
+
+    const params = new URLSearchParams("x=1")
+    assert.isTrue(Equal.equals(params, new URLSearchParams("x=1")))
+    assert.strictEqual(Hash.hash(params), Hash.hash(new URLSearchParams("x=1")))
+    assert.isTrue(Equal.equals(new URL("https://example.com/?a=1"), new URL("https://example.com/?a=1")))
+
+    // Only the prototype's own serializer counts: not RegExp's, an instance override, or an accessor.
+    const regex = Object.assign(/x/, { toString: () => "x=1" })
+    assert.strictEqual(HashMap.size(HashMap.make([regex, 1], [params, 2])), 2)
+    const headers = new Headers()
+    assert.isFalse(Equal.equals(Object.assign(new URLSearchParams("x=1"), { toString: () => headers }), headers))
+    class AccessorParams extends URLSearchParams {
+      // @ts-expect-error an accessor in place of the method
+      get toString() {
+        throw new Error("read")
+      }
+    }
+    Object.defineProperty(AccessorParams.prototype, Symbol.toStringTag, { value: "URLSearchParams" })
+    assert.isTrue(Equal.equals(new AccessorParams("x=1"), new AccessorParams("x=1")))
+    assert.strictEqual(Hash.hash(new AccessorParams("x=1")), Hash.hash(params))
+
+    // byReference and custom Equal / Hash take precedence.
+    const ref = Equal.byReference(new URLSearchParams("x=1"))
+    assert.strictEqual(Hash.hash(ref), Hash.hash(ref))
+    const custom = (query: string) =>
+      Object.assign(new URLSearchParams(query), { [Equal.symbol]: () => true, [Hash.symbol]: () => 0 })
+    assert.isTrue(Equal.equals(custom("a=1"), custom("b=2")))
+  })
+
+  it("compares iterators by reference", () => {
+    function* generate() {
+      yield 1
+    }
+    async function* generateAsync() {
+      yield 1
+    }
+    const IteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([].values()))
+    const makes: ReadonlyArray<() => object> = [
+      generate,
+      generateAsync,
+      () => [1].values(),
+      () => new Map([[1, 1]]).entries(),
+      () => new Set([1]).values(),
+      () => "a"[Symbol.iterator](),
+      () => "a".matchAll(/a/g),
+      () => new Intl.Segmenter().segment("a")[Symbol.iterator](),
+      () => ([1].values() as any).map((n: number) => n),
+      () => (globalThis as any).Iterator.from({ next: () => ({ done: true, value: undefined }) }),
+      () => (new ReadableStream() as any).values(),
+      // Iterators that keep their state in own properties are cursors too.
+      () => Object.assign(Object.create(IteratorPrototype), { n: 1 })
+    ]
+    for (const make of makes) {
+      const a = make()
+      assert.isTrue(Equal.equals(a, a))
+      assert.isTrue(Equal.equals({ value: a }, { value: a }))
+      assert.isFalse(Equal.equals(a, make()))
+      assert.isFalse(Equal.equals({ value: a }, { value: make() }))
+    }
+  })
+
+  it("does not walk into Function.prototype", () => {
+    const local = Object.create(Function.prototype)
+    const foreign = runInNewContext("Object.create(Function.prototype)")
+    assert.isTrue(Equal.equals(local, Object.create(Function.prototype)))
+    assert.isTrue(Equal.equals(foreign, runInNewContext("Object.create(Function.prototype)")))
+    assert.isFalse(Equal.equals(Object.assign(local, { a: 1 }), Object.create(Function.prototype)))
+    // Another realm's generators aren't recognised as iterators, but still don't throw.
+    assert.doesNotThrow(() =>
+      Equal.equals(runInNewContext("(function*() {})()"), runInNewContext("(function*() {})()"))
+    )
+  })
+
+  it("walks properties of callable prototypes", () => {
+    const callables: ReadonlyArray<() => object> = [
+      () => () => {},
+      () => async () => {},
+      () => function() {},
+      () => function*() {},
+      () => async function*() {},
+      () =>
+        class {
+          m() {}
+        }
+    ]
+    for (const callable of callables) {
+      const make = (x: number) => Object.create(Object.assign(callable(), { x }))
+      assert.isFalse(Equal.equals(make(1), make(2)))
+    }
+    // Functions with an own `prototype` differ on every copy, so check equality without one.
+    const make = (x: number) => Object.create(Object.assign(async () => {}, { x }))
+    assert.isTrue(Equal.equals(make(1), make(1)))
+  })
+
+  it("compares Maps without a global URLSearchParams", () => {
+    vi.stubGlobal("URLSearchParams", undefined)
+    try {
+      assert.isTrue(Equal.equals(new Map(), new Map()))
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

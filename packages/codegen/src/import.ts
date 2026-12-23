@@ -9,10 +9,18 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { build } from "esbuild";
 import { ByteSize, Predicate, Schema, SchemaAST, SchemaRepresentation } from "effect";
-import type { HttpApi, HttpApiEndpoint, HttpApiSchema } from "effect/http-api";
+import type { HttpApiEndpoint, HttpApiSchema } from "effect/http-api";
 import { RpcMiddleware, RpcSchema, type Rpc, type RpcGroup } from "effect/rpc";
 import type { Workflow } from "effect/workflow";
 import { isConstant, wireForm } from "./document.ts";
+import {
+  Ast,
+  httpApiSchema,
+  isHttpApi,
+  isHttpApiGroup,
+  isWorkflow,
+  type HttpApiModule,
+} from "./effect.ts";
 import { loadModules } from "./load.ts";
 
 export interface ImportJson {
@@ -346,41 +354,34 @@ export async function importPackages(directories: ReadonlyArray<string>): Promis
         error: SchemaAST.isNever(error.ast) ? null : part(error.ast),
       });
     } else if (isRpcGroup(group.value)) {
-      const members = [...(group.value.requests.values() as Iterable<Rpc.AnyWithProps>)].map(
-        (rpc): MemberItem => {
-          const own = describeRpc(rpc, exported, problemOf);
-          const identity = [
-            rpc.payloadSchema,
-            rpc.successSchema,
-            rpc.errorSchema,
-            rpc.defectSchema,
-          ];
-          const key = [rpc._tag, ...identity.map(idOf)].join("\0");
-          let index = rpcOf.get(key);
-          if (index === undefined) {
-            rpcOf.set(key, (index = rpcs.length));
-            const stream = RpcSchema.isStreamSchema(rpc.successSchema);
-            rpcs.push(
-              typeof own === "string"
-                ? { tag: rpc._tag, stream, payload: null, success: null, error: null, problem: own }
-                : {
-                    tag: rpc._tag,
-                    stream,
-                    payload: own.payload && part(own.payload),
-                    success: own.success && part(own.success),
-                    error: own.failures.length === 0 ? null : part(unionOf(own.failures)),
-                  },
-            );
-          }
-          if (typeof own === "string") return { rpc: index };
-          const added = describeMiddleware(rpc, own.failures, exported, problemOf);
-          if (typeof added === "string") return { rpc: index, problem: added };
-          const contract = contractOf(rpc);
-          return added === undefined
-            ? { rpc: index, ...contract }
-            : { rpc: index, failure: part(added), ...contract };
-        },
-      );
+      const members = [...group.value.requests.values()].map((rpc): MemberItem => {
+        const own = describeRpc(rpc, exported, problemOf);
+        const identity = [rpc.payloadSchema, rpc.successSchema, rpc.errorSchema, rpc.defectSchema];
+        const key = [rpc._tag, ...identity.map(idOf)].join("\0");
+        let index = rpcOf.get(key);
+        if (index === undefined) {
+          rpcOf.set(key, (index = rpcs.length));
+          const stream = RpcSchema.isStreamSchema(rpc.successSchema);
+          rpcs.push(
+            typeof own === "string"
+              ? { tag: rpc._tag, stream, payload: null, success: null, error: null, problem: own }
+              : {
+                  tag: rpc._tag,
+                  stream,
+                  payload: own.payload && part(own.payload),
+                  success: own.success && part(own.success),
+                  error: own.failures.length === 0 ? null : part(unionOf(own.failures)),
+                },
+          );
+        }
+        if (typeof own === "string") return { rpc: index };
+        const added = describeMiddleware(rpc, own.failures, exported, problemOf);
+        if (typeof added === "string") return { rpc: index, problem: added };
+        const contract = contractOf(rpc);
+        return added === undefined
+          ? { rpc: index, ...contract }
+          : { rpc: index, failure: part(added), ...contract };
+      });
       itemOf.set(group, items.length);
       items.push({ name: home.name, home: home.file, kind: "rpc-group", members });
     } else if (isHttpApi(group.value)) {
@@ -484,29 +485,11 @@ function classify(value: unknown): Unsupported | undefined {
     isHttpApi(value)
   )
     return undefined;
-  // The id `isHttpApiGroup` checks; importing it loads `effect/http-api` each run.
-  if (Predicate.hasProperty(value, "~effect/http-api/HttpApiGroup"))
-    return { unsupported: "http-api", detail: "an HttpApiGroup" };
+  if (isHttpApiGroup(value)) return { unsupported: "http-api", detail: "an HttpApiGroup" };
   if (typeof value === "function") return { unsupported: "function", detail: "a function" };
   if (isConstant(value)) return undefined;
   return { unsupported: "value", detail: describe(value) };
 }
-
-// The id `isHttpApi` checks; importing it loads `effect/http-api` each run.
-function isHttpApi(value: unknown): value is HttpApi.Top {
-  return Predicate.hasProperty(value, "~effect/http-api/HttpApi");
-}
-
-type HttpApiModule = typeof import("effect/http-api");
-
-// Effect 4.2.0 marks these `@internal`, so its published types leave them out.
-type HttpApiSchemaHelpers = HttpApiModule["HttpApiSchema"] & {
-  isStreamSchema(value: unknown): boolean;
-  isStreamUint8Array(value: unknown): value is HttpApiSchema.StreamUint8Array;
-  isUpgrade(value: unknown): boolean;
-  getStatusSuccessSchema(schema: Schema.Top): number;
-  getStatusErrorSchema(schema: Schema.Top): number;
-};
 
 interface EndpointParts {
   readonly params: SchemaAST.AST | null;
@@ -562,7 +545,7 @@ function describeEndpoint(
   exportedByType: ReadonlyMap<unknown, Schema.Top>,
   problemOf: Problems,
 ): EndpointParts | string {
-  const HttpApiSchema = http.HttpApiSchema as HttpApiSchemaHelpers;
+  const HttpApiSchema = httpApiSchema(http);
   const name = `\`${endpoint.identifier}\``;
   const middleware = [...endpoint.middlewares][0];
   if (middleware !== undefined)
@@ -607,7 +590,10 @@ function describeEndpoint(
       const { _tag: encoding, contentType } = HttpApiSchema.getResponseEncodingSchema(declared);
       // Effect's server encodes with the wrapper's encoding and its client decodes with the body's.
       const outer = withHeaders && HttpApiSchema.getResponseEncodingSchema(withHeaders);
-      if (outer && (outer._tag !== encoding || mediaType(outer.contentType) !== mediaType(contentType)))
+      if (
+        outer &&
+        (outer._tag !== encoding || mediaType(outer.contentType) !== mediaType(contentType))
+      )
         return `endpoint ${name} gives its \`WithHeaders\` an encoding apart from its body's, so Effect's server sends \`${outer.contentType}\` and its client reads \`${contentType}\`. Fix: set the encoding on the body`;
       const raw = rawBody(encoding, schema);
       if (typeof raw === "string") return `endpoint ${name} answers ${raw}`;
@@ -729,7 +715,9 @@ function keepContent(ast: SchemaAST.AST): SchemaAST.AST {
     fields.every((field, index) => wire[index]!.type === SchemaAST.toEncoded(field.type));
   if (!same || !fields.some((field) => field.type.encoding !== undefined)) return ast;
   return new SchemaAST.Objects(
-    wire.map((property, index) => new SchemaAST.PropertySignature(property.name, fields[index]!.type)),
+    wire.map(
+      (property, index) => new SchemaAST.PropertySignature(property.name, fields[index]!.type),
+    ),
     renamed.indexSignatures,
     renamed.annotations,
     renamed.checks,
@@ -799,11 +787,6 @@ function tagOf(ast: SchemaAST.AST): string | null {
   return tag?._tag === "Literal" && typeof tag.literal === "string" ? tag.literal : null;
 }
 
-// The id `Workflow.make` sets; importing `effect/workflow` to check it loads it each run.
-function isWorkflow(value: unknown): value is Workflow.AnyWithProps {
-  return Predicate.hasProperty(value, "~effect/workflow/Workflow");
-}
-
 /** Why a workflow cannot cross, or nothing. */
 function workflowProblem(
   workflow: Workflow.AnyWithProps,
@@ -830,7 +813,9 @@ function isMiddleware(value: unknown): value is RpcMiddleware.AnyService {
 
 // `RpcGroup`'s type id exists only in its type: at runtime a group is a bare function with
 // `requests`, and Effect exports no guard.
-function isRpcGroup(value: unknown): value is RpcGroup.Any {
+function isRpcGroup(
+  value: unknown,
+): value is RpcGroup.Any & { readonly requests: ReadonlyMap<string, Rpc.AnyWithProps> } {
   return isObject(value) && value.requests instanceof Map;
 }
 
@@ -1077,12 +1062,9 @@ const BUILT_IN = new Set<unknown>(Object.values(Schema).filter(Schema.isSchema))
 /** The struct a transformed struct is written as on the wire, as `toRepresentations` keys it. */
 function renamedStruct(ast: SchemaAST.AST): SchemaAST.AST | undefined {
   if (ast._tag !== "Objects" || ast.encoding === undefined) return undefined;
-  let end = ast;
+  let end: SchemaAST.AST = ast;
   while (end.encoding !== undefined) end = end.encoding[end.encoding.length - 1]!.to;
-  // Effect 4.2.0 keeps `getContextOwner` out of its published types; rsfx pins that version.
-  const owner = (
-    SchemaAST as typeof SchemaAST & { getContextOwner(ast: SchemaAST.AST): SchemaAST.AST }
-  ).getContextOwner(end);
+  const owner = Ast.getContextOwner(end);
   return owner._tag === "Objects" && ownsNode(owner) ? owner : undefined;
 }
 

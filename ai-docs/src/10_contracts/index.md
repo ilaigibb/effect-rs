@@ -2,7 +2,7 @@
 
 A contract is an Effect `Schema` or `RpcGroup`, written once in TypeScript as
 Effect's LLMS.md teaches in
-[Defining schemas](https://github.com/Effect-TS/effect/blob/effect%404.2.0/LLMS.md#defining-schemas-and-domain-models).
+[Defining schemas](https://github.com/Effect-TS/effect/blob/effect%404.2.2/LLMS.md#defining-schemas-and-domain-models).
 Rust imports it with `import!`. Never write the Rust copy by hand: when the
 contract changes, every Rust use of it fails at compile time.
 

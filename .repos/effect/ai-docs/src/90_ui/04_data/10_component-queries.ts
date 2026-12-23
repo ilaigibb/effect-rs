@@ -4,13 +4,13 @@
  * Query entries with args, `queryMany`, debounce, disabling, `waiting` and
  * `onChange`.
  */
-import { GetNote } from "#queries/GetNote"
-import { SearchNotes } from "#queries/SearchNotes"
-import { Layer, Option, Schema } from "effect"
+import { GetNote } from "#notes/queries/GetNote"
+import { SearchNotes } from "#notes/queries/SearchNotes"
+import { Notes } from "#notes/services/Notes"
+import { Layer, Schema } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { Component, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
-import { Notes } from "../fixtures/notes/services/Notes.ts"
 
 export const NoteSidebarMessage = UiSchema.TaggedEnum({
   UpdatedSearch: { q: Schema.String },
@@ -44,9 +44,9 @@ export const NoteSidebarNoDeps = Html.component({
       // Only a missing note closes the sidebar. A load error stays in the
       // view, since the next fetch may succeed.
       onChange: (result) =>
-        Option.exists(AsyncResult.error(result), (error) => error._tag === "NoteNotFound")
-          ? NoteSidebarMessage.MissedNote()
-          : undefined
+        AsyncResult.builder(result)
+          .onErrorTag("NoteNotFound", () => NoteSidebarMessage.MissedNote())
+          .orElse(() => undefined)
     },
     // One query at many args: one cache entry per linked note, shared with
     // every other component that shows the same note.

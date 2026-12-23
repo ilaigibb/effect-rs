@@ -2,7 +2,7 @@
  * @internal
  */
 import * as hotSessions from "#ui/hot"
-import type * as Cause from "../../Cause.ts"
+import * as Cause from "../../Cause.ts"
 import * as Clock from "../../Clock.ts"
 import * as Context from "../../Context.ts"
 import * as Duration from "../../Duration.ts"
@@ -11,6 +11,7 @@ import type * as Exit from "../../Exit.ts"
 import * as Fiber from "../../Fiber.ts"
 import * as AsyncResult from "../../reactivity/AsyncResult.ts"
 import * as Scheduler from "../../Scheduler.ts"
+import type * as SchemaIssue from "../../SchemaIssue.ts"
 import * as Scope from "../../Scope.ts"
 import * as Command from "../Command.ts"
 import type * as Component from "../Component.ts"
@@ -35,7 +36,7 @@ import { scopeAddFinalizerUnsafe } from "./scope.ts"
 import * as serialize from "./serialize.ts"
 import * as serverHost from "./serverHost.ts"
 import * as services from "./services.ts"
-import type { Decoded } from "./stateCodec.ts"
+import type { Decoded, Hosted } from "./stateCodec.ts"
 import * as transitionRun from "./transitionRun.ts"
 
 /** @internal */
@@ -233,7 +234,7 @@ const serverHooks = (
 ): Kernel.Server => {
   const report = (problem: unknown) => queryCore.report(ctx, problem)
   return {
-    drop: (inst, name, issued) => {
+    drop: (inst, name, issued, expected) => {
       if (issued !== undefined) {
         record(inst, {
           _tag: "CommandDropped",
@@ -242,6 +243,7 @@ const serverHooks = (
           reason: "server"
         })
       }
+      if (expected) return
       report(
         new Command.ServerCommandIssued({
           path: inst.path,
@@ -336,6 +338,7 @@ const makeCell = (
     readonly cache: queryCore.Cache
     readonly dispose: Effect.Effect<void>
   } | undefined
+  let disposed = false
   const get = () => {
     if (made === undefined) {
       made = queryCore.loaded!.buildCache(ctx, {
@@ -352,13 +355,23 @@ const makeCell = (
   }
   const cell: queryCore.CacheCell = {
     [queryCore.CacheTypeId]: queryCore.CacheTypeId,
-    [queryCore.CacheCellTypeId]: get
+    [queryCore.CacheCellTypeId]: get,
+    // A structural `Tag` can arrive before `Query` loads.
+    invalidate: (...targets) =>
+      Effect.suspend(() =>
+        disposed || targets.length === 0 || queryCore.loaded === undefined
+          ? Effect.void
+          : get().invalidate(...targets)
+      )
   }
   return {
     cell,
     cache: () => queryCore.loaded === undefined ? undefined : get(),
     made: () => made?.cache,
-    dispose: Effect.suspend(() => made?.dispose ?? Effect.void)
+    dispose: Effect.suspend(() => {
+      disposed = true
+      return made?.dispose ?? Effect.void
+    })
   }
 }
 
@@ -433,7 +446,7 @@ const mountCore = (
   Scope.Scope
 > => {
   const path = rootPath(component, options?.key)
-  const go = (decoded?: Exit.Exit<Decoded, unknown>) =>
+  const go = (decoded?: Exit.Exit<Decoded, unknown>, hosted?: Hosted) =>
     Effect.uninterruptible(
       Effect.contextWith((ctx: Context.Context<Scope.Scope>) => {
         const owner = Context.get(ctx, Scope.Scope)
@@ -465,7 +478,8 @@ const mountCore = (
             options,
             hostOf(ctx),
             undefined,
-            decoded && [path, decoded]
+            decoded && [path, decoded],
+            hosted
           )
         } finally {
           ready = true
@@ -480,7 +494,7 @@ const mountCore = (
     )
   const hydrate = options?.hydrate
   return hydrate === undefined
-    ? go(undefined)
+    ? (component as unknown as Kernel.Runnable)["~restore"]?.(path, go) ?? go()
     : hydrate.decode(component as unknown as Kernel.Runnable, path, go)
 }
 
@@ -539,16 +553,14 @@ const start = (
   options: Options | undefined,
   hostInput: HostInput,
   server?: Server,
-  decodedRoot?: readonly [string, Exit.Exit<Decoded, unknown>]
+  decodedRoot?: readonly [string, Exit.Exit<Decoded, unknown>],
+  hosted?: Hosted
 ) => {
   const ctx = onScheduler(caller, options?.scheduler)
   const logService = Context.get(ctx, messageLog.MessageLog)
   const executor = Context.get(ctx, Executor.CurrentExecutor)
   const clock = Context.get(ctx, Clock.Clock)
   const session = `${clock.currentTimeMillisUnsafe().toString(36)}-k${(sessions++).toString(36)}`
-  let flushes = 0
-  let inFlush = true
-  const since = () => inFlush ? flushes : flushes + 1
   const recording = !logService.enabled || messageLog.recorder === undefined
     ? messageLog.silent
     : messageLog.recorder(logService, clock, session, component.definition.name)
@@ -623,8 +635,8 @@ const start = (
     path,
     container,
     context: ctx,
-    flush: () => flushes,
-    since,
+    flush: () => kernelRoot!.instance.tree.flushCount,
+    since: () => Kernel.since(kernelRoot!.instance.tree),
     buildsPendingSince: building,
     wake: () => {
       if (kernelRoot !== undefined) Kernel.wake(kernelRoot.instance.tree)
@@ -636,7 +648,8 @@ const start = (
     navigated: () => {
       hydrating?.closeWindow()
       hot?.clear()
-    }
+    },
+    hosted
   })
   const bridged: Kernel.Host = {
     ...base,
@@ -749,13 +762,8 @@ const start = (
         schedule: (task) => {
           const run = recording.follow()
           executor.schedule(() => {
-            flushes++
-            inFlush = true
-            try {
-              run(task)
-            } finally {
-              inFlush = false
-            }
+            if (frozen) return
+            run(task)
           })
         },
         follow: traced?.follow,
@@ -776,7 +784,6 @@ const start = (
       }
     )
   )
-  inFlush = false
   hydrating?.end()
   const mounted = kernelRoot
   const instance = mounted.instance
@@ -789,7 +796,6 @@ const start = (
     hot.attach(instance)
     hot.flushed(building)
   }
-  tree.flush = since
   const head = () =>
     tree.head?.value ??
       component.elements?.head?.merge({ entries: [], children: [] }) ??
@@ -818,7 +824,7 @@ const start = (
       ]
     },
     crashed: () => instance.failure,
-    flush: () => flushes,
+    flush: () => tree.flushCount,
     buildsPendingSince: building,
     head,
     adoptionHead: () => hydrating === undefined ? head() : hydrating.adoptionHead(),
@@ -966,10 +972,9 @@ const loadsOf = (root: Kernel.Instance): Array<Load> => {
       const view = entry.home.v as View.Child<any, any>
       if (lazy.isLazy(view.component) && lazy.stateOf(view.component)._tag === "Loading") {
         out.push({ path: inst.path + "/" + segment(view), name: childName(view.component) })
-      } else if (entry.inst !== undefined && entry.placed === undefined && !entry.inst.closed) {
-        enter(entry.inst)
       }
     }
+    for (const child of Kernel.unplaced(inst)) enter(child)
   }
   enter(root)
   while (todo.length > 0) {
@@ -1018,6 +1023,17 @@ const onScheduler = (
   )
 }
 
+interface PrerenderOptions {
+  readonly budget: Duration.Input
+  readonly elements: ReadonlyArray<string> | "any"
+  readonly key?: string | undefined
+  readonly static?: boolean | undefined
+  readonly includeProps?: boolean | undefined
+  readonly sink?: services.ServerSink | undefined
+  readonly onFinish?: ((cache: queryCore.Cache) => void) | undefined
+  readonly onUnencoded?: ((path: string, cause: Cause.Cause<SchemaIssue.Issue>) => void) | undefined
+}
+
 /**
  * Renders a tree on the server: on a host that keeps nothing,
  * waiting for provided Layers and the per-request cache's fetches until
@@ -1028,79 +1044,125 @@ const onScheduler = (
 export const prerender = (
   component: Component.Any,
   rootProps: unknown,
-  options: {
-    readonly budget: Duration.Input
-    readonly elements: ReadonlyArray<string> | "any"
-    readonly key?: string | undefined
-    readonly static?: boolean | undefined
-    readonly includeProps?: boolean | undefined
-    readonly sink?: services.ServerSink | undefined
-    readonly onFinish?: ((cache: queryCore.Cache) => void) | undefined
-  }
+  options: PrerenderOptions
 ): Effect.Effect<Renderer.Prerendered<any>> =>
   withProps(rootProps, (props) =>
     Effect.acquireUseRelease(
       Scope.make("sequential"),
-      Effect.fnUntraced(function*(scope) {
-        const budget = Duration.fromInputUnsafe(options.budget)
-        const started = !Duration.isZero(budget)
-        const ctx = Context.add(
-          yield* Effect.context<never>(),
-          Scope.Scope,
-          scope
-        )
-        const failures: Array<Renderer.ServerFailure> = []
-        const made = start(
-          component,
-          rootPath(component, options.key),
-          props,
-          serverHost.node,
-          ctx,
-          undefined,
-          {
-            elements: options.elements,
-            mounts: new Map(),
-            make: () => ({ base: serverHost.host, dom: undefined })
-          },
-          { fetches: started, failures, hooks: serverHooks, idle: idleOf }
-        )
-        yield* Scope.addFinalizer(scope, made.close)
-        const root = made.root
-        if (started) {
-          yield* Effect.raceFirst(
-            Effect.callback<void>((resume) => {
-              made.idle!.when(() => resume(Effect.void))
-            }),
-            Effect.sleep(budget)
-          )
-        }
-        const cache = root.freeze()
-        if (cache !== undefined) options.onFinish?.(cache)
-        const query = cache === undefined ? {} : cache.dehydrate()
-        const instance = root.instance as unknown as Kernel.Instance
-        const snap = serialize.snapshot(instance, made.deferred, cache?.shipped)
-        const nodes: Array<Renderer.ServerNode> = []
-        const state = yield* serialize.write(
-          snap,
-          query,
-          ctx,
-          options.static === true,
-          options.sink ?? serialize.nodeSink(nodes),
-          options.key,
-          options.includeProps === true
-            ? yield* serialize.encodeProps(instance, props, ctx)
-            : undefined
-        )
-        return {
-          nodes,
-          state,
-          model: root.model(),
-          head: headOf(root),
-          failures
-        }
-      }),
+      (scope) => prerenderIn(scope, component, props, options),
       (scope, exit) => Scope.close(scope, exit)
     ))
+
+/**
+ * `prerender`, whose fetches in flight at the budget keep running until the
+ * caller's Scope closes. The state lists them under `~pending`, and
+ * `late.settled` hears of each as it ends, maybe before this returns.
+ *
+ * @internal
+ */
+export const prerenderLate = (
+  component: Component.Any,
+  rootProps: unknown,
+  options: PrerenderOptions & {
+    readonly late: {
+      readonly deadline: Duration.Duration
+      /** Read when the tree is serialised: whether anything can still be sent. */
+      readonly open: () => boolean
+      readonly settled: (query: string, tuple: ReadonlyArray<unknown>) => void
+    }
+  }
+): Effect.Effect<Renderer.Prerendered<any>, never, Scope.Scope> =>
+  withProps(rootProps, (props) =>
+    Effect.flatMap(
+      Effect.flatMap(Effect.scope, (scope) => Scope.fork(scope, "sequential")),
+      (scope) => prerenderIn(scope, component, props, options, options.late)
+    ))
+
+const prerenderIn = Effect.fnUntraced(
+  function*(
+    scope: Scope.Closeable,
+    component: Component.Any,
+    props: unknown,
+    options: PrerenderOptions,
+    late?: Parameters<typeof prerenderLate>[2]["late"]
+  ) {
+    const budget = Duration.fromInputUnsafe(options.budget)
+    const started = !Duration.isZero(budget)
+    const ctx = Context.add(
+      yield* Effect.context<never>(),
+      Scope.Scope,
+      scope
+    )
+    const failures: Array<Renderer.ServerFailure> = []
+    const made = start(
+      component,
+      rootPath(component, options.key),
+      props,
+      serverHost.node,
+      ctx,
+      undefined,
+      {
+        elements: options.elements,
+        mounts: new Map(),
+        make: () => ({ base: serverHost.host, dom: undefined })
+      },
+      { fetches: started || late !== undefined, failures, hooks: serverHooks, idle: idleOf }
+    )
+    yield* Scope.addFinalizer(scope, made.close)
+    const root = made.root
+    if (started) {
+      yield* Effect.raceFirst(
+        Effect.callback<void>((resume) => {
+          made.idle!.when(() => resume(Effect.void))
+        }),
+        Effect.sleep(budget)
+      )
+    }
+    const cache = root.freeze()
+    if (cache !== undefined) options.onFinish?.(cache)
+    const pending: Array<readonly [query: string, argsKey: string]> = []
+    const query = cache === undefined ? {} : cache.dehydrate(
+      late?.open() !== true ? undefined : {
+        pending: (name, argsKey) => pending.push([name, argsKey]),
+        settled: (name, tuple, cause) => {
+          late.settled(name, tuple)
+          if (cause === undefined || Cause.hasInterruptsOnly(cause)) return
+          Effect.runForkWith(ctx)(
+            Effect.logError(`The query ${JSON.stringify(name)} failed after the page's first state was sent`, cause)
+          )
+        }
+      }
+    )
+    const instance = root.instance as unknown as Kernel.Instance
+    const snap = serialize.snapshot(instance, made.deferred, cache?.shipped)
+    const nodes: Array<Renderer.ServerNode> = []
+    const state = yield* serialize.write(
+      snap,
+      query,
+      ctx,
+      options.static === true,
+      options.sink ?? serialize.nodeSink(nodes),
+      options.key,
+      options.includeProps === true
+        ? yield* serialize.encodeProps(instance, props, ctx)
+        : undefined,
+      options.onUnencoded
+    )
+    return {
+      nodes,
+      state: pending.length === 0 ? state : {
+        ...state,
+        "~pending": {
+          deadline: Duration.isFinite(late!.deadline) ? Duration.toMillis(late!.deadline) : null,
+          queries: pending
+        }
+      },
+      model: root.model(),
+      head: headOf(root),
+      failures
+    }
+  }
+)
 
 /** @internal */
 export const headOf = (root: Root): unknown => {

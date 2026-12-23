@@ -118,16 +118,32 @@ export const focusVisible = (element: Element): boolean => {
   }
 }
 
+// Chromium keeps focus set with `focusVisible: false` ringless after a key press,
+// so track keyboard input separately. Ringless focus must go through `focusWith`
+// to install these listeners and clear keyboard input on hover without a press.
+const lastInput = perDocument((document) => {
+  const state = { keyboard: false }
+  document.addEventListener("keydown", (event) => {
+    if (!(event.ctrlKey || event.altKey || event.metaKey)) state.keyboard = true
+  }, true)
+  document.addEventListener("pointerdown", () => {
+    state.keyboard = false
+  }, true)
+  return state
+})
+
 // Chromium can retain keyboard focus rings after a pointer press that does not
 // move focus. Use the interaction method when known; otherwise preserve the
-// absence of a ring on the focused element and leave other cases to the browser.
+// absence of a ring on the focused element until a key is pressed, and leave
+// other cases to the browser.
 export const ringFor = (
   method: string | null,
   from: Element | null
 ): boolean | undefined => {
   if (method !== null) return method === "keyboard"
   from = deepest(from)
-  return from !== null && from.matches(":focus") && !focusVisible(from)
+  return from !== null && from.matches(":focus") && !focusVisible(from) &&
+      !lastInput(from.ownerDocument).keyboard
     ? false
     : undefined
 }
@@ -150,7 +166,10 @@ export const safeRing = (
 export const focusWith = (
   element: HTMLElement,
   focusVisible: boolean | undefined
-): void => element.focus({ preventScroll: true, focusVisible } as FocusOptions)
+): void => {
+  if (focusVisible === false) lastInput(element.ownerDocument).keyboard = false
+  element.focus({ preventScroll: true, focusVisible } as FocusOptions)
+}
 
 export const focusableSelector =
   "a[href],button,input,select,textarea,summary,iframe,[tabindex],[contenteditable]:not([contenteditable=\"false\"])"
@@ -312,19 +331,20 @@ export const focusFinal = (
   const marked = byAttribute(root, "data-final-focus", popupId)
   const back = marked ?? fallback
   if (back !== null && (marked !== null || lost)) {
-    const from = activeOf(root)
-    focusWith(back, safeRing(back, ringFor(method, from)))
-    // A modal dialog opened in the same render already made the page inert.
-    if (from !== null && from !== back && activeOf(root) === from) {
-      for (const collector of collectors) {
-        if (collector.from === from) collector.backs.push(back)
+    // A dialog opening from this popup may already have hidden the trigger.
+    // Let it return focus on close without first focusing the hidden page.
+    for (const collector of collectors) {
+      if (collector.blocks(back)) {
+        collector.backs.push(back)
+        return
       }
     }
+    focusWith(back, safeRing(back, ringFor(method, activeOf(root))))
   }
 }
 
 const collectors = new Set<{
-  readonly from: Element
+  readonly blocks: (target: HTMLElement) => boolean
   readonly backs: Array<HTMLElement>
 }>()
 
@@ -334,12 +354,12 @@ export interface BlockedReturns {
 }
 
 /**
- * Collects popup focus targets blocked by an opening modal dialog making the
- * page inert. The dialog uses these targets when it closes. Call `stop` to
+ * Collects popup focus targets blocked by an opening modal dialog.
+ * The dialog uses these targets when it closes. Call `stop` to
  * stop collecting; the collected targets remain available in `backs`.
  */
-export const collectBlockedReturns = (from: Element): BlockedReturns => {
-  const collector = { from, backs: [] }
+export const collectBlockedReturns = (blocks: (target: HTMLElement) => boolean): BlockedReturns => {
+  const collector = { blocks, backs: [] }
   collectors.add(collector)
   return { backs: collector.backs, stop: () => collectors.delete(collector) }
 }

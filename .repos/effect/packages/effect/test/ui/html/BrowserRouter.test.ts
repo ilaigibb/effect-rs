@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 import { assert, expect, it } from "@effect/vitest"
-import { Context, Effect, Exit, Layer, Option, Schema, Scope } from "effect"
+import { Context, Effect, Exit, Layer, Option, Scheduler, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { Command, Component, MessageLog, Query, Route, Router, UiSchema } from "effect/ui"
-import { BrowserHost, BrowserRouter, Html, HtmlHydrate, HtmlServer } from "effect/ui/html"
+import { BrowserHost, BrowserRouter, Html, HtmlHydrate, HtmlScheduler, HtmlServer } from "effect/ui/html"
 import { HtmlLocator } from "effect/ui/html/testing"
 import { describe, vi } from "vitest"
 import { App, AppRoute, Message, People } from "./fixtures/routed.ts"
@@ -108,6 +108,22 @@ const ListApp = Html.component({
     })
 })
 
+const Draft = Html.component({
+  name: "Draft",
+  model: Schema.String,
+  message: Schema.String
+}).make({
+  init: () => "",
+  update: (_, text) => text,
+  view: (h, text) => h.input.value(text).on("input", ({ value }) => value)
+})
+
+// What the browser does for `location.hash = ...`.
+const nativeHashPush = (hash: string) => {
+  window.history.pushState(null, "", hash)
+  window.dispatchEvent(new PopStateEvent("popstate", { state: null }))
+}
+
 /** Lets popstate, the render flush, Commands and the announcement frame run. */
 const tick = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 30)))
 
@@ -147,14 +163,12 @@ const hydrate = Effect.fnUntraced(function*(
   return root
 })
 
-/** Mounts the app at `url` under a browser Router, for the life of the returned Scope. */
-const start = Effect.fnUntraced(
+/** Mounts the app under a browser Router at the current history entry, for the life of the returned Scope. */
+const load = Effect.fnUntraced(
   function*(
-    url: string,
     options?: Partial<BrowserRouter.Options>,
     shadow?: ShadowRootMode
   ) {
-    window.history.replaceState(null, "", url)
     const host = yield* container
     const app = shadow === undefined
       ? host
@@ -177,6 +191,33 @@ const start = Effect.fnUntraced(
     return { app, root, router }
   }
 )
+
+/** Mounts the app at `url` under a browser Router, for the life of the returned Scope. */
+const start = (
+  url: string,
+  options?: Partial<BrowserRouter.Options>,
+  shadow?: ShadowRootMode
+) =>
+  Effect.suspend(() => {
+    window.history.replaceState(null, "", url)
+    return load(options, shadow)
+  })
+
+/**
+ * Returns an Effect that loads the app on the current entry as a new document, at the top, after the
+ * last one's `pagehide`, as the browser reloads. Each document lasts until the next or the Scope's end.
+ */
+const reloader = Effect.gen(function*() {
+  let page = yield* Scope.make()
+  yield* Effect.addFinalizer(() => Scope.close(page, Exit.void))
+  return Effect.gen(function*() {
+    window.dispatchEvent(new Event("pagehide"))
+    yield* Scope.close(page, Exit.void)
+    window.scrollTo(0, 0)
+    page = yield* Scope.make()
+    return yield* load().pipe(Scope.provide(page))
+  })
+})
 
 /** The global window, with animation frames that only run when `run` is called. */
 const manualFrames = () => {
@@ -528,6 +569,100 @@ describe("BrowserRouter", { concurrent: false }, () => {
         .toEqual([Message.ChangedRoute({ route: homeRoute })])
     }).pipe(Effect.scoped))
 
+  for (
+    const [first, next, options, expected] of [
+      ["/search?q=a", "/search?q=b#bottom", { replace: true }, 0],
+      ["/search?q=a#bottom", "/search?q=b", { replace: true }, 777],
+      ["/search?q=a", "/search?q=b#bottom", { scroll: false }, 0]
+    ] as const
+  ) {
+    const action = "replace" in options ? "replace" : "push"
+    it.effect(`a ${action} to ${next} that requests no scroll during a push to ${first} scrolls to ${expected}`, () =>
+      Effect.gen(function*() {
+        const { router } = yield* start("/")
+        const bottom = yield* container
+        bottom.id = "bottom"
+        bottom.scrollIntoView = () => window.scrollTo(0, 777)
+        window.scrollTo(0, 420)
+        yield* router.navigate(first)
+        yield* router.navigate(next, options)
+        yield* tick
+        assert.strictEqual(window.location.pathname + window.location.search + window.location.hash, next)
+        assert.strictEqual(window.scrollY, expected)
+      }))
+  }
+
+  for (
+    const [from, options] of [
+      ["/", { replace: true }],
+      ["/", { replace: true, scroll: false }],
+      ["/", { scroll: false }],
+      ["/search?q=c", { replace: true }]
+    ] as const
+  ) {
+    it.effect(`a search update with ${JSON.stringify(options)} preserves Back from ${from}`, () =>
+      Effect.gen(function*() {
+        const { router } = yield* start("/search?q=a")
+        const state = window.history.state
+        window.scrollTo(0, 420)
+        yield* router.navigate(from)
+        yield* tick
+        // Deliver the pop and the search change in the same turn, before the root flushes.
+        window.history.replaceState(state, "", "/search?q=a")
+        window.dispatchEvent(new PopStateEvent("popstate", { state }))
+        assert.strictEqual(window.scrollY, 0)
+        yield* router.navigate("/search?q=b", options)
+        yield* tick
+        assert.strictEqual(window.location.search, "?q=b")
+        assert.strictEqual(window.scrollY, 420)
+      }))
+  }
+
+  it.effect("a hash push with scroll disabled leaves the pending page scroll intact", () =>
+    Effect.gen(function*() {
+      const { router } = yield* start("/")
+      yield* router.navigate("/slow")
+      yield* tick
+      window.scrollTo(0, 420)
+      yield* router.navigate("/slow#top", { scroll: false })
+      assert.strictEqual(window.scrollY, 420)
+      yield* TestClock.adjust("1 second")
+      yield* tick
+      assert.strictEqual(region()?.textContent, "Slow · App")
+      assert.strictEqual(window.scrollY, 0)
+    }))
+
+  for (
+    const [hash, scroll, expected] of [
+      ["#top", undefined, 0],
+      ["#top", true, 0],
+      ["#top", false, 420],
+      ["#bottom", undefined, 777]
+    ] as const
+  ) {
+    it.effect(`a push to ${hash} with scroll ${scroll ?? "default"} during Back settles at ${expected}`, () =>
+      Effect.gen(function*() {
+        const { router } = yield* start("/slow")
+        const bottom = yield* container
+        bottom.id = "bottom"
+        bottom.scrollIntoView = () => window.scrollTo(0, 777)
+        yield* TestClock.adjust("1 second")
+        yield* tick
+        window.scrollTo(0, 420)
+        yield* router.navigate("/")
+        yield* tick
+        window.history.back()
+        yield* tick
+        assert.strictEqual(window.location.pathname, "/slow")
+        assert.strictEqual(window.scrollY, 0)
+        yield* router.navigate("/slow" + hash, { scroll })
+        yield* TestClock.adjust("1 second")
+        yield* tick
+        assert.strictEqual(region()?.textContent, "Slow · App")
+        assert.strictEqual(window.scrollY, expected)
+      }))
+  }
+
   it.effect("repeating Slow after Back preserves the entry's pending scroll restoration", () =>
     Effect.gen(function*() {
       const { app } = yield* start("/slow")
@@ -547,6 +682,64 @@ describe("BrowserRouter", { concurrent: false }, () => {
       yield* TestClock.adjust("1 second")
       yield* tick
       expect(window.scrollY).toBe(90)
+    }).pipe(Effect.scoped))
+
+  /**
+   * Stands in for web fonts that load when `load` is called, with fallback fonts leaving the page
+   * 1972 px of scroll until then. Happy DOM has no layout or FontFaceSet.
+   */
+  const loadingFonts = Effect.gen(function*() {
+    let maxY = 1972
+    const scrollTo = window.scrollTo.bind(window)
+    const clamp = vi.spyOn(window, "scrollTo").mockImplementation(
+      ((x: number, y: number) => scrollTo(x, Math.min(y, maxY))) as typeof window.scrollTo
+    )
+    let resolve!: () => void
+    const fonts = { status: "loading", ready: new Promise<void>((f) => (resolve = f)) }
+    Object.defineProperty(document, "fonts", { configurable: true, value: fonts })
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        clamp.mockRestore()
+        delete (document as { fonts?: unknown }).fonts
+      })
+    )
+    return () => {
+      maxY = Infinity
+      fonts.status = "loaded"
+      resolve()
+      return tick
+    }
+  })
+
+  /** Scrolls to 2000 px at Home, follows Person 1, and goes back while `loadingFonts` holds the page short. */
+  const backWhileFontsLoad = Effect.gen(function*() {
+    const { app } = yield* start("/")
+    window.scrollTo(0, 2000)
+    clickReporting(link(app, "Person 1"))
+    yield* tick
+    const load = yield* loadingFonts
+    window.history.back()
+    yield* tick
+    return load
+  })
+
+  it.effect("finishes a Back scroll that loading web fonts held short once they load", () =>
+    Effect.gen(function*() {
+      const load = yield* backWhileFontsLoad
+      expect(window.scrollY).toBe(1972)
+      yield* load()
+      expect(window.scrollY).toBe(2000)
+    }).pipe(Effect.scoped))
+
+  it.effect("leaves a short Back scroll alone once the page scrolls elsewhere, even if it comes back", () =>
+    Effect.gen(function*() {
+      const load = yield* backWhileFontsLoad
+      window.scrollTo(0, 500)
+      // Happy DOM doesn't fire scroll events.
+      window.dispatchEvent(new Event("scroll"))
+      window.scrollTo(0, 1972)
+      yield* load()
+      expect(window.scrollY).toBe(1972)
     }).pipe(Effect.scoped))
 
   it.effect("a redirect reusing its route object announces only after the new visit settles", () =>
@@ -694,6 +887,43 @@ describe("BrowserRouter", { concurrent: false }, () => {
       expect(intents).toEqual(["/people/1", "/slow", "/", "/people/1"])
     }).pipe(Effect.scoped))
 
+  it.effect.each([
+    { enter: "mouseover", leave: "mouseout", EventType: MouseEvent },
+    { enter: "focusin", leave: "focusout", EventType: FocusEvent }
+  ])(
+    "layerHash waits for intentDelay on $enter and cancels on $leave",
+    ({ enter, leave, EventType }) =>
+      Effect.gen(function*() {
+        window.history.replaceState(null, "", "/#/")
+        const context = yield* Layer.build(BrowserRouter.layerHash({ routes: AppRoute, intentDelay: "200 millis" }))
+        const intents = intentsOf(Context.get(context, Router.Router))
+        const person = (yield* container).appendChild(document.createElement("a"))
+        person.href = "#/people/1"
+
+        const fire = (type: string) => person.dispatchEvent(new EventType(type, { bubbles: true }))
+
+        fire(enter)
+        yield* TestClock.adjust(100)
+        fire(leave)
+        yield* TestClock.adjust(100)
+        fire(enter)
+        yield* TestClock.adjust(199)
+        assert.deepStrictEqual(intents, [])
+        yield* TestClock.adjust(1)
+        assert.deepStrictEqual(intents, ["#/people/1"])
+      })
+  )
+
+  it.effect("an infinite intentDelay still reports touch immediately", () =>
+    Effect.gen(function*() {
+      const { app, router } = yield* start("/", { intentDelay: "Infinity" })
+      const intents = intentsOf(router)
+      link(app, "Slow").dispatchEvent(new FocusEvent("focusin", { bubbles: true }))
+      yield* TestClock.adjust("1 day")
+      link(app, "Home").dispatchEvent(new Event("touchstart", { bubbles: true }))
+      assert.deepStrictEqual(intents, ["/"])
+    }))
+
   it.effect("follows a GET form the app has no submit handler for, and leaves handled and POST forms alone", () =>
     Effect.gen(function*() {
       const { app, root } = yield* start("/")
@@ -747,6 +977,47 @@ describe("BrowserRouter", { concurrent: false }, () => {
       )
     }).pipe(Effect.scoped))
 
+  it.effect("uses the nearest valid data-scroll for links and GET forms without silencing navigation", () =>
+    Effect.gen(function*() {
+      const { app } = yield* start("/")
+      const nav = app.querySelector("nav")!
+      nav.setAttribute("data-scroll", "false")
+      link(app, "Person 1").setAttribute("data-scroll", "invalid")
+      window.scrollTo(0, 300)
+      clickReporting(link(app, "Person 1"))
+      yield* tick
+      assert.strictEqual(window.scrollY, 300)
+      assert.strictEqual(region()?.textContent, "Person 1 · App")
+
+      nav.setAttribute("data-scroll", "true")
+      HtmlLocator.getByRole(app, "form", { name: "Search" }).setAttribute("data-scroll", "false")
+      assert.isTrue(submitForm(app, "Search"))
+      yield* tick
+      assert.strictEqual(window.location.search, "?q=ada")
+      assert.strictEqual(window.scrollY, 300)
+
+      nav.setAttribute("data-scroll", "false")
+      link(app, "Home").setAttribute("data-scroll", "true")
+      clickReporting(link(app, "Home"))
+      yield* tick
+      assert.strictEqual(window.scrollY, 0)
+    }))
+
+  it.effect("inherits data-scroll across a shadow root for links and GET forms", () =>
+    Effect.gen(function*() {
+      const { app } = yield* start("/", {}, "closed")
+      const host = (app.getRootNode() as ShadowRoot).host
+      host.setAttribute("data-scroll", "false")
+      window.scrollTo(0, 300)
+      clickReporting(link(app, "Person 1"), { composed: true })
+      yield* tick
+      assert.strictEqual(window.location.pathname, "/people/1")
+      assert.strictEqual(window.scrollY, 300)
+      assert.isTrue(submitForm(app, "Search"))
+      yield* tick
+      assert.strictEqual(window.scrollY, 300)
+    }))
+
   it.effect("restores the scroll position on back and forward between #hash entries", () =>
     Effect.gen(function*() {
       const { app, router } = yield* start("/")
@@ -760,8 +1031,9 @@ describe("BrowserRouter", { concurrent: false }, () => {
       yield* tick
       expect(window.scrollY).toBe(300)
       window.scrollTo(0, 100)
-      yield* router.navigate("/people/2#top")
+      yield* router.navigate("/people/2#top", { scroll: false })
       yield* tick
+      assert.strictEqual(window.scrollY, 100)
       window.scrollTo(0, 40)
       const announced = region()?.textContent
 
@@ -775,6 +1047,15 @@ describe("BrowserRouter", { concurrent: false }, () => {
       expect(window.scrollY).toBe(40)
       // Traversing entries that differ only by hash announces nothing.
       expect(region()?.textContent).toBe(announced)
+
+      // A fragment the browser pushes itself, as for `location.hash = ...`, keeps the left entry's position.
+      window.scrollTo(0, 600)
+      nativeHashPush("#missing")
+      yield* tick
+      window.history.back()
+      yield* tick
+      expect(window.location.hash).toBe("#top")
+      expect(window.scrollY).toBe(600)
     }).pipe(Effect.scoped))
 
   it.effect("goes to a link's #hash and moves focus there, and to the top for a bare #", () =>
@@ -872,6 +1153,202 @@ describe("BrowserRouter", { concurrent: false }, () => {
       const { router } = yield* start("/people/1#late")
       yield* router.navigate("/people/1#other")
       expect(disconnect).toHaveBeenCalled()
+    }).pipe(Effect.scoped))
+
+  it.effect("restores each entry's scroll position when replacing the search makes the URLs identical", () =>
+    Effect.gen(function*() {
+      const reload = yield* reloader
+      window.history.replaceState(null, "", "/search?q=a")
+      const { router } = yield* reload
+      const search = AppRoute.Search({ search: { q: "a" } })
+      window.scrollTo(0, 300)
+      yield* router.patchSearch(search, { q: "b" }, { history: "push" })
+      yield* tick
+      window.scrollTo(0, 900)
+      yield* router.patchSearch(search, { q: "a" })
+      yield* tick
+      assert.strictEqual(window.location.search, "?q=a")
+
+      window.history.back()
+      yield* tick
+      assert.strictEqual(window.scrollY, 300)
+      window.scrollTo(0, 400)
+      window.history.forward()
+      yield* tick
+      assert.strictEqual(window.scrollY, 900)
+
+      yield* reload
+      window.history.back()
+      yield* tick
+      assert.strictEqual(window.scrollY, 400)
+    }))
+
+  it.effect("keeps search mounted across masked history traversal but loads the profile on reload", () =>
+    Effect.gen(function*() {
+      const reload = yield* reloader
+      window.history.replaceState(null, "", "/search?q=ada")
+      const { app, router } = yield* reload
+      const heading = app.querySelector("h1")
+      yield* router.patchSearch(router.location().route, { q: "open" }, {
+        history: "push",
+        mask: AppRoute.Person({ params: { id: 1 } })
+      })
+      yield* tick
+      assert.strictEqual(window.location.pathname, "/people/1")
+      assert.strictEqual(heading?.textContent, "Search open")
+      window.history.back()
+      yield* tick
+      assert.isUndefined(router.location().mask)
+      assert.strictEqual(heading?.textContent, "Search ada")
+      window.history.forward()
+      yield* tick
+      assert.strictEqual(router.location().mask, "/people/1")
+      assert.strictEqual(app.querySelector("h1"), heading)
+      assert.strictEqual(heading?.textContent, "Search open")
+
+      window.scrollTo(0, 600)
+      const next = yield* reload
+      assert.strictEqual(next.app.querySelector("h1")?.textContent, "Person 1")
+      assert.strictEqual(window.scrollY, 0)
+    }))
+
+  it.effect("keeps the latest mask when a native fragment immediately follows a replacement", () =>
+    Effect.gen(function*() {
+      const routes = Route.union({
+        Search: Route.make("/search", { search: { q: Schema.String } }),
+        Person: Route.make("/café/:id", { params: { id: Schema.Number } })
+      })
+      const { router } = yield* start("/search?q=ada", { routes })
+      const search = router.location().route
+      for (const id of [1, 2]) {
+        yield* router.patchSearch(search, { q: String(id) }, { mask: routes.Person({ params: { id } }) })
+      }
+      nativeHashPush("#bio")
+      assert.strictEqual(router.location().url, "/search?q=2")
+      assert.strictEqual(router.location().mask, routes.Person.href({ params: { id: 2 } }))
+      assert.strictEqual(router.location().hash, "#bio")
+    }))
+
+  it.effect("uses the displayed URL for relative links and GET forms, keeping fragment links on the drawer", () =>
+    Effect.gen(function*() {
+      const { app, router } = yield* start("/")
+      yield* router.push(AppRoute.Home(), { mask: AppRoute.Person({ params: { id: 1 } }) })
+      const anchor = link(app, "Person 1")
+      anchor.setAttribute("href", "#bio")
+      HtmlLocator.click(anchor)
+      assert.strictEqual(window.location.pathname + window.location.hash, "/people/1#bio")
+      assert.strictEqual(router.location().route._tag, "Home")
+      anchor.setAttribute("href", "2")
+      HtmlLocator.click(anchor)
+      assert.strictEqual(router.location().url, "/people/2")
+      window.history.back()
+      yield* tick
+      assert.strictEqual(router.location().mask, "/people/1")
+      const base = document.head.appendChild(document.createElement("base"))
+      base.href = "/"
+      yield* Effect.addFinalizer(() => Effect.sync(() => base.remove()))
+      const form = HtmlLocator.getByRole(app, "form", { name: "Search" })
+      form.removeAttribute("action")
+      form.querySelector("input")!.remove()
+      // Without fields, the submission differs from a fragment link only by its bare `?`, which Retry must keep.
+      const attempts: Array<Router.Attempt> = []
+      yield* Effect.scoped(Effect.gen(function*() {
+        yield* router.block("draft", (attempt) => attempts.push(attempt))
+        assert.isTrue(submitForm(app, "Search"))
+        assert.strictEqual(router.location().mask, "/people/1")
+      }))
+      yield* router.retry(attempts[0]!)
+      assert.strictEqual(router.location().url, "/people/1")
+      assert.strictEqual(router.location().hash, "#bio")
+      assert.isUndefined(router.location().mask)
+    }))
+
+  it.effect("restores the scroll position after a reload, and on back to an entry left before it", () =>
+    Effect.gen(function*() {
+      const reload = yield* reloader
+      window.history.replaceState(null, "", "/")
+      const { router } = yield* reload
+      window.scrollTo(0, 120)
+      yield* router.navigate("/people/1#late")
+      yield* tick
+      window.scrollTo(0, 600)
+      const { app } = yield* reload
+      // The saved position wins over a late initial #hash.
+      renderLate(app)
+      yield* tick
+      expect(window.scrollY).toBe(600)
+      window.history.back()
+      yield* tick
+      expect(window.scrollY).toBe(120)
+      // A new visit to the same URL starts at the top.
+      window.history.replaceState(null, "", "/")
+      yield* reload
+      expect(window.scrollY).toBe(0)
+    }))
+
+  for (
+    const [url, replace, expected] of [
+      ["/slow?tab=details", true, 90],
+      ["/slow?tab=details", false, 90],
+      ["/slow#top", false, 90],
+      ["/", false, 0]
+    ] as const
+  ) {
+    it.effect(`a ${replace ? "replace" : "push"} to ${url} with scroll disabled during reload settles at ${expected}`, () =>
+      Effect.gen(function*() {
+        const reload = yield* reloader
+        window.history.replaceState(null, "", "/slow")
+        yield* reload
+        window.scrollTo(0, 90)
+        const { router } = yield* reload
+        yield* router.navigate(url, { replace, scroll: false })
+        yield* TestClock.adjust("1 second")
+        yield* tick
+        assert.strictEqual(window.location.pathname + window.location.search + window.location.hash, url)
+        assert.strictEqual(window.scrollY, expected)
+      }))
+  }
+
+  it.effect("saves the position of an entry written without a scroll key, and drops a replaced page's pending one", () =>
+    Effect.gen(function*() {
+      const reload = yield* reloader
+      // Entries an earlier version wrote: an index, and no scroll key.
+      window.history.replaceState({ "effect/ui": { index: 0 } }, "", "/")
+      window.history.pushState({ "effect/ui": { index: 1 } }, "", "/people/1")
+      yield* reload
+      window.history.back()
+      yield* tick
+      window.scrollTo(0, 250)
+      const { router } = yield* reload
+      expect(window.scrollY).toBe(250)
+
+      // Slow settles after a second, so its saved position is still pending when it is replaced.
+      yield* router.navigate("/slow")
+      yield* tick
+      window.scrollTo(0, 600)
+      const reloaded = yield* reload
+      yield* reloaded.router.replace(AppRoute.Person({ params: { id: 1 } }))
+      yield* reload
+      expect(window.scrollY).toBe(0)
+    }))
+
+  it.effect("restores the scroll position on back when sessionStorage is blocked", () =>
+    Effect.gen(function*() {
+      const blocked = new Proxy(window, {
+        get(target, key) {
+          if (key === "sessionStorage") throw new DOMException("Access is denied", "SecurityError")
+          const value = Reflect.get(target, key)
+          return typeof value === "function" ? value.bind(target) : value
+        }
+      })
+      const { router } = yield* start("/", { window: blocked })
+      window.scrollTo(0, 70)
+      yield* router.navigate("/people/1")
+      yield* tick
+      window.dispatchEvent(new Event("pagehide"))
+      window.history.back()
+      yield* tick
+      expect(window.scrollY).toBe(70)
     }).pipe(Effect.scoped))
 
   it.effect("ignores links and reverts back and forward while blocked", () =>
@@ -1007,6 +1484,49 @@ describe("BrowserRouter", { concurrent: false }, () => {
       yield* Context.get(optOut, Router.Router).block("form")
       expect(beforeUnload()).toBe(false)
       expect(listening.size).toBe(0)
+    }).pipe(Effect.scoped))
+
+  it.effect("navigates when an update releases the block and retries while the Scheduler has work queued", () =>
+    Effect.gen(function*() {
+      const EditorMessage = UiSchema.TaggedEnum({
+        Leaving: { attempt: Router.Attempt },
+        Confirmed: {}
+      })
+      const Editor = Html.component({
+        name: "Editor",
+        model: Schema.Struct({ dirty: Schema.Boolean, leaving: Schema.optional(Router.Attempt) }),
+        message: EditorMessage
+      }).make({
+        init: () => ({ dirty: true }),
+        update: ($, message) =>
+          EditorMessage.match(message, {
+            Leaving: ({ attempt }) => ({ ...$.model, leaving: attempt }),
+            Confirmed: () =>
+              $.set({ dirty: false }).run(Router.Retry.make({ attempt: $.model.leaving! }).pipe(Command.asNoop))
+          }),
+        subscriptions: ({ model }) => [
+          model.dirty && Router.blocked("editor", (attempt) => EditorMessage.Leaving({ attempt }))
+        ],
+        view: (h) => h.button.on("click", EditorMessage.Confirmed()).children("Leave")
+      })
+      window.history.replaceState(null, "", "/people/1")
+      // Spent budget: a fiber yields whenever other work is queued.
+      const scheduler = HtmlScheduler.make({ budget: 0 })
+      const app = yield* container
+      const context = yield* Layer.build(BrowserRouter.layer({ routes: AppRoute }))
+      const router = Context.get(context, Router.Router)
+      yield* BrowserHost.mountEffect(Editor, {}, app).pipe(
+        Effect.provideContext(context),
+        Effect.provideService(Scheduler.Scheduler, scheduler)
+      )
+      yield* tick
+      expect(yield* router.push(AppRoute.Home())).toBe("blocked")
+      yield* tick
+
+      scheduler.makeDispatcher().scheduleTask(() => {}, 0)
+      HtmlLocator.click(HtmlLocator.getByRole(app, "button", { name: "Leave" }))
+      yield* tick
+      expect(window.location.pathname).toBe("/")
     }).pipe(Effect.scoped))
 
   it.effect("puts the shell's title back and removes the region when it closes", () =>
@@ -1219,15 +1739,6 @@ describe("BrowserRouter", { concurrent: false }, () => {
 
   it.effect("restore: false writes only the entry index and ignores saved snapshots", () =>
     Effect.gen(function*() {
-      const Draft = Html.component({
-        name: "Draft",
-        model: Schema.String,
-        message: Schema.String
-      }).make({
-        init: () => "",
-        update: (_, text) => text,
-        view: (h, text) => h.input.value(text).on("input", ({ value }) => value)
-      })
       const mount = Effect.gen(function*() {
         const app = yield* container
         const context = yield* Layer.build(BrowserRouter.layer({ routes: AppRoute, restore: false }))
@@ -1245,7 +1756,7 @@ describe("BrowserRouter", { concurrent: false }, () => {
         yield* tick
         window.history.back()
         yield* tick
-        expect(window.history.state).toEqual({ "effect/ui": { index: 0 } })
+        expect(window.history.state["effect/ui"]).toEqual({ index: 0 })
       }).pipe(Effect.scoped)
 
       window.history.replaceState({ "effect/ui": { index: 0, snapshot: { "/Draft": "unsent" } } }, "", "/")
@@ -1254,4 +1765,76 @@ describe("BrowserRouter", { concurrent: false }, () => {
         expect(root.model()).toBe("")
       }).pipe(Effect.scoped)
     }))
+
+  it.effect("numbers native fragment entries after the current one, keeping drafts and blocked reverts", () =>
+    Effect.gen(function*() {
+      // No catch-all, so `#/unknown` is outside the routes.
+      const HashRoute = Route.union({
+        Home: Route.make("/"),
+        Person: Route.make("/people/:id", { params: { id: Schema.Number } })
+      })
+      const HashDraftApp = Html.component({
+        name: "HashDraftApp",
+        props: Schema.Struct({ route: HashRoute }),
+        model: HashRoute,
+        message: HashRoute
+      }).make({
+        init: ($) => $.props.route,
+        update: (_, route) => route,
+        subscriptions: ({ model: route }) => [Router.subscription(HashRoute, route, (next) => next)],
+        view: (h, route) =>
+          HashRoute.match(route, {
+            Person: (person) => Draft(h, { key: HashRoute.print(person), props: {} }),
+            Home: () => h.h1("Home")
+          })
+      })
+      window.history.replaceState(null, "", "/#/")
+      const app = yield* container
+      const context = yield* Layer.build(BrowserRouter.layerHash({ routes: HashRoute }))
+      const router = Context.get(context, Router.Router)
+      yield* Effect.flatMap(
+        Router.currentRoute(HashRoute),
+        (route) => BrowserHost.mountEffect(HashDraftApp, { route }, app)
+      ).pipe(Effect.provideContext(context))
+      yield* tick
+      const input = () => HtmlLocator.getByRole(app, "textbox") as HTMLInputElement
+      const back = Effect.suspend(() => {
+        window.history.back()
+        return tick
+      })
+
+      yield* router.push(HashRoute.Person({ params: { id: 1 } }))
+      yield* tick
+      HtmlLocator.type(input(), "draft 1")
+      yield* router.push(HashRoute.Person({ params: { id: 2 } }))
+      yield* tick
+      HtmlLocator.type(input(), "draft 2")
+      yield* tick
+
+      const block = yield* Scope.make()
+      yield* router.block("editing").pipe(Scope.provide(block))
+      nativeHashPush("#/people/7")
+      yield* tick
+      yield* tick
+      expect(window.location.hash).toBe("#/people/2")
+      yield* Scope.close(block, Exit.void)
+
+      nativeHashPush("#/people/5")
+      yield* tick
+      expect(router.location()).toMatchObject({ index: 3, action: "push" })
+      nativeHashPush("#/unknown")
+      yield* tick
+      yield* router.push(HashRoute.Person({ params: { id: 9 } }))
+      yield* tick
+      expect(router.location().index).toBe(5)
+
+      yield* back
+      expect(window.location.hash).toBe("#/unknown")
+      yield* back
+      yield* back
+      expect(router.location().index).toBe(2)
+      expect(input().value).toBe("draft 2")
+      yield* back
+      expect(input().value).toBe("draft 1")
+    }).pipe(Effect.scoped))
 })

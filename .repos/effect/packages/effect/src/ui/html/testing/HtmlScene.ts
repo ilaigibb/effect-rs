@@ -68,7 +68,7 @@
  * }).pipe(Effect.scoped, Effect.runSync)
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 import type * as Effect from "../../../Effect.ts"
@@ -96,7 +96,7 @@ import * as HtmlLocator from "./HtmlLocator.ts"
  * The assertions `expect(locator)` offers in an `HtmlScene`: the scene's,
  * plus checks on fields and inline styles. These want exactly one match.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -107,6 +107,8 @@ export interface Expect<S> extends Scene.Expect<S> {
   toBeChecked(checked?: boolean): S
   /** Asserts that the element is disabled, or isn't with `false`. */
   toBeDisabled(disabled?: boolean): S
+  /** Asserts that the element is enabled. */
+  toBeEnabled(): S
   /** Asserts the element's accessible name, as `HtmlLocator.nameOf` computes it. */
   toHaveAccessibleName(name: string | RegExp): S
   /**
@@ -159,7 +161,7 @@ type EditDetails = Partial<Omit<Html.ValuePayload, "value">>
  * of how they were found. Raw events (`fire`, `fireElement`) and `blur` still
  * reach inert targets.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -173,8 +175,9 @@ export interface Steps<C extends AnyComponent, Parts = never> extends Scene.Step
    *
    * - Each pointer and mouse event carries the mouse's primary button at the
    *   origin with no modifier keys, and the pointer events pointer id 1 where
-   *   the mouse events have none. `fire` sends an event with another payload,
-   *   such as a tap's `pointerType`.
+   *   the mouse events have none. `mousedown`, `mouseup` and `click` carry
+   *   `clickCount: 1`. `fire` sends an event with another payload, such as a tap's
+   *   `pointerType`.
    * - A `pointerdown` handler set with `capturePointer: true` that sends a
    *   message takes the rest of the click, `mousedown` aside, and its defaults.
    * - Cancelling `pointerdown` skips `mousedown` and `mouseup` but not
@@ -306,7 +309,7 @@ export interface Steps<C extends AnyComponent, Parts = never> extends Scene.Step
   /**
    * Fires `event` for `HtmlSubscription.onWindow` listeners, using the same
    * dispatch rules as `fireDocument`. Missing `scroll` and `resize` payload
-   * fields default to `0`.
+   * fields default to `0`, and `blur`'s `within` defaults to `false`.
    */
   fireWindow<K extends keyof HtmlSubscription.WindowEvents>(
     event: K,
@@ -375,14 +378,14 @@ export interface Steps<C extends AnyComponent, Parts = never> extends Scene.Step
 /**
  * Helper types for `Steps`.
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 export declare namespace Steps {
   /**
    * A cursor over any component, for steps shared across components.
    *
-   * @stability unstable
+   * @stability experimental
    * @category models
    * @since 4.2.0
    */
@@ -472,7 +475,7 @@ class StepsImpl extends internal.SceneCursor {
           const skipMouse = send(found, "pointerdown")
           if (!skipMouse) {
             const held = enabled(state.root, found)
-            if (held !== undefined) send(held, "mousedown", internal.mouse)
+            if (held !== undefined) send(held, "mousedown", defaults.mouse)
           }
           const pressed = enabled(state.root, captured ?? found)
           if (pressed === undefined) return
@@ -487,13 +490,13 @@ class StepsImpl extends internal.SceneCursor {
           if (!skipMouse) {
             const up = enabled(root, pressed)
             if (up === undefined) return
-            send(up, "mouseup", internal.mouse)
+            send(up, "mouseup", defaults.mouse)
           }
           const released = enabled(root, pressed)
           if (released === undefined) return
           const clicked = out.root
           const label = defaults.activatedLabel(clicked, pathOf(released))
-          prevented = send(released, "click")
+          prevented = send(released, "click", defaults.click)
           if (prevented) return
           if (label === undefined) return apply(root, plan)
           // The label's click may have changed its control.
@@ -505,7 +508,7 @@ class StepsImpl extends internal.SceneCursor {
             send(
               forwarded.node,
               "click",
-              internal.pointer,
+              defaults.click,
               forwarded.description
             )
           ) {
@@ -800,7 +803,7 @@ class StepsImpl extends internal.SceneCursor {
  * takes what `Scene.make` takes, and runs the same end check when the scope
  * closes.
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */
@@ -846,7 +849,7 @@ export const make: {
  * The cursor after `init`. Its steps follow the acknowledgement rule, but
  * nothing checks what's pending or unacknowledged at the end.
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */

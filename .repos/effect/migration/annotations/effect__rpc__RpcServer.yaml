@@ -6,7 +6,7 @@
   note: "The internal transient sentinel was removed; protocol shutdown and disconnect now interrupt with the active parent fiber identity."
 "@effect/rpc/RpcServer#layerHttpRouter":
   replacement: "effect/rpc/RpcServer#layerHttp"
-  note: "Renamed; it installs an HTTP or WebSocket RPC route into the v4 HttpRouter service."
+  note: "Renamed; registers an HTTP or WebSocket RPC route on HttpRouter. Use RpcServer.layerHandlersHttp instead of RpcGroup.toLayer for handlers that read HttpRouter.Provided services like HttpServerRequest."
 "@effect/rpc/RpcServer#layerProtocolHttp":
   replacement: "effect/rpc/RpcServer#layerProtocolHttp"
   note: "Retained; v4 has one HttpRouter service and no router tag option."
@@ -49,3 +49,9 @@
 "@effect/rpc/RpcServer#layer":
   replacement: "effect/rpc/RpcServer#layer"
   note: "Moved to core Effect; server requirements are now derived with Rpc.ServicesServer rather than the former combined Rpc.Context alias."
+"@effect/rpc/RpcServer#layerProtocolStdio":
+  replacement: "RpcServer.layerProtocolStdio"
+  note: "Stdin and stdout now come from the Stdio service, such as NodeStdio.layer, instead of options. Call it with no arguments, or pass onStdinEnd."
+"@effect/rpc/RpcServer#makeProtocolStdio":
+  replacement: "RpcServer.makeProtocolStdio"
+  note: "Stdin and stdout now come from the Stdio service, such as NodeStdio.layer, instead of options. Call it with no arguments, or pass onStdinEnd."
