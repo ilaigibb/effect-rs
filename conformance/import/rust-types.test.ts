@@ -95,6 +95,7 @@ describe("a crate's package follows its source", () => {
     const crate = join(workspace, "crates", name);
     const project = join(crate, "ts");
     const outside = join(workspace, "crates", `${name}_extra.rs`);
+    const home = mkdtempSync(join(tmpdir(), "rsfx-cargo-home-"));
     const lock = readFileSync(join(workspace, "Cargo.lock"), "utf8");
     const write = (body: string) => writeFileSync(join(crate, "src", "lib.rs"), body);
     const schemas = () => readFileSync(join(project, ".rsfx", name, "schemas.ts"), "utf8");
@@ -120,12 +121,10 @@ describe("a crate's package follows its source", () => {
       // machine has none of cargo's downloads either, so resolving the workspace there would fail.
       const cache = join(workspace, "target", "rsfx-typescript", name);
       rmSync(cache, { recursive: true, force: true });
-      const home = mkdtempSync(join(tmpdir(), "rsfx-cargo-home-"));
       vi.stubEnv("CARGO_HOME", home);
       vi.stubEnv("CARGO_NET_OFFLINE", "true");
       await generate(project);
       vi.unstubAllEnvs();
-      rmSync(home, { recursive: true, force: true });
       expect(existsSync(join(cache, "Cargo.toml"))).toBe(false);
       expect(schemas()).toContain('"pinned": Schema.Boolean');
 
@@ -147,9 +146,7 @@ describe("a crate's package follows its source", () => {
           `use rsfx::schema::Schema;\nuse serde::{Deserialize, Serialize};\n\n#[derive(Schema, Serialize, Deserialize)]\npub struct Extra {\n${fields}}\n`,
         );
       extra("    pub a: String,\n");
-      write(
-        `${note("    pub text: String,\n")}\n#[path = "../../${name}_extra.rs"]\npub mod extra;\n`,
-      );
+      write(`${note("    pub text: String,\n")}\n#[path = "../../${name}_extra.rs"]\npub mod extra;\n`);
       await generate(project);
       await generate(project);
       expect(schemas()).not.toContain('"b"');
@@ -163,6 +160,7 @@ describe("a crate's package follows its source", () => {
       );
     } finally {
       vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
       rmSync(crate, { recursive: true, force: true });
       rmSync(outside, { force: true });
       rmSync(join(workspace, "target", "rsfx-typescript", name), { recursive: true, force: true });

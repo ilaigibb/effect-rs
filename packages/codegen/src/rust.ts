@@ -155,13 +155,19 @@ function cargoWorkspace(project: string): Workspace {
   const inside = members.packages.map((pkg) => pkg.manifest_path);
   const hashOf = (files: ReadonlyArray<string>) => {
     const hash = createHash("sha256").update(GENERATOR_VERSION);
-    for (const file of files) hash.update(`${relative(root, file)}\0${read(file)}\0`);
+    for (const file of files) hash.update(`${relative(root, file)}\0${read(file) ?? ""}\0`);
     return hash.digest("hex");
   };
-  const lock = join(root, "Cargo.lock");
-  const shared = () =>
-    join(sharedFolder(), `workspace-${hashOf([lock, join(root, "Cargo.toml"), ...inside])}.json`);
-  const known = readShared<Resolved>(shared());
+  const roots = ["Cargo.lock", "Cargo.toml", ".cargo/config.toml"].map((file) => join(root, file));
+  // Cargo finds a library by its file, so a crate can gain one with no manifest edited.
+  const libraries = members.packages.flatMap((pkg) => library(pkg)?.src_path ?? []);
+  const entry = () => {
+    const names = libraries.map((file) => relative(root, file));
+    const hash = createHash("sha256").update(hashOf([...roots, ...inside]) + JSON.stringify(names));
+    return join(sharedFolder(), `workspace-${hash.digest("hex")}.json`);
+  };
+  const shared = entry();
+  const known = readShared<Resolved>(shared);
   if (known !== undefined) {
     const outside = known.outside.map((file) => resolve(root, file));
     if (hashOf(outside) === known.outsideHash) {
@@ -174,12 +180,14 @@ function cargoWorkspace(project: string): Workspace {
   const outside = metadata.packages
     .filter((pkg) => pkg.source === null && !inside.includes(pkg.manifest_path))
     .map((pkg) => pkg.manifest_path);
-  // Cargo may just have written the lockfile, so its hash is read again.
-  writeShared(shared(), {
-    outside: outside.map((file) => relative(root, file)),
-    outsideHash: hashOf(outside),
-    crates: crates.map((crate) => moveCrate(crate, (path) => relative(root, path))),
-  } satisfies Resolved);
+  // A file edited while cargo ran, or a lockfile it wrote, may not be what this answer came from.
+  if (entry() === shared) {
+    writeShared(shared, {
+      outside: outside.map((file) => relative(root, file)),
+      outsideHash: hashOf(outside),
+      crates: crates.map((crate) => moveCrate(crate, (path) => relative(root, path))),
+    } satisfies Resolved);
+  }
   return { root, target: metadata.target_directory, crates };
 }
 
@@ -581,7 +589,9 @@ function outsideFiles(workspace: Workspace, crate: Crate): Array<string> {
   const printed = read(join(workspace.target, "rsfx-typescript", crate.name, "printed.json"));
   if (printed === undefined) return [];
   const { files = [] } = JSON.parse(printed) as Partial<Printed>;
-  return files.filter((file) => !crate.sources.some((folder) => isInside(file, folder))).sort();
+  return files
+    .filter((file) => !crate.sources.some((folder) => isInside(file, folder)))
+    .sort();
 }
 
 /**
@@ -612,7 +622,7 @@ function sourceHash(
   return hash.digest("hex");
 }
 
-/** Changes whenever the program or the package it writes changes shape. */
+/** Changes whenever the program, the package it writes, or what is saved of a workspace does. */
 const GENERATOR_VERSION = "3";
 
 function rustFiles(directory: string): Array<string> {
