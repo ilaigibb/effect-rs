@@ -153,6 +153,23 @@ fn host_call(crate_dir: &Path) -> TokenStream {
     quote!(::rsfx::__host!(#package #krate #relative #gated);)
 }
 
+/// A path the generated arms name, in full or as `<workspace root>\t<path from it>`. Cargo runs
+/// rustc from the workspace root for every package under it, and from the package's own folder
+/// otherwise, so the path from the root opens this checkout's file unless the cwd is that folder.
+/// Then the package is the root's own or sits outside it, and the full path opens it.
+fn local(path: &str) -> PathBuf {
+    let Some((root, relative)) = path.split_once('\t') else {
+        return path.into();
+    };
+    let real = |dir: PathBuf| std::fs::canonicalize(&dir).unwrap_or(dir);
+    let cwd = std::env::current_dir().map(real);
+    let own = std::env::var_os("CARGO_MANIFEST_DIR").map(|dir| real(dir.into()));
+    match (cwd, own) {
+        (Ok(cwd), Some(own)) if cwd != own => relative.into(),
+        _ => Path::new(root).join(relative),
+    }
+}
+
 /// Whether the file at `path` has an `import!`, as the build script finds them.
 fn has_import(path: &Path) -> bool {
     std::fs::read_to_string(path).is_ok_and(|text| find_imports(&text).next().is_some())
@@ -290,7 +307,7 @@ pub fn request(input: TokenStream) -> TokenStream {
     };
     // The `__host!` arm of a crate whose root file gained an `import!` sends `#host`.
     let hosts = line.split('\t').nth(1) == Some("#host");
-    let message = match record(Path::new(&file.value()), &line) {
+    let message = match record(&local(&file.value()), &line) {
         Ok(()) if hosts => format!(
             "`{}` now holds generated code (its root file has an `import!`). Fix: build again",
             package.value()
@@ -329,7 +346,7 @@ pub fn replan(input: TokenStream) -> TokenStream {
     let parser =
         |input: ParseStream| -> syn::Result<[LitStr; 2]> { Ok([input.parse()?, input.parse()?]) };
     match syn::parse::Parser::parse2(parser, input) {
-        Ok([file, request]) => match record(Path::new(&file.value()), &request.value()) {
+        Ok([file, request]) => match record(&local(&file.value()), &request.value()) {
             Ok(()) => TokenStream::new(),
             Err(error) => {
                 let message = format!(
@@ -359,11 +376,11 @@ pub fn root_import(input: TokenStream) -> TokenStream {
         Ok(parsed) => parsed,
         Err(error) => return error.to_compile_error(),
     };
-    let root = PathBuf::from(root.value());
+    let root = local(&root.value());
     if has_import(&root) {
         return TokenStream::new();
     }
-    let message = match record(Path::new(&file.value()), &request.value()) {
+    let message = match record(&local(&file.value()), &request.value()) {
         Ok(()) => format!(
             "{} has no `import!` now to bring the Rust code `{}` holds, which rsfx plans for again on the next build. Fix: build again",
             root.display(),
@@ -446,14 +463,15 @@ pub fn home_dependency(input: TokenStream) -> TokenStream {
         );
         return syn::Error::new(name.span(), message).to_compile_error();
     }
-    let root = root.value();
+    let root = local(&root.value());
     let manifest_text = std::fs::read_to_string(&manifest).unwrap_or_default();
     if depends_on(&manifest_text, &krate) || depends_on(&manifest_text, &package.replace('-', "_"))
     {
-        if root.is_empty() || has_import(Path::new(&root)) {
+        if root.as_os_str().is_empty() || has_import(&root) {
             return uses;
         }
-        let message = match record(Path::new(&file.value()), &request.value()) {
+        let root = root.display();
+        let message = match record(&local(&file.value()), &request.value()) {
             Ok(()) => format!(
                 "{root} has no `import!` now to bring the Rust code `{krate}` holds, which rsfx plans for again on the next build. Fix: build again"
             ),
@@ -469,7 +487,7 @@ pub fn home_dependency(input: TokenStream) -> TokenStream {
         )
     } else {
         let line = format!("{}\t{name}", request.value());
-        match record(Path::new(&file.value()), &line) {
+        match record(&local(&file.value()), &line) {
             Ok(()) => format!(
                 "`{name}` has an importer rsfx has not planned for, which it does on the next build. Fix: build again"
             ),
