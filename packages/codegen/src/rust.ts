@@ -175,13 +175,15 @@ function cargoWorkspace(project: string): Workspace {
       return { root, target: members.target_directory, crates };
     }
   }
+  const started = Date.now();
   const metadata = cargo(["metadata", "--format-version", "1"], project) as Metadata;
   const crates = resolveCrates(metadata);
   const outside = metadata.packages
     .filter((pkg) => pkg.source === null && !inside.includes(pkg.manifest_path))
     .map((pkg) => pkg.manifest_path);
   // A file edited while cargo ran, or a lockfile it wrote, may not be what this answer came from.
-  if (entry() === shared) {
+  const edited = outside.some((file) => statSync(file).mtimeMs >= started);
+  if (entry() === shared && !edited) {
     writeShared(shared, {
       outside: outside.map((file) => relative(root, file)),
       outsideHash: hashOf(outside),
