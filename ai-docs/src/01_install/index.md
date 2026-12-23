@@ -12,7 +12,7 @@ contracts. Until the first release, [install from git](#using-rsfx-from-git).
 ```sh
 # In the crate that imports contracts.
 cargo add rsfx --features websocket
-# At the root of the JavaScript workspace. `effect` is its peer, at `~4.2.0`.
+# At the root of the JavaScript workspace. `effect` is its peer, at `~4.2.2`.
 pnpm add -D @rsfx/codegen --allow-build=esbuild
 ```
 

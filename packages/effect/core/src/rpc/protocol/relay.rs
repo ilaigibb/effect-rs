@@ -40,20 +40,19 @@ pub async fn relay(
             let messages = match decoded {
                 Ok(messages) => messages,
                 // Answer as the server would have, had the client reached it directly.
-                Err(DecodeError::MaxBufferSizeExceeded) => {
-                    let reason = DecodeError::MaxBufferSizeExceeded.to_string();
-                    let _ = client_writer
-                        .lock()
-                        .await
-                        .close(CloseEvent::new(1009, reason))
-                        .await;
-                    continue;
-                }
                 Err(error) => {
                     let defect = json!({ "_tag": "Defect", "defect": error.defect() });
                     let frame = client_parser.lock().unwrap().encode(&defect);
                     if let Some(frame) = frame {
                         let _ = client_writer.lock().await.write(Frame::Text(frame)).await;
+                    }
+                    if error == DecodeError::MaxBufferSizeExceeded {
+                        let event = CloseEvent::new(1009, error.to_string());
+                        let _ = client_writer.lock().await.close(event).await;
+                        // Closing with frames unread resets the connection, and the client
+                        // would miss the 1009.
+                        while let Some(Ok(_)) = frames.next().await {}
+                        break;
                     }
                     continue;
                 }

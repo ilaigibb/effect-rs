@@ -1,7 +1,7 @@
 //! The persistent JSON form of Effect's `SchemaRepresentation` documents
 //! (`SchemaRepresentation.toJsonMultiDocument` / `fromJsonMultiDocument`).
 //!
-//! These types serialize to exactly what Effect 4.2.0 writes and reads, so a document can cross
+//! These types serialize to exactly what Effect writes and reads, so a document can cross
 //! between the languages unchanged.
 
 use std::borrow::Cow;

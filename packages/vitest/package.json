@@ -27,16 +27,16 @@
     "test": "vp test run"
   },
   "devDependencies": {
-    "@effect/platform-node": "4.2.0",
-    "@effect/vitest": "4.2.0",
-    "effect": "4.2.0",
+    "@effect/platform-node": "4.2.2",
+    "@effect/vitest": "4.2.2",
+    "effect": "4.2.2",
     "esbuild": "0.28.2",
     "typescript": "7.0.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
     "vitest": "5.1.2"
   },
   "peerDependencies": {
-    "effect": "~4.2.0"
+    "effect": "~4.2.2"
   },
   "engines": {
     "node": ">=22.18"

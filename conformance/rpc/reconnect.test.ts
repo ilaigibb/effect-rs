@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Predicate, Schedule, Stream } from "effect";
 import { RpcClient, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
-import { describe, expect, it } from "vite-plus/test";
+import { beforeAll, describe, expect, it } from "vite-plus/test";
 import { ConformanceRpcs } from "./contract.ts";
 import { buildRust, rustExample, type SerializationName, startServer } from "./probe.ts";
 
@@ -26,15 +26,19 @@ const outcome = (exit: Exit.Exit<unknown, unknown>): Outcome => {
 };
 
 /**
- * A proxy to the server on `target`, on a port the first `restart` picks. `kill` refuses new connections and cuts the open
- * ones, as the server's death would; `restart` accepts again. Restarting a server process takes as
+ * A proxy to the server on `target`, on a port the first `restart` picks. `kill` refuses new
+ * connections and cuts the open ones, as the server's death would; `restart` accepts again.
+ * `garble` sends every open client a websocket text frame that is not JSON. Restarting a server process takes as
  * long as it takes, and a restart that lands on a retry decides how many failed opens each client
  * counts, which sets every later retry.
  */
 const proxy = (target: number) => {
   let port = 0;
   const sockets = new Set<NetSocket>();
+  const clients = new Set<NetSocket>();
   const server = createServer((socket) => {
+    clients.add(socket);
+    socket.once("close", () => clients.delete(socket));
     const upstream = connect(target, "127.0.0.1");
     for (const [one, other] of [
       [socket, upstream],
@@ -61,7 +65,12 @@ const proxy = (target: number) => {
     server.close();
     for (const socket of sockets) socket.destroy();
   };
-  return { restart, kill };
+  const garble = () => {
+    const text = Buffer.from("not json\n");
+    for (const client of clients)
+      client.write(Buffer.concat([Buffer.from([0x81, text.length]), text]));
+  };
+  return { restart, kill, garble };
 };
 
 interface RustLine {
@@ -206,8 +215,24 @@ const scenario = (serialization: SerializationName) =>
       yield* Effect.all([effectReconnected, Effect.promise(rustReconnected)], { concurrency: 2 });
       yield* echo(`${round}: reconnected`);
     }
+
+    // Nothing after a frame a client cannot decode can be trusted, so Effect reconnects.
+    const effectCall = yield* Effect.forkChild(Effect.exit(client.Wait({ key: "effect-bad" })));
+    const rustCall = rust.command("wait", { key: "rust-bad" });
+    yield* echo("before a bad frame");
+    link.garble();
+    yield* both(
+      "call in flight at a bad frame",
+      Effect.map(Fiber.join(effectCall), outcome),
+      () => rustCall.result,
+    );
+    yield* Effect.all([effectReconnected, Effect.promise(rustReconnected)], { concurrency: 2 });
+    yield* echo("after a bad frame");
     return steps;
   }).pipe(Effect.scoped);
+
+// Built inside the first test, a slow build would read as that test timing out.
+beforeAll(buildRust, 900_000);
 
 for (const serialization of ["ndjson", "jsonRpc"] as const) {
   describe(`reconnect, ${serialization}`, () => {
@@ -218,7 +243,8 @@ for (const serialization of ["ndjson", "jsonRpc"] as const) {
       );
       const seen = new Set(steps.map(({ effect }) => ("error" in effect ? effect.error : "ok")));
       expect(seen).toEqual(new Set(["ok", "closed", "open"]));
-      expect(steps.at(-1)?.effect).toEqual({ ok: { message: "2: reconnected" } });
+      expect(steps.at(-2)?.effect).toEqual({ error: "closed" });
+      expect(steps.at(-1)?.effect).toEqual({ ok: { message: "after a bad frame" } });
     }, 120_000);
   });
 }

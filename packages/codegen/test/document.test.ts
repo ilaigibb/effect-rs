@@ -43,6 +43,22 @@ describe("toExport", () => {
     ).toThrow("Fix: put `catchDecoding` after `withDecodingDefault`");
   });
 
+  // Effect 4.2.2 stopped filling a present `undefined` here, which Rust kept filling.
+  it("refuses a missing-key default on a schema that takes undefined, and only there", () => {
+    const withKey = <S extends Schema.Top>(schema: S, value: S["Encoded"]) =>
+      exportOf(
+        Schema.Struct({
+          a: schema.pipe(Schema.withDecodingDefaultKey(Effect.succeed(value))),
+        }),
+      );
+    for (const schema of [Schema.optional(Schema.String), Schema.UndefinedOr(Schema.String)])
+      expect(withKey(schema, "d")).toThrow("Fix: use `withDecodingDefault`, which fills both");
+    expect(withKey(Schema.String, "d")).not.toThrow();
+    expect(withKey(Schema.NullOr(Schema.String), null)).not.toThrow();
+    expect(withKey(Schema.Unknown, "d")).not.toThrow();
+    expect(withKey(Schema.Undefined, undefined)).not.toThrow();
+  });
+
   it("says a default or fallback that fails its schema's checks does so", () => {
     const Short = Schema.String.check(Schema.isMinLength(2));
     for (const schema of [

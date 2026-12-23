@@ -13,13 +13,13 @@
     "check": "rsfx-codegen rust && tsc -p ."
   },
   "dependencies": {
-    "@effect/platform-node": "4.2.0",
-    "@effect/vitest": "4.2.0",
+    "@effect/platform-node": "4.2.2",
+    "@effect/vitest": "4.2.2",
     "@rsfx/effect": "workspace:*",
     "@rsfx/platform-tauri": "workspace:*",
     "@rsfx/platform-tauri-sample": "workspace:*",
     "@rsfx/vitest": "workspace:*",
-    "effect": "4.2.0"
+    "effect": "4.2.2"
   },
   "devDependencies": {
     "@rsfx/codegen": "workspace:*",

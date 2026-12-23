@@ -26,6 +26,7 @@
   },
   "scripts": {
     "build": "node build.ts",
+    "check": "tsc -p .",
     "prepack": "node build.ts",
     "test": "vp test run"
   },
@@ -33,12 +34,14 @@
     "esbuild": "0.28.2"
   },
   "devDependencies": {
-    "effect": "4.2.0",
+    "@types/node": "26.6.11",
+    "effect": "4.2.2",
+    "typescript": "7.0.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.4.0",
     "vitest": "5.1.2"
   },
   "peerDependencies": {
-    "effect": "~4.2.0"
+    "effect": "~4.2.2"
   },
   "engines": {
     "node": ">=22.18"

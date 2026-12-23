@@ -17,16 +17,19 @@ CI ([`ci.yml`](../../.github/workflows/ci.yml)) runs these, and a change keeps t
 
 ```sh
 node scripts/version.ts
+node scripts/effect-version.ts
 node scripts/licenses.ts
 cargo fmt --check
+pnpm --filter @rsfx/codegen check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
+npx vp test run packages/codegen packages/effect packages/vitest
 cd conformance && npx vp test run && cd ..
 node conformance/rpc/diff.ts
 node conformance/http-api/probe.ts
 ```
 
-The conformance steps run real `effect@4.2.0` against rsfx. `diff.ts` and `probe.ts` print a count of known differences; that count only goes down.
+The conformance steps run real `effect@4.2.2` against rsfx. `diff.ts` and `probe.ts` print a count of known differences; that count only goes down.
 
 `cargo test` starts Effect servers with Node, so run `pnpm install` first.
 

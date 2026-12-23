@@ -3,7 +3,7 @@
 `@rsfx/vitest` runs a Rust program inside an Effect test, the way
 `@effect/vitest` runs Effect code, and hands real `effect/rpc` clients to it.
 Write the test as Effect's
-[Testing](https://github.com/Effect-TS/effect/blob/effect%404.2.0/LLMS.md#testing-effect-programs)
+[Testing](https://github.com/Effect-TS/effect/blob/effect%404.2.2/LLMS.md#testing-effect-programs)
 section shows.
 
 Install `@rsfx/vitest` beside `@rsfx/codegen`, at the same version. Give the

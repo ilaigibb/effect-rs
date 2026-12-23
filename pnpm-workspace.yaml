@@ -9,3 +9,9 @@ packages:
 enableGlobalVirtualStore: true
 allowBuilds:
   esbuild: true
+minimumReleaseAgeExclude:
+  - '@effect/platform-node-shared@4.2.2'
+  - '@effect/platform-node@4.2.2'
+  - '@effect/sql-sqlite-node@4.2.2'
+  - '@effect/vitest@4.2.2'
+  - effect@4.2.2

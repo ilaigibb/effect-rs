@@ -17,4 +17,4 @@ A failure the RPC has no typed error for is a defect: return
 `Err(Failure::die(...))`, as `Effect.die`. Prefer it to `rsfx::die`, which panics,
 and so ends the whole process under `panic = "abort"`. A panic is a defect too, and
 crosses as Effect's default handler sends a thrown error. Handle the TypeScript side as in
-[Error handling](https://github.com/Effect-TS/effect/blob/effect%404.2.0/LLMS.md#error-handling).
+[Error handling](https://github.com/Effect-TS/effect/blob/effect%404.2.2/LLMS.md#error-handling).

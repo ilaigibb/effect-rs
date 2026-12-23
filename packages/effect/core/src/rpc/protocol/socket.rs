@@ -133,11 +133,6 @@ async fn serve_socket_with_headers(
         async move {
             loop {
                 let outgoing = tokio::select! {
-                    _ = overflow.cancelled() => {
-                        let reason = DecodeError::MaxBufferSizeExceeded.to_string();
-                        let _ = writer.close(CloseEvent::new(1009, reason)).await;
-                        return;
-                    }
                     // Once reading stops nothing new is sent, so flush what is already queued.
                     _ = stop.cancelled() => outbox.try_recv().ok(),
                     outgoing = outbox.recv() => outgoing,
@@ -153,8 +148,13 @@ async fn serve_socket_with_headers(
                     return;
                 }
             }
-            // Effect's socket closes as "going away" when the server stops reading it.
-            let _ = writer.close(CloseEvent::new(1001, "")).await;
+            let event = if overflow.is_cancelled() {
+                CloseEvent::new(1009, DecodeError::MaxBufferSizeExceeded.to_string())
+            } else {
+                // Effect's socket closes as "going away" when the server stops reading it.
+                CloseEvent::new(1001, "")
+            };
+            let _ = writer.close(event).await;
         }
     });
     let mut reader = reader.text();
@@ -164,14 +164,15 @@ async fn serve_socket_with_headers(
             Ok(messages) => messages
                 .into_iter()
                 .try_for_each(|message| connection.receive(message)),
-            // Effect closes the socket but keeps reading it.
-            Err(DecodeError::MaxBufferSizeExceeded) => {
-                overflow.cancel();
-                ControlFlow::Continue(())
-            }
             Err(error) => {
                 connection.defect(error.defect());
-                ControlFlow::Continue(())
+                // Nothing after a frame past the limit can be framed, so Effect stops reading.
+                if error == DecodeError::MaxBufferSizeExceeded {
+                    overflow.cancel();
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
             }
         };
         if received.is_break() {
@@ -181,6 +182,10 @@ async fn serve_socket_with_headers(
     drop(connection);
     stop.cancel();
     let _ = write.await;
+    if overflow.is_cancelled() {
+        // Closing with frames unread resets the connection, and the client would miss the 1009.
+        while let Some(Ok(_)) = reader.next().await {}
+    }
 }
 
 /// Where a socket client's requests go: the open connection, or why there is none, as Effect's
@@ -402,7 +407,9 @@ impl ClientConnection {
     ) -> RpcClientError {
         let (reader, mut writer) = socket.split();
         let stop = CancellationToken::new();
+        let overflow = CancellationToken::new();
         let close = stop.clone();
+        let too_large = overflow.clone();
         tokio::spawn(async move {
             loop {
                 let frame = tokio::select! {
@@ -414,7 +421,12 @@ impl ClientConnection {
                     return;
                 }
             }
-            let _ = writer.close(CloseEvent::default()).await;
+            let event = if too_large.is_cancelled() {
+                CloseEvent::new(1009, "")
+            } else {
+                CloseEvent::default()
+            };
+            let _ = writer.close(event).await;
         });
         let _stop = stop.drop_guard();
         let mut parser = self.serialization.parser();
@@ -456,9 +468,14 @@ impl ClientConnection {
                         .into_iter()
                         .for_each(|message| self.dispatcher.dispatch(message));
                 }
-                Err(error) => self.dispatcher.fail_all_client(RpcClientError::Protocol {
-                    message: format!("Error decoding message: {error}"),
-                }),
+                // The rest of the stream cannot be framed, so Effect drops the connection.
+                Err(error) => {
+                    tracing::error!("Error decoding RPC message: {error}");
+                    if error == DecodeError::MaxBufferSizeExceeded {
+                        overflow.cancel();
+                    }
+                    return RpcClientError::Closed;
+                }
             }
         }
     }

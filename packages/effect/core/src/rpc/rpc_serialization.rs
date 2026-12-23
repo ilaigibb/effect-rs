@@ -72,7 +72,7 @@ pub enum DecodeError {
     /// Carries the defect Effect would answer with.
     Invalid(Value),
     /// An unfinished frame grew past [`MAX_BUFFER_SIZE`], as Effect's `MaxBufferSizeExceeded`.
-    /// A socket closes with 1009 rather than answering.
+    /// A socket answers with the defect, then closes with 1009.
     MaxBufferSizeExceeded,
 }
 
@@ -210,16 +210,25 @@ impl Parser {
         match self.serialization {
             RpcSerialization::Json => Some(stringify(message)),
             RpcSerialization::Ndjson => ndjson_lines(message),
-            RpcSerialization::JsonRpc => encode_json_rpc_response(message, many, &self.batches)
-                .map(|value| stringify(&value)),
-            RpcSerialization::NdJsonRpc => encode_json_rpc_response(message, many, &self.batches)
-                .and_then(|value| ndjson_lines(&value)),
+            RpcSerialization::JsonRpc => {
+                let mut frames = encode_json_rpc_frames(message, many, &self.batches);
+                match frames.len() {
+                    0 => None,
+                    1 => frames.pop().map(|frame| stringify(&frame)),
+                    _ => Some(stringify(&Value::Array(flatten(frames)))),
+                }
+            }
+            // A finished batch stays one line, so a peer reads it as the batch it sent.
+            RpcSerialization::NdJsonRpc => ndjson_lines(&Value::Array(encode_json_rpc_frames(
+                message,
+                many,
+                &self.batches,
+            ))),
         }
     }
 }
 
-/// Effect's ndjson encoder writes an array, such as a finished JSON-RPC batch, as one line per
-/// item.
+/// Effect's ndjson encoder writes an array as one line per item.
 fn ndjson_lines(message: &Value) -> Option<String> {
     match message {
         Value::Array(items) if items.is_empty() => None,
@@ -349,28 +358,26 @@ fn decode_json_rpc_message(decoded: Value) -> Value {
     json!({ "_tag": "Exit", "requestId": id, "exit": exit })
 }
 
-fn encode_json_rpc_response(message: &Value, many: bool, batches: &Batches) -> Option<Value> {
+/// `encodeJsonRpcFrames` from Effect: each frame is one message or a finished batch.
+fn encode_json_rpc_frames(message: &Value, many: bool, batches: &Batches) -> Vec<Value> {
     let Value::Array(items) = message else {
-        return encode_json_rpc_raw(message, batches);
+        return encode_json_rpc_raw(message, batches).into_iter().collect();
     };
     debug_assert!(many);
-    let encoded: Vec<Value> = items
+    items
         .iter()
         .filter_map(|item| encode_json_rpc_raw(item, batches))
-        .collect();
-    match encoded.len() {
-        0 => None,
-        1 => encoded.into_iter().next(),
-        _ => Some(Value::Array(
-            encoded
-                .into_iter()
-                .flat_map(|value| match value {
-                    Value::Array(items) => items,
-                    value => vec![value],
-                })
-                .collect(),
-        )),
-    }
+        .collect()
+}
+
+fn flatten(frames: Vec<Value>) -> Vec<Value> {
+    frames
+        .into_iter()
+        .flat_map(|frame| match frame {
+            Value::Array(items) => items,
+            frame => vec![frame],
+        })
+        .collect()
 }
 
 fn encode_json_rpc_raw(message: &Value, batches: &Batches) -> Option<Value> {
@@ -472,19 +479,14 @@ fn encode_json_rpc_message(message: &Value) -> Value {
                 Some("JsonRpcDecodeError") => Some((-32600, "Invalid Request")),
                 _ => None,
             };
-            match known {
-                Some((code, text)) => {
-                    out.insert("id".into(), Value::Null);
-                    out.insert("error".into(), json!({ "code": code, "message": text }));
-                }
+            let error = match known {
+                Some((code, text)) => json!({ "code": code, "message": text }),
                 None => {
-                    out.insert("id".into(), json!(-32603));
-                    out.insert(
-                        "error".into(),
-                        json!({ "_tag": "Defect", "code": 1, "message": "A defect occurred", "data": defect }),
-                    );
+                    json!({ "_tag": "Defect", "code": -32603, "message": "Internal error", "data": defect })
                 }
-            }
+            };
+            out.insert("id".into(), Value::Null);
+            out.insert("error".into(), error);
         }
         _ => {}
     }

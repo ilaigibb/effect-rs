@@ -12,7 +12,7 @@
   "dependencies": {
     "@rsfx/platform-tauri": "workspace:*",
     "@tauri-apps/api": "2.11.1",
-    "effect": "4.2.0"
+    "effect": "4.2.2"
   },
   "devDependencies": {
     "vite-plus": "1.9.0"

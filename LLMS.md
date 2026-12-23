@@ -11,7 +11,7 @@ cross; inside Rust you write plain `async` Rust with `Result` and `?`.
 
 This documentation covers only what rsfx adds. For writing Effect code itself
 (`Effect.gen`, `Schema`, services, errors, streams, RPC groups), read Effect's
-[`LLMS.md`](https://github.com/Effect-TS/effect/blob/effect%404.2.0/LLMS.md).
+[`LLMS.md`](https://github.com/Effect-TS/effect/blob/effect%404.2.2/LLMS.md).
 Everything it says about the TypeScript side holds unchanged when the other side
 is Rust.
 
@@ -32,7 +32,7 @@ contracts. Until the first release, [install from git](#using-rsfx-from-git).
 ```sh
 # In the crate that imports contracts.
 cargo add rsfx --features websocket
-# At the root of the JavaScript workspace. `effect` is its peer, at `~4.2.0`.
+# At the root of the JavaScript workspace. `effect` is its peer, at `~4.2.2`.
 pnpm add -D @rsfx/codegen --allow-build=esbuild
 ```
 
@@ -99,7 +99,7 @@ its own. Update both together with `cargo update -p rsfx` and
 
 A contract is an Effect `Schema` or `RpcGroup`, written once in TypeScript as
 Effect's LLMS.md teaches in
-[Defining schemas](https://github.com/Effect-TS/effect/blob/effect%404.2.0/LLMS.md#defining-schemas-and-domain-models).
+[Defining schemas](https://github.com/Effect-TS/effect/blob/effect%404.2.2/LLMS.md#defining-schemas-and-domain-models).
 Rust imports it with `import!`. Never write the Rust copy by hand: when the
 contract changes, every Rust use of it fails at compile time.
 
@@ -779,7 +779,7 @@ A failure the RPC has no typed error for is a defect: return
 `Err(Failure::die(...))`, as `Effect.die`. Prefer it to `rsfx::die`, which panics,
 and so ends the whole process under `panic = "abort"`. A panic is a defect too, and
 crosses as Effect's default handler sends a thrown error. Handle the TypeScript side as in
-[Error handling](https://github.com/Effect-TS/effect/blob/effect%404.2.0/LLMS.md#error-handling).
+[Error handling](https://github.com/Effect-TS/effect/blob/effect%404.2.2/LLMS.md#error-handling).
 
 ### A contract with middleware
 
@@ -1058,7 +1058,7 @@ that carries the Effect caller's `trace_id` and `span_id`, so spans opened in a
 handler nest under it, and an `RpcClient` call inside a handler continues the
 caller's trace. Each `rsfx::sql` statement is a span too. Export them with any
 `tracing` subscriber. For the TypeScript side, see Effect's
-[Observability](https://github.com/Effect-TS/effect/blob/effect%404.2.0/LLMS.md#observability).
+[Observability](https://github.com/Effect-TS/effect/blob/effect%404.2.2/LLMS.md#observability).
 
 ### One trace across both languages
 
@@ -1243,7 +1243,7 @@ async fn main() {
 `@rsfx/vitest` runs a Rust program inside an Effect test, the way
 `@effect/vitest` runs Effect code, and hands real `effect/rpc` clients to it.
 Write the test as Effect's
-[Testing](https://github.com/Effect-TS/effect/blob/effect%404.2.0/LLMS.md#testing-effect-programs)
+[Testing](https://github.com/Effect-TS/effect/blob/effect%404.2.2/LLMS.md#testing-effect-programs)
 section shows.
 
 Install `@rsfx/vitest` beside `@rsfx/codegen`, at the same version. Give the

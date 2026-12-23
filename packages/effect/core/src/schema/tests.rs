@@ -302,7 +302,7 @@ fn failed_checks_read_as_effect_reads_them() {
 #[test]
 fn javascript_values_decode_as_the_schema_itself_decodes_them() {
     let message = |error: schema::SchemaError| error.to_string();
-    // Expected texts from Effect 4.2.0's `Schema.decodeUnknown(schema)`.
+    // Expected texts from Effect's `Schema.decodeUnknown(schema)`.
     assert_eq!(
         message(schema::decode_js::<f64>(json!("yes")).unwrap_err()),
         "Expected number"

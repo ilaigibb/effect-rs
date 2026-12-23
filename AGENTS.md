@@ -76,7 +76,7 @@ Laid out like Effect's repo: everything under `packages/`, grouped by family (pr
 - `packages/sql/sqlite` - the crate `rsfx-sql-sqlite`, as `@effect/sql-sqlite-node`.
 - `packages/platform/tauri` - `@effect/platform-node`'s place for a Tauri window: the crate `rsfx-platform-tauri`, a Tauri plugin that serves the app's RPC group and Effect's platform services over Tauri's IPC, and `@rsfx/platform-tauri`, its TypeScript half. Its own Cargo workspace, with the sample app in `sample/`, so building rsfx never builds Tauri.
 - `ai-docs/` - the source of `LLMS.md`, as Effect's `ai-docs`: a section per feature, with `.rs` and `.ts` examples that compile.
-- `conformance/` - TypeScript. The tests against real `effect@4.2.0`.
+- `conformance/` - TypeScript. The tests against real `effect@4.2.2`.
 - `scripts/` - TypeScript run with plain `node`. Repo tooling, such as `ai-docgen.ts`, which writes `LLMS.md`.
 - `.repos/` - vendored read-only references: `effect`, `tokio`, and Rust's standard library. Look things up in `.repos/effect` (start at `LLMS.md`) before answering about Effect. Never edit or import from them (`vp run sync:repos` updates them; if sparse-checked-out, read via `git show origin/main:.repos/<path>`).
 
