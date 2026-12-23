@@ -49,7 +49,7 @@
  * await Effect.runPromise(program) // => ["User 1", "User 1", "User 1", 1]
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 import * as Cause from "../Cause.ts"
@@ -57,11 +57,13 @@ import * as Channel from "../Channel.ts"
 import * as Clock from "../Clock.ts"
 import * as Context from "../Context.ts"
 import * as Data from "../Data.ts"
+import * as Deferred from "../Deferred.ts"
 import * as Duration from "../Duration.ts"
 import * as Effect from "../Effect.ts"
 import * as Equal from "../Equal.ts"
 import * as Exit from "../Exit.ts"
 import * as Fiber from "../Fiber.ts"
+import { identity } from "../Function.ts"
 import * as Hash from "../Hash.ts"
 import * as Layer from "../Layer.ts"
 import * as Option from "../Option.ts"
@@ -87,7 +89,7 @@ import { holdsRedacted, redactAST } from "./internal/schemaRedact.ts"
 /**
  * Identifies a query: a class made by `Service`.
  *
- * @stability unstable
+ * @stability experimental
  * @category type IDs
  * @since 4.2.0
  */
@@ -96,11 +98,45 @@ export const TypeId: TypeId = "~effect/ui/Query"
 /**
  * Identifies a query: a class made by `Service`.
  *
- * @stability unstable
+ * @stability experimental
  * @category type IDs
  * @since 4.2.0
  */
 export type TypeId = "~effect/ui/Query"
+
+/**
+ * How long a Success remains fresh by age. The cache evaluates a function
+ * once per settled Success with the result and the query arguments.
+ *
+ * **Details**
+ *
+ * Zero means immediately stale and `"Infinity"` means fresh until invalidated.
+ * A thrown error or invalid duration is reported through `Problems` and
+ * makes the entry immediately stale. A failed prefetch has no Success to
+ * pass to the function and is immediately stale too.
+ *
+ * @stability experimental
+ * @category models
+ * @since 4.2.2
+ */
+export type StaleTime<Args, A, E> =
+  | Duration.Input
+  | ((success: AsyncResult.Success<A, E>, args: Args) => Duration.Input)
+
+/**
+ * The options that stop a query from refetching on a host signal. The
+ * `UiRpc` and `UiHttpApi` services take them as a query does.
+ *
+ * @stability experimental
+ * @category models
+ * @since 4.2.2
+ */
+export interface HostRefetchOptions {
+  /** Refetch stale watched entries when the host becomes visible. Defaults to `true`. */
+  readonly refetchOnVisibility?: boolean | undefined
+  /** Refetch stale watched entries when the host comes online. Defaults to `true`. */
+  readonly refetchOnConnectivity?: boolean | undefined
+}
 
 /**
  * How often a watched entry refetches: a duration, or a function of the last
@@ -113,7 +149,7 @@ export type TypeId = "~effect/ui/Query"
  * spelt as a Duration string such as `"500 millis"`: a bare number under 1000
  * is rejected, since `refetchInterval: 5` is a 5 ms poll written by mistake.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -128,7 +164,7 @@ export type RefetchInterval<Args, A, E> =
  * What every query has in common: its name, and the types of its arguments,
  * its result and its error.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -139,7 +175,7 @@ export interface Query<in out Args, in out A, in out E> {
 /**
  * Helper types for `Query`.
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 export declare namespace Query {
@@ -162,34 +198,47 @@ export declare namespace Query {
    * @since 4.2.0
    */
   export type Any = Query<any, any, any> | Query<any, any, never>
-
-  /**
-   * The arguments of a query.
-   *
-   * @category utility types
-   * @since 4.2.0
-   */
-  export type Args<R> = R extends Query<infer Args, infer _A, infer _E> ? Args
-    : never
-
-  /**
-   * The result of a query.
-   *
-   * @category utility types
-   * @since 4.2.0
-   */
-  export type Success<R> = R extends Query<infer _Args, infer A, infer _E> ? A
-    : never
-
-  /**
-   * The error of a query.
-   *
-   * @category utility types
-   * @since 4.2.0
-   */
-  export type Error<R> = R extends Query<infer _Args, infer _A, infer E> ? E
-    : never
 }
+
+/**
+ * The arguments of a query.
+ *
+ * @stability experimental
+ * @category utility types
+ * @since 4.2.0
+ */
+export type Args<R> = R extends Query<infer Args, infer _A, infer _E> ? Args
+  : never
+
+/**
+ * The success value of a query.
+ *
+ * @stability experimental
+ * @category utility types
+ * @since 4.2.0
+ */
+export type Success<R> = R extends Query<infer _Args, infer A, infer _E> ? A
+  : never
+
+/**
+ * The error of a query.
+ *
+ * @stability experimental
+ * @category utility types
+ * @since 4.2.0
+ */
+export type Error<R> = R extends Query<infer _Args, infer _A, infer E> ? E
+  : never
+
+/**
+ * The `AsyncResult` read by `peek` or emitted by `changes`. For infinite queries,
+ * the success value is a page array; components use `Component.InfiniteData<R>`.
+ *
+ * @stability experimental
+ * @category utility types
+ * @since 4.2.0
+ */
+export type Result<R> = AsyncResult.AsyncResult<Success<R>, Error<R>>
 
 /**
  * A query class, as returned by `Service`.
@@ -199,7 +248,7 @@ export declare namespace Query {
  * A `Context.Service` holding the query's fetcher. Attach one with `toLayer`;
  * static methods look up the cache and require the query when they may fetch.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -331,7 +380,7 @@ export interface Service<
 /**
  * Helper types for `Service`.
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 export declare namespace Service {
@@ -372,10 +421,13 @@ export declare namespace Service {
  * - `args` is a fields record or any Schema, none when omitted. The cache
  *   derives an entry's key from the encoded arguments.
  * - `success` is required. `error` defaults to `Schema.Never`.
- * - `staleTime` is required. Zero means always stale and `"Infinity"` means
- *   never stale by age. A stale entry is still served at once; it refetches
- *   when its first watcher arrives, on `get` or `prefetch`, on a host edge,
- *   on its interval, or when it's invalidated.
+ * - `staleTime` is a duration or a function of the last Success and the
+ *   arguments. Zero means always stale and `"Infinity"` means never stale
+ *   by age. A stale entry is served at once and refetches on first watch,
+ *   `get`, `prefetch`, invalidation, its interval or a host signal.
+ * - `refetchOnVisibility` and `refetchOnConnectivity` default to `true`.
+ *   Once visible and online, a stale watched entry refetches if either
+ *   signal rose with refetching enabled. A due poll always runs.
  * - `idleTimeToLive` is how long an entry nothing watches stays in the cache.
  *   It overrides the cache's default of 5 minutes.
  * - `refetchInterval` polls an entry while it's watched.
@@ -387,6 +439,11 @@ export declare namespace Service {
  *   entry invalidates on matching publications when `Reactivity.Reactivity`
  *   is in context. Pick either `reactivityKeys` or Command `invalidates` per
  *   query.
+ * - `server: false` keeps the query out of server renders: watchers see
+ *   `Initial` without delaying the render, `get`, `loadMore` and
+ *   `changes` are interrupted, and the client fetches after hydration. Use
+ *   it for reads with side effects, of device state, or not needed in the
+ *   first HTML.
  *
  * `toLayer` takes a fetcher function or an Effect that builds one once per
  * Layer build. Retries go inside the fetcher (`Effect.retry`); the cache never
@@ -397,7 +454,7 @@ export declare namespace Service {
  *
  * **Gotchas**
  *
- * - The definition throws on a negative `staleTime` or `idleTimeToLive`, and
+ * - The definition throws on a negative constant `staleTime` or `idleTimeToLive`, and
  *   on a constant `refetchInterval` that is zero, negative or a bare number
  *   under 1000.
  * - Calling a query throws when its arguments don't encode, or encode to
@@ -465,7 +522,7 @@ export declare namespace Service {
  * await Effect.runPromise(GetUserName.get({ id: "1" }).pipe(Effect.provide(layer))) // => "user-1"
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */
@@ -479,12 +536,13 @@ export const Service: <Self>() => <
 >(
   name: Name,
   options:
+    & HostRefetchOptions
     & NoInfer<Given<"args", Args, {}> & Given<"error", Error, Schema.Never>>
     & {
       readonly args?: Args | undefined
       readonly success: Success
       readonly error?: Error | undefined
-      readonly staleTime: Duration.Input
+      readonly staleTime: StaleTime<Service.ArgsSchema<Args>["Type"], Success["Type"], Error["Type"]>
       readonly idleTimeToLive?: Duration.Input | undefined
       readonly refetchInterval?:
         | RefetchInterval<
@@ -498,6 +556,7 @@ export const Service: <Self>() => <
       readonly reactivityKeys?:
         | ((args: Service.ArgsSchema<Args>["Type"]) => Reactivity.KeysInput)
         | undefined
+      readonly server?: boolean | undefined
     }
 ) => Service<
   Self,
@@ -508,16 +567,17 @@ export const Service: <Self>() => <
 > = (): any =>
 (
   name: string,
-  options: {
+  options: HostRefetchOptions & {
     readonly args?: Schema.Top | Schema.Struct.Fields | undefined
     readonly success: Schema.Top
     readonly error?: Schema.Top | undefined
-    readonly staleTime: Duration.Input
+    readonly staleTime: StaleTime<any, any, any>
     readonly idleTimeToLive?: Duration.Input | undefined
     readonly refetchInterval?: RefetchInterval<any, any, any> | undefined
     readonly tags?: ReadonlyArray<Tag> | undefined
     readonly persist?: boolean | undefined
     readonly reactivityKeys?: ((args: any) => Reactivity.KeysInput) | undefined
+    readonly server?: boolean | undefined
   }
 ): any => {
   const def = makeDef(name, options)
@@ -574,17 +634,14 @@ const queryClass = (def: QueryDef) => {
       )
     }
     static prefetch(args: unknown) {
-      return withCache((cache, context) => Effect.sync(() => cache.prefetch(def, args, fetcherOf(context, Base))))
-    }
-    static invalidate(args?: unknown) {
       return withCache((cache, context) =>
         Effect.sync(() => {
-          const span = Context.getOrUndefined(context, Tracer.ParentSpan)
-          cache.invalidate([
-            args === undefined ? QueryService : entryTarget(QueryService, args)
-          ], { byHand: true, parent: span && queryCore.spanContextOf(span) })
+          cache.prefetch(def, args, fetcherOf(context, Base))
         })
       )
+    }
+    static invalidate(args?: unknown) {
+      return Cache.use((cache) => cache.invalidate(args === undefined ? QueryService : entryTarget(QueryService, args)))
     }
     static changes(args: unknown) {
       return Stream.fromChannel(
@@ -592,6 +649,8 @@ const queryClass = (def: QueryDef) => {
           Effect.uninterruptible(
             withCache((cache, context) =>
               Effect.suspend(() => {
+                // Its first value would never come.
+                if (cache.offServer(def)) return Effect.interrupt
                 type Item = AsyncResult.AsyncResult<any, any>
                 const pending: Array<Item> = []
                 let failed: Cause.Cause<any> | undefined
@@ -704,7 +763,7 @@ const fetcherOf = (
 /**
  * Identifies an infinite query: a class made by `InfiniteService`.
  *
- * @stability unstable
+ * @stability experimental
  * @category type IDs
  * @since 4.2.0
  */
@@ -713,7 +772,7 @@ export const InfiniteTypeId: InfiniteTypeId = "~effect/ui/Query/Infinite"
 /**
  * Identifies an infinite query: a class made by `InfiniteService`.
  *
- * @stability unstable
+ * @stability experimental
  * @category type IDs
  * @since 4.2.0
  */
@@ -724,7 +783,7 @@ export type InfiniteTypeId = "~effect/ui/Query/Infinite"
  * array. Its result is the page array, so `peek`, `changes` and `get`
  * return the pages, and a patch maps them one page at a time.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -737,7 +796,7 @@ export interface InfiniteQuery<in out Args, in out Page, in out Item, in out E>
 /**
  * Helper types for `InfiniteQuery`.
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 export declare namespace InfiniteQuery {
@@ -792,7 +851,7 @@ export declare namespace InfiniteQuery {
  *   The next load more, or the next refetch from page 1, clears it, and so
  *   does the last watcher leaving.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -806,7 +865,7 @@ export type More<E> =
  * What an infinite query's `loadMore` resolves with: every page held once the
  * load ended, and whether there is a next one.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -825,7 +884,7 @@ export interface LoadedMore<Page> {
  * The fetcher returns one page; `get` returns the page array. It has the
  * statics of a query, except `set`, and adds `loadMore`, `reset` and `items`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -973,9 +1032,10 @@ export interface InfiniteService<
  *   list has ended. It must be pure. The cursor is never stored.
  * - Attach the fetcher with `toLayer`; it takes `(args, cursor)`, with `None`
  *   for the first page.
- * - The other options are a query's. `staleTime` counts from the end of the
- *   last load that started at the first page: loading more changes no
- *   timestamp.
+ * - The other options are a query's. A `staleTime` function receives the
+ *   Success holding all pages and the arguments. Freshness counts from the
+ *   last load that started at the first page. Appending a page keeps that
+ *   timestamp and duration.
  *
  * One entry holds every page of one list, and one load runs per list. A
  * refetch loads the pages again from the first one, in sequence, as many as
@@ -1045,7 +1105,7 @@ export interface InfiniteService<
  * await Effect.runPromise(program) // => [["message 0", "message 1"], true]
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */
@@ -1061,6 +1121,7 @@ export const InfiniteService: <Self>() => <
 >(
   name: Name,
   options:
+    & HostRefetchOptions
     & NoInfer<Given<"args", Args, {}> & Given<"error", Error, Schema.Never>>
     & {
       readonly args?: Args | undefined
@@ -1073,7 +1134,7 @@ export const InfiniteService: <Self>() => <
         lastPage: PageSchema["Type"],
         allPages: readonly [PageSchema["Type"], ...Array<PageSchema["Type"]>]
       ) => Option.Option<CursorSchema["Type"]>
-      readonly staleTime: Duration.Input
+      readonly staleTime: StaleTime<Service.ArgsSchema<Args>["Type"], ReadonlyArray<PageSchema["Type"]>, Error["Type"]>
       readonly idleTimeToLive?: Duration.Input | undefined
       readonly refetchInterval?:
         | RefetchInterval<
@@ -1087,6 +1148,7 @@ export const InfiniteService: <Self>() => <
       readonly reactivityKeys?:
         | ((args: Service.ArgsSchema<Args>["Type"]) => Reactivity.KeysInput)
         | undefined
+      readonly server?: boolean | undefined
     }
 ) => InfiniteService<
   Self,
@@ -1099,7 +1161,7 @@ export const InfiniteService: <Self>() => <
 > = (): any =>
 (
   name: string,
-  options: {
+  options: HostRefetchOptions & {
     readonly args?: Schema.Top | Schema.Struct.Fields | undefined
     readonly page: Schema.Top
     readonly items: (page: any) => ReadonlyArray<any>
@@ -1107,12 +1169,13 @@ export const InfiniteService: <Self>() => <
     readonly error?: Schema.Top | undefined
     readonly cursor: Schema.Top
     readonly next: (lastPage: any, allPages: any) => Option.Option<any>
-    readonly staleTime: Duration.Input
+    readonly staleTime: StaleTime<any, any, any>
     readonly idleTimeToLive?: Duration.Input | undefined
     readonly refetchInterval?: RefetchInterval<any, any, any> | undefined
     readonly tags?: ReadonlyArray<Tag> | undefined
     readonly persist?: boolean | undefined
     readonly reactivityKeys?: ((args: any) => Reactivity.KeysInput) | undefined
+    readonly server?: boolean | undefined
   }
 ): any => {
   const def = makeDef(
@@ -1196,7 +1259,7 @@ export const infiniteItems = (
  * has the statics of a query except `set`, since the stream is the entry's
  * only writer.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -1314,10 +1377,12 @@ export interface StreamService<
  * - Watchers see changes, as for any query: an element equal to the stored
  *   value is stored but not emitted.
  * - An entry is fresh while its stream is open, and stale otherwise.
+ *   `refetchOnVisibility` and `refetchOnConnectivity` control whether a
+ *   watched stream that ended or failed reopens on those signals.
  * - The stream stays open while the entry exists: it closes when the entry
  *   is collected, `idleTimeToLive` after it was last watched or asked for.
  * - `invalidate` closes the stream, waits for its cleanup, and a watched
- *   entry opens a new one.
+ *   entry or one with a waiting `get` opens a new one.
  * - `reactivityKeys` has the same effect as calling `invalidate(args)` when a
  *   matching key is published. Use it for changes the stream can't observe
  *   (such as a session or filter change); to rerun a read on publication
@@ -1325,11 +1390,15 @@ export interface StreamService<
  *   `reactivityKeys`.
  * - A typed failure is stored over the last value and closes the stream.
  *   It reopens when the entry is requested again.
+ * - A stream that retries its own transport can run `reconnecting` when the
+ *   connection drops. Watchers keep the last value with `waiting: true`;
+ *   the next element clears `waiting`.
  * - Completion keeps the last value. The stream reopens when the entry is
  *   requested again, or immediately if the entry is watched and has a patch.
  * - A stream that ends before its first element is a defect.
  * - A server render stores the first element and closes the stream. The
- *   client opens it once the fetch-free window closes.
+ *   client opens it once the fetch-free window closes. With `server: false`,
+ *   only the client opens it.
  * - A stream that reads `Other.changes(args)` follows that entry's server
  *   value. A `get` in a `Service` fetcher reads it once.
  *
@@ -1389,7 +1458,7 @@ export interface StreamService<
  * await Effect.runPromise(program) // => ["Draft", "Final"]
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */
@@ -1403,6 +1472,7 @@ export const StreamService: <Self>() => <
 >(
   name: Name,
   options:
+    & HostRefetchOptions
     & NoInfer<Given<"args", Args, {}> & Given<"error", Error, Schema.Never>>
     & {
       readonly args?: Args | undefined
@@ -1414,6 +1484,7 @@ export const StreamService: <Self>() => <
       readonly reactivityKeys?:
         | ((args: Service.ArgsSchema<Args>["Type"]) => Reactivity.KeysInput)
         | undefined
+      readonly server?: boolean | undefined
       readonly staleTime?: never
       readonly refetchInterval?: never
     }
@@ -1426,7 +1497,7 @@ export const StreamService: <Self>() => <
 > = (): any =>
 (
   name: string,
-  options: {
+  options: HostRefetchOptions & {
     readonly args?: Schema.Top | Schema.Struct.Fields | undefined
     readonly success: Schema.Top
     readonly error?: Schema.Top | undefined
@@ -1434,6 +1505,7 @@ export const StreamService: <Self>() => <
     readonly tags?: ReadonlyArray<Tag> | undefined
     readonly persist?: boolean | undefined
     readonly reactivityKeys?: ((args: any) => Reactivity.KeysInput) | undefined
+    readonly server?: boolean | undefined
   }
 ): any =>
   queryClass(makeDef(
@@ -1445,10 +1517,69 @@ export const StreamService: <Self>() => <
   ))
 
 /**
+ * Marks the running stream query's entry as reconnecting. Watchers keep the
+ * last value with `waiting: true` until the next element or the stream ends.
+ *
+ * **When to use**
+ *
+ * Use when a `StreamService` stream function retries its own transport and
+ * its connection drops, so the last value may be out of date. This effect
+ * marks the entry; the stream function handles retries.
+ *
+ * **Details**
+ *
+ * - A `get` waits for the next element, which clears `waiting`.
+ * - The stream counts as open throughout: a patch alone doesn't reopen it,
+ *   `invalidate` restarts it, and an entry no one watches is collected after
+ *   `idleTimeToLive`.
+ * - A typed failure is stored over the last value and closes the stream, as
+ *   usual. Completion clears `waiting` and returns the last value to waiting
+ *   `get` callers.
+ * - It does nothing before the first element, in a `get` that calls the
+ *   stream function for its callers alone, and in a server render.
+ *
+ * **Gotchas**
+ *
+ * - It must run on the stream's own fibers. Called anywhere else, such as from
+ *   a connection shared through a layer, it does nothing.
+ * - While the stream stays open, only an element clears `waiting`. A source
+ *   that resumes from a cursor without new data should emit its current value.
+ *
+ * **Example** (Retry a note subscription every second)
+ *
+ * ```ts
+ * import { Schedule, Schema, Stream } from "effect"
+ * import { Query } from "effect/ui"
+ *
+ * class GetNote extends Query.StreamService<GetNote>()("notes/GetNote", {
+ *   args: { id: Schema.String },
+ *   success: Note
+ * }) {
+ *   static readonly layer = this.toLayer(({ id }) =>
+ *     client.watchNote({ id }).pipe(
+ *       Stream.tapError(() => Query.reconnecting),
+ *       Stream.retry(Schedule.spaced("1 second")),
+ *       // The schedule never ends, so the error never gets here.
+ *       Stream.orDie
+ *     )
+ *   )
+ * }
+ * ```
+ *
+ * @stability experimental
+ * @category utils
+ * @since 4.2.0
+ */
+export const reconnecting: Effect.Effect<void> = Effect.contextWith((context) => {
+  Context.get(context, Reconnect)()
+  return Effect.void
+})
+
+/**
  * A declared invalidation tag. A tag is a plain name, so two
  * `Query.Tag("users")` calls are one tag.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -1465,7 +1596,7 @@ export interface Tag {
  * Use to invalidate several queries together, such as everything that shows a
  * user, without naming each query where the invalidation happens.
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */
@@ -1474,24 +1605,49 @@ export const Tag = (name: string): Tag => ({ _tag: "Tag", name })
 /**
  * One entry of a query, as an invalidation target. Built by a query's `entry`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
 export interface EntryTarget<R extends Query.Any = Query.Any> {
   readonly _tag: "Entry"
   readonly query: R
-  readonly args: Query.Args<R>
+  readonly args: Args<R>
 }
 
 /**
  * What a run invalidates: a whole query, one entry or a tag.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
 export type Target = Query.Any | EntryTarget | Tag
+
+/**
+ * Invalidates whole queries, single entries or every query listing a `Tag`
+ * in the `Query.Cache` of the calling Effect.
+ *
+ * **When to use**
+ *
+ * Use when no Command declares the change, such as after a server push, or
+ * to invalidate a `Tag` without importing the queries that list it.
+ *
+ * **Details**
+ *
+ * A watched entry that is hit refetches at once, a fetch in flight is
+ * restarted, and any other entry refetches the next time it's asked for. An
+ * entry hit by several targets is invalidated once. On a per-request server
+ * cache it does nothing and reports `InvalidateIgnored`.
+ *
+ * @see {@link Cache} for invalidating from a service without requiring `Query.Cache`
+ *
+ * @stability experimental
+ * @category utils
+ * @since 4.2.2
+ */
+export const invalidate = (...targets: ReadonlyArray<Target>): Effect.Effect<void, never, Cache> =>
+  Cache.use((cache) => cache.invalidate(...targets))
 
 /**
  * An optimistic patch, built by a query's `patch` or `patchAll`. It is a
@@ -1505,7 +1661,7 @@ export type Target = Query.Any | EntryTarget | Tag
  * stream sends an element. A failure, an interrupt or a defect drops it at
  * once.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -1513,31 +1669,31 @@ export type Patch<R extends Query.Any = Query.Any> =
   | {
     readonly _tag: "Patch"
     readonly query: R
-    readonly args: Query.Args<R>
-    readonly patch: (value: Query.Success<R>) => Query.Success<R>
+    readonly args: Args<R>
+    readonly patch: (value: Success<R>) => Success<R>
   }
   | {
     readonly _tag: "PatchAll"
     readonly query: R
     readonly patch: (
-      value: Query.Success<R>,
-      args: Query.Args<R>
-    ) => Query.Success<R>
+      value: Success<R>,
+      args: Args<R>
+    ) => Success<R>
   }
 
 /**
  * A write of a run's result into one entry, built by a query's `set`. A
  * Command's `writes` is the only place one is used.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
 export interface Write<R extends Query.Any = Query.Any> {
   readonly _tag: "Set"
   readonly query: R
-  readonly args: Query.Args<R>
-  readonly value: Query.Success<R>
+  readonly args: Args<R>
+  readonly value: Success<R>
 }
 
 /**
@@ -1567,20 +1723,20 @@ export interface Write<R extends Query.Any = Query.Any> {
  * Query.applyPatches(patches, GetCount, { id: "b" }, 1) // => 1
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category utils
  * @since 4.2.0
  */
 export const applyPatches = <R extends Query.Any>(
   patches: ReadonlyArray<Patch>,
   query: R,
-  args: Query.Args<R>,
-  value: Query.Success<R>
-): Query.Success<R> => {
+  args: Args<R>,
+  value: Success<R>
+): Success<R> => {
   const def = defOf(query)
   const argsKey = def.argsKey(args)
   for (const patch of patches) {
-    value = applyPatch(patch, def.name, argsKey, args, value) as Query.Success<
+    value = applyPatch(patch, def.name, argsKey, args, value) as Success<
       R
     >
   }
@@ -1622,7 +1778,7 @@ export const applyPatches = <R extends Query.Any>(
  * Query.invalidatesEntry({ invalidates: [GetUser.entry({ id: "1" })] }, GetUser, { id: "2" }) // => false
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category utils
  * @since 4.2.0
  */
@@ -1632,7 +1788,7 @@ export const invalidatesEntry = <R extends Query.Any>(
     readonly optimistic?: ReadonlyArray<Patch> | undefined
   },
   query: R,
-  args: Query.Args<R>
+  args: Args<R>
 ): boolean => {
   const def = defOf(query)
   return targetsHit(
@@ -1660,10 +1816,11 @@ export const invalidatesEntry = <R extends Query.Any>(
  * - `invalidation`: an invalidation hit a watched entry.
  * - `loadMore`: an infinite query's `loadMore`.
  * - `reset`: an infinite query's `reset` hit a watched list.
+ * - `reconnect`: a stream query's open stream called `reconnecting`.
  *
  * It is also the `trigger` attribute of the fetch's span.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -1677,12 +1834,13 @@ export type Trigger =
   | "invalidation"
   | "loadMore"
   | "reset"
+  | "reconnect"
 
 /**
  * A boolean a host reports, with a synchronous getter and a listener. It is
  * state, not a pulse: the cache reads the level as well as its edges.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -1699,12 +1857,13 @@ export interface Signal {
  *
  * **Details**
  *
- * When it goes from false to true, and `Connectivity` is true as well, the
- * cache refetches every watched entry that is stale or whose interval elapsed
- * meanwhile. While it's false, intervals don't fire. The cache reads it once,
- * when it's built. A custom host can provide it with `makeSignal`.
+ * Becoming visible refetches stale watched entries unless the query sets
+ * `refetchOnVisibility: false`. The cache waits until the host is also
+ * online. Intervals pause while hidden and any due polls run on return.
+ * The cache reads the signal once, when it's built. A custom host can
+ * provide it with `makeSignal`.
  *
- * @stability unstable
+ * @stability experimental
  * @category references
  * @since 4.2.0
  */
@@ -1716,14 +1875,13 @@ export const Visibility: Context.Reference<Signal> = queryCore.Visibility
  *
  * **Details**
  *
- * When it goes from false to true, and `Visibility` is true as well, the cache
- * refetches every watched entry that is stale or whose interval elapsed
- * meanwhile. While it's false, intervals don't fire. Being offline never
- * blocks a fetch: the fetcher fails, and the reconnect refetches. The cache
- * reads it once, when it's built. A custom host can provide it with
- * `makeSignal`.
+ * Coming online refetches stale watched entries unless the query sets
+ * `refetchOnConnectivity: false`. The cache waits until the host is also
+ * visible. Intervals pause while offline and any due polls run on return.
+ * Being offline never blocks an explicit fetch. The cache reads the signal
+ * once, when it's built. A custom host can provide it with `makeSignal`.
  *
- * @stability unstable
+ * @stability experimental
  * @category references
  * @since 4.2.0
  */
@@ -1734,7 +1892,7 @@ export const Connectivity: Context.Reference<Signal> = queryCore.Connectivity
  * definition wins: it pins the Schemas, the stale and idle times, the interval
  * and the tags.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -1744,10 +1902,25 @@ export class DuplicateName extends Data.TaggedClass("DuplicateName")<{
 }> {}
 
 /**
+ * A `staleTime` function threw, or returned a negative or invalid duration.
+ * The entry is immediately stale. `error` says which.
+ *
+ * @stability experimental
+ * @category problems
+ * @since 4.2.2
+ */
+export class StaleTimeInvalid extends Data.TaggedClass("StaleTimeInvalid")<{
+  readonly message: string
+  readonly query: string
+  readonly logKey: string
+  readonly error: unknown
+}> {}
+
+/**
  * A function-form `refetchInterval` threw. The entry has no interval until
  * its next settle. `error` is what was thrown.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -1762,7 +1935,7 @@ export class IntervalThrew extends Data.TaggedClass("IntervalThrew")<{
  * A function-form `refetchInterval` returned zero, a negative, or a bare
  * number under 1000. The entry has no interval until its next settle.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -1776,7 +1949,7 @@ export class IntervalInvalid extends Data.TaggedClass("IntervalInvalid")<{
  * One entry's fetch was restarted 10 times in a row with no settle between.
  * Nothing changes; it's reported once per streak.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -1791,7 +1964,7 @@ export class FetchRestarted extends Data.TaggedClass("FetchRestarted")<{
  * equal to one the walk already used. Nothing changes; it's reported once per
  * walk.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -1805,7 +1978,7 @@ export class PageRepeated extends Data.TaggedClass("PageRepeated")<{
  * A page of a list holds two items with one `key`. The first survives in
  * `items`. A duplicate across two pages is left out without a report.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -1819,7 +1992,7 @@ export class DuplicateKeyInPage extends Data.TaggedClass("DuplicateKeyInPage")<{
  * A patch made a value the query's `success` Schema rejects, the first time it
  * was applied. The value is used as is.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -1856,7 +2029,7 @@ export class PatchInvalid extends Data.TaggedClass("PatchInvalid")<{
  * give the query a `success` Schema that encodes the value. A value the Schema
  * can't encode is not checked.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -1871,7 +2044,7 @@ export class PatchMutated extends Data.TaggedClass("PatchMutated")<{
  * A run wrote an entry that existed when it started and that neither its
  * `invalidates` nor a patch covers. The write applies.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -1886,7 +2059,7 @@ export class UncoveredWrite extends Data.TaggedClass("UncoveredWrite")<{
  * A query's own `invalidate` was called on a per-request server cache, where
  * an entry settles once. Nothing changes.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -1899,7 +2072,7 @@ export class InvalidateIgnored extends Data.TaggedClass("InvalidateIgnored")<{
  * An entry failed to encode when the server cache was serialised. It is left
  * out, and the client fetches it.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -1913,7 +2086,7 @@ export class EncodeFailed extends Data.TaggedClass("EncodeFailed")<{
  * The serialised cache the client hydrates from isn't the expected shape. It
  * is ignored whole.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -1926,7 +2099,7 @@ export class HydrationMalformed extends Data.TaggedClass("HydrationMalformed")<{
  * registered. The entry is cold. `logKey` is there only when the arguments
  * decoded.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -1942,7 +2115,7 @@ export class HydrationDecodeFailed extends Data.TaggedClass("HydrationDecodeFail
  * A query declared `reactivityKeys` in a cache built without
  * `Reactivity.Reactivity`. Reported once per query; nothing registers.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -1960,12 +2133,13 @@ export class ReactivityMissing extends Data.TaggedClass("ReactivityMissing")<{
  * built with every `Schema.Redacted` argument redacted. It never carries a
  * value or the key itself.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
 export type Problem =
   | DuplicateName
+  | StaleTimeInvalid
   | IntervalThrew
   | IntervalInvalid
   | FetchRestarted
@@ -1983,7 +2157,7 @@ export type Problem =
 /**
  * Helper types for `Problem`.
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 export declare namespace Problem {
@@ -2014,7 +2188,7 @@ export declare namespace Problem {
  * Every check runs in every build. The cache reads the sink once, when it's
  * built, and swallows anything the sink throws.
  *
- * @stability unstable
+ * @stability experimental
  * @category references
  * @since 4.2.0
  */
@@ -2023,12 +2197,50 @@ export const Problems: Context.Reference<(problem: Problem.Any) => void> = query
 /**
  * The cache service used by queries.
  *
- * @stability unstable
+ * **Details**
+ *
+ * `invalidate` works as `Query.invalidate` on this cache, so a service that
+ * captures the cache in its Layer can invalidate without requiring it.
+ *
+ * **Gotchas**
+ *
+ * A Layer captures the cache in context where it's built. A service listed
+ * beside `Query.layer()` in `Component.provide` gets the cache above it;
+ * build it with `Layer.provideMerge(Query.layer())` to get the new one.
+ *
+ * **Example** (Invalidating a tag from a service)
+ *
+ * ```ts
+ * import { Context, Effect, Layer } from "effect"
+ * import { Query } from "effect/ui"
+ *
+ * const Artifacts = Query.Tag("artifacts")
+ *
+ * class History extends Context.Service<History, {
+ *   readonly artifactsChanged: Effect.Effect<void>
+ * }>()("app/History") {
+ *   static readonly layer = Layer.effect(
+ *     History,
+ *     Effect.gen(function*() {
+ *       const cache = yield* Query.Cache
+ *       return { artifactsChanged: cache.invalidate(Artifacts) }
+ *     })
+ *   )
+ * }
+ * ```
+ *
+ * @stability experimental
  * @category services
  * @since 4.2.0
  */
 export class Cache extends Context.Service<Cache, {
   readonly "~effect/ui/Query/Cache": "~effect/ui/Query/Cache"
+  /**
+   * Invalidates targets in this cache, as `Query.invalidate` does.
+   *
+   * @since 4.2.2
+   */
+  readonly invalidate: (...targets: ReadonlyArray<Target>) => Effect.Effect<void>
 }>()("effect/ui/Query/Cache") {}
 
 /**
@@ -2053,7 +2265,7 @@ export class Cache extends Context.Service<Cache, {
  *
  * Throws on a negative `idleTimeToLive`.
  *
- * @stability unstable
+ * @stability experimental
  * @category layers
  * @since 4.2.0
  */
@@ -2428,7 +2640,7 @@ const argsEncoder = (ast: SchemaAST.AST): (args: unknown) => unknown => {
 /**
  * A `Signal` whose value can be changed with `set`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -2483,7 +2695,7 @@ export interface SettableSignal extends Signal {
  * )
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */
@@ -2502,6 +2714,9 @@ const restartLimit = 10
 
 type Settled = AsyncResult.Success<any, any> | AsyncResult.Failure<any, any>
 
+const visibilityEdge = 1
+const connectivityEdge = 2
+
 /**
  * The data of a query. A query's identity is this object, not its class.
  */
@@ -2510,7 +2725,8 @@ interface QueryDef {
   readonly args: Schema.Top
   readonly success: Schema.Top
   readonly error: Schema.Top
-  readonly staleMs: number
+  readonly staleTime: number | ((success: AsyncResult.Success<any, any>, args: any) => Duration.Input)
+  readonly refetchEdges: number
   readonly idleMs: number | undefined
   /** The constant form in milliseconds (`Infinity` is no interval), or the function form. */
   readonly refetchInterval:
@@ -2521,6 +2737,8 @@ interface QueryDef {
   /** Opts into `QueryPersistence`. */
   readonly persist: boolean | undefined
   readonly reactivityKeys: ((args: any) => Reactivity.KeysInput) | undefined
+  /** `false` keeps the query off a server render. */
+  readonly server: boolean
   /** Throws when the args don't encode, or encode to something JSON can't carry. */
   readonly argsKey: (args: unknown) => string
   /** The args with the optional `undefined` properties of an args struct dropped, as the key sees them. */
@@ -2612,21 +2830,24 @@ const parseInterval = (input: Duration.Input): number | "invalid" => {
  */
 const makeDef = (
   name: string,
-  options: {
+  options: HostRefetchOptions & {
     readonly args?: Schema.Top | Schema.Struct.Fields | undefined
     readonly success: Schema.Top
     readonly error?: Schema.Top | undefined
-    readonly staleTime: Duration.Input
+    readonly staleTime: StaleTime<any, any, any>
     readonly idleTimeToLive?: Duration.Input | undefined
     readonly refetchInterval?: RefetchInterval<any, any, any> | undefined
     readonly tags?: ReadonlyArray<{ readonly name: string }> | undefined
     readonly persist?: boolean | undefined
     readonly reactivityKeys?: ((args: any) => Reactivity.KeysInput) | undefined
+    readonly server?: boolean | undefined
   },
   list?: ListDef,
   live?: LiveOps
 ): QueryDef => {
-  const staleMs = nonNegative(name, "staleTime", options.staleTime)
+  const staleTime = typeof options.staleTime === "function"
+    ? options.staleTime
+    : nonNegative(name, "staleTime", options.staleTime)
   const idleMs = options.idleTimeToLive === undefined
     ? undefined
     : nonNegative(name, "idleTimeToLive", options.idleTimeToLive)
@@ -2700,7 +2921,9 @@ const makeDef = (
     success: options.success,
     error,
     codec,
-    staleMs,
+    staleTime,
+    refetchEdges: (options.refetchOnVisibility === false ? 0 : visibilityEdge) |
+      (options.refetchOnConnectivity === false ? 0 : connectivityEdge),
     idleMs,
     refetchInterval,
     tags: (options.tags ?? []).map((tag) => tag.name),
@@ -2708,6 +2931,7 @@ const makeDef = (
     argsKey,
     logKey,
     persist: options.persist,
+    server: options.server !== false,
     list,
     live
   }
@@ -3089,6 +3313,8 @@ interface CacheInternals {
   readonly [CacheTypeId]: typeof CacheTypeId
   /** Hands the cache a query's definition. Its hydrated entries are decoded now. */
   readonly register: (def: QueryDef) => void
+  /** Registers the definition, then `offServer` on it. */
+  readonly offServer: (def: QueryDef) => boolean
   /**
    * Registers a watcher. The count rises and the zero-to-one fetch decision is
    * made here, but the fetcher starts one scheduler step later and `onChange`
@@ -3144,7 +3370,17 @@ interface CacheInternals {
     run: RunHandle | undefined,
     parent?: queryCore.SpanContext | undefined
   ) => Effect.Effect<any, any>
-  readonly prefetch: (def: QueryDef, args: unknown, fetcher: Fetcher) => void
+  /**
+   * Prefetches a stale entry. With `awaited`, returns an Effect that completes
+   * the first time the entry has no pending fetch or refetch. Returns `undefined` if
+   * no wait is needed or `awaited` is false.
+   */
+  readonly prefetch: (
+    def: QueryDef,
+    args: unknown,
+    fetcher: Fetcher,
+    awaited?: boolean | undefined
+  ) => Effect.Effect<void> | undefined
   /**
    * A list's load more. `resume` gets the pages and whether there is more
    * once the walk or append reaching the next page ends. Returns the cancel.
@@ -3159,16 +3395,10 @@ interface CacheInternals {
   /** A list's reset: drops the pages after the first, then invalidates. */
   readonly reset: (def: QueryDef, args: unknown) => void
   /**
-   * One synchronous batch: an entry hit twice restarts once. `byHand` is a
-   * query's own `invalidate`, which a settle-once cache reports and ignores.
+   * `Query.Cache`'s `invalidate`: one batch, so an entry hit twice restarts
+   * once, under the caller's span. A settle-once cache reports and ignores it.
    */
-  readonly invalidate: (
-    targets: ReadonlyArray<Target>,
-    options?: {
-      readonly byHand?: boolean | undefined
-      readonly parent?: queryCore.SpanContext | undefined
-    } | undefined
-  ) => void
+  readonly invalidate: (...targets: ReadonlyArray<Target>) => Effect.Effect<void>
   /**
    * Begins a run at issue: registers its patches, which are live from now on.
    * Throws, registering nothing, when a patch throws on first application.
@@ -3185,8 +3415,11 @@ interface CacheInternals {
    * every settled entry for `~query`. An entry that can't be encoded is
    * left out and reported. Entries whose args, success or error Schema holds
    * a `Schema.Redacted` are left out without an encoding diagnostic; the client fetches them.
+   *
+   * With `late`, the fetches in flight whose results can ship keep running and are reported to it, and so
+   * does a fetch another one waits for. No watcher hears of them.
    */
-  readonly dehydrate: () => Dehydrated
+  readonly dehydrate: (late?: queryCore.LateServer | undefined) => Dehydrated
   /**
    * Looks up a Success that `dehydrate()` actually emitted into `~query`, by
    * query definition and args key. Returns `undefined` before `dehydrate()`
@@ -3208,8 +3441,12 @@ interface CacheInternals {
       readonly decodeSuccess?:
         | ((def: QueryDef, tuple: RawTuple) => unknown)
         | undefined
+      /** The entries the server was still fetching: the first fetch of each waits for its result. */
+      readonly late?: queryCore.Late | undefined
     } | undefined
   ) => void
+  /** Holds one more `~query` entry, shipped after the payload `hydrate` got. */
+  readonly hydrateLate: (query: string, tuple: unknown) => void
   /** Closes the fetch-free window: unwatched hydrated Failures go, raw ones included. */
   readonly closeWindow: () => void
   readonly isWindowOpen: () => boolean
@@ -3238,7 +3475,7 @@ interface CacheInternals {
   /**
    * The entries with no settled result whose fetch is in flight, or, with
    * fetches off, that a watcher or `get` waits on. An entry whose fetcher
-   * died isn't one: its fetch ended.
+   * died isn't one: its fetch ended. Nor is a `server: false` query's.
    */
   readonly misses: () => ReadonlyArray<
     { readonly query: string; readonly logKey: string }
@@ -3483,19 +3720,22 @@ const snapshotRun = (def: QueryDef, label: string, decoding: boolean) => {
       return Effect.flatMap(
         Effect.all([
           args(data.args, options),
-          // A patched value is used as it is: a patch that fails `success` is reported as `PatchInvalid`, and a
-          // check of a query result mustn't throw on it. The value `~query` ships keeps its identity, so it can
-          // be referenced and is shared across readers.
+          // A patched value goes through `success` like any other, so its transformed fields are encoded and
+          // decoded. When decoding, one that fails it is kept as it is: a patch that fails `success` is reported
+          // as `PatchInvalid`, and a check of a query result mustn't throw on it. The unpatched value `~query`
+          // ships keeps its identity, so it can be referenced and is shared across readers.
           settledMap(
             result,
             (u) =>
-              data.patched ? Effect.succeed(u) : Effect.flatMap(
-                Effect.context(),
-                (ctx) =>
-                  isShipped(ctx, def, data.argsKey!, result)
-                    ? Effect.succeed(u)
-                    : success(u, options)
-              ),
+              data.patched
+                ? decoding ? Effect.orElseSucceed(success(u, options), () => u) : success(u, options)
+                : Effect.flatMap(
+                  Effect.context(),
+                  (ctx) =>
+                    isShipped(ctx, def, data.argsKey!, result)
+                      ? Effect.succeed(u)
+                      : success(u, options)
+                ),
             (u) => error(u, options)
           ),
           // A failed load more holds a typed error too, which the message log's form carries.
@@ -3986,6 +4226,8 @@ interface FetchRec {
   readonly append: boolean
   readonly parent: queryCore.SpanContext | undefined
   readonly watcher: string | undefined
+  /** On an open stream: `reconnecting` was called, and no element has come since. */
+  reconnecting?: true | undefined
 }
 
 /** A `loadMore` caller, waiting for the walk or append that reaches its page. */
@@ -4057,6 +4299,8 @@ interface Entry {
   result: Settled | undefined
   /** From `Clock`. Never `AsyncResult`'s timestamp, which is display-only. */
   settledAt: number
+  /** The lifetime computed for this settle, unchanged by list appends. */
+  staleMs: number
   invalidated: boolean
   removed: boolean
   readonly watchers: Set<Watcher>
@@ -4074,6 +4318,11 @@ interface Entry {
    * settles or the entry reverts.
    */
   kept: boolean
+  /**
+   * Holds a bare Failure an unwatched fetch, such as a prefetch, stored. Until its first watcher, the Failure
+   * is fresh for `staleTime` like a Success, so that watcher reads it instead of fetching again.
+   */
+  handoff: boolean
   idle: Idle | undefined
   /** The interval worked out for the current settle. `undefined`: not worked out yet. */
   interval: { readonly ms: number | undefined } | undefined
@@ -4457,6 +4706,8 @@ const cacheIdleMs = (input: Duration.Input | undefined): number => {
 interface CacheEnv {
   readonly settleOnce: boolean
   readonly fetches: boolean
+  /** A `server: false` query in a server render. */
+  readonly offServer: (def: QueryDef) => boolean
   readonly isDisposed: () => boolean
   readonly now: () => number
   readonly report: (problem: Problem) => void
@@ -4503,7 +4754,7 @@ interface CacheEnv {
   readonly store: (entry: Entry, result: Settled) => void
   /** Saves a Success that isn't stored through `store`, keeping its timestamp. */
   readonly save: (entry: Entry, result: Settled) => void
-  readonly storeFailure: (entry: Entry, cause: Cause.Cause<any>) => boolean
+  readonly storeFailure: (entry: Entry, cause: Cause.Cause<any>, trigger: Trigger) => boolean
   readonly markDefect: (
     entry: Entry,
     cause: Cause.Cause<any>
@@ -4540,7 +4791,12 @@ interface ListOps {
     trigger: Trigger,
     build: Build,
     append: boolean
-  ) => { readonly body: () => Effect.Effect<any, any>; readonly page: PageRef }
+  ) => {
+    readonly body: () => Effect.Effect<any, any>
+    readonly page: PageRef
+    /** The walk's outcome from a result the server sent late, walking on to a page asked for since. */
+    readonly late: (exit: Exit.Exit<any, any>) => Effect.Effect<WalkOutcome, any>
+  }
   readonly onWalkExit: (
     env: CacheEnv,
     entry: Entry,
@@ -4789,6 +5045,8 @@ const listOps: ListOps = {
         // The walk dies with it.
       }
       return {
+        // An append never waits for the server.
+        late: identity,
         page: { page: base.length, cursor },
         body: () =>
           listWalk(
@@ -4806,19 +5064,33 @@ const listOps: ListOps = {
     entry.target = env.settleOnce
       ? 1
       : Math.max(entry.target ?? 0, listHeldPages(entry).length, 1)
+    const walk = (base: ReadonlyArray<unknown>) =>
+      listWalk(
+        env,
+        entry.def,
+        entry.args,
+        logKey,
+        build,
+        base,
+        () => entry.target ?? 1,
+        onPage
+      )
     return {
       page: { page: 0, cursor: undefined },
-      body: () =>
-        listWalk(
-          env,
-          entry.def,
-          entry.args,
-          logKey,
-          build,
-          [],
-          () => entry.target ?? 1,
-          onPage
-        )
+      body: () => walk([]),
+      late: Exit.match({
+        onFailure: (cause): Effect.Effect<WalkOutcome, any> =>
+          Effect.succeed({ pages: [], hasMore: true, failedAt: 0, cause }),
+        onSuccess: (pages) =>
+          Effect.suspend(() => {
+            const next = list.next(pages[pages.length - 1], pages)
+            if (Option.isSome(next) && pages.length < (entry.target ?? 1)) {
+              onPage(pages.length, logCursor(list, next.value))
+              return walk(pages)
+            }
+            return Effect.succeed({ pages, hasMore: Option.isSome(next), failedAt: undefined, cause: undefined })
+          })
+      })
     }
   },
   onWalkExit: (env, entry, fetch, exit) => {
@@ -4864,7 +5136,7 @@ const listOps: ListOps = {
         }
         stored = true
       } else {
-        stored = env.storeFailure(entry, out.cause!)
+        stored = env.storeFailure(entry, out.cause!, fetch.trigger)
       }
       const server = entry.result
       getExit = server?._tag === "Success"
@@ -4901,11 +5173,12 @@ const listOps: ListOps = {
           : Effect.failCause(out.cause!)
     ),
   loadMore: (env, def, args, fetcher, resume, watcher) => {
-    if (env.isDisposed()) {
+    const registered = env.isDisposed() ? undefined : env.register(def)
+    if (registered === undefined || env.offServer(registered)) {
       resume(Exit.interrupt())
       return constVoid
     }
-    const entry = env.ensureEntry(env.register(def), args)
+    const entry = env.ensureEntry(registered, args)
     const build = env.buildOf(fetcher)
     const result = entry.result
     if (env.settleOnce && result !== undefined) {
@@ -5019,7 +5292,12 @@ interface LiveOps {
   ) => Effect.Effect<any, any>
 }
 
-const emptyStream = (def: QueryDef, logKey: string): Error =>
+/** Set by an open stream's fiber, so `reconnecting` finds its entry. */
+const Reconnect = Context.Reference<() => void>("effect/ui/Query/Reconnect", {
+  defaultValue: () => constVoid
+})
+
+const emptyStream = (def: QueryDef, logKey: string): globalThis.Error =>
   new Error(
     "[Query] the stream of " + quote(def.name) + " at " + logKey +
       " ended before its first element"
@@ -5034,36 +5312,69 @@ const confirmHeld = (entry: Entry): void => {
 const liveOps: LiveOps = {
   body: (env, entry, fetch, build) => {
     const stream: Stream.Stream<any, any> = build.fetcher(entry.args) as any
-    return Effect.andThen(
-      Stream.runForEachArray(stream, (chunk) =>
+    const reconnect = (): void => {
+      if (entry.live !== fetch || fetch.reconnecting) return
+      fetch.reconnecting = true
+      env.emitFetch(entry, "reconnect", false, true, undefined, fetch.parent)
+      env.emit(entry)
+    }
+    return Effect.provideService(
+      Effect.andThen(
+        Stream.runForEachArray(stream, (chunk) =>
+          Effect.suspend(() => {
+            const value = chunk[env.settleOnce ? 0 : chunk.length - 1]
+            const result = AsyncResult.success(value, { timestamp: env.now() })
+            if (entry.live === fetch) {
+              // Save the live value without clearing a pending invalidation.
+              env.save(entry, result)
+              entry.result = result
+              confirmHeld(entry)
+              // Resume current callers before watchers can join a replacement stream.
+              const joined = fetch.reconnecting
+              if (joined) {
+                fetch.reconnecting = undefined
+                env.resumeAll(entry.waiters, Exit.succeed(value))
+              }
+              env.emit(entry)
+              if (joined) env.afterQuiet(entry)
+              return Effect.void
+            }
+            if (entry.fetch !== fetch) return Effect.void
+            entry.kept = false
+            env.store(entry, result)
+            entry.fetch = undefined
+            if (!env.settleOnce) entry.live = fetch
+            env.resumeAll(entry.waiters, Exit.succeed(value))
+            env.afterFetch(entry, true, undefined)
+            env.fetchEnded()
+            // Settled before the unsubscribe, which the fiber still runs and teardown awaits.
+            return env.settleOnce ? Effect.interrupt : Effect.void
+          })),
         Effect.suspend(() => {
-          const value = chunk[env.settleOnce ? 0 : chunk.length - 1]
-          const result = AsyncResult.success(value, { timestamp: env.now() })
-          if (entry.live === fetch) {
-            // Save the live value without clearing a pending invalidation.
-            env.save(entry, result)
-            entry.result = result
-            confirmHeld(entry)
-            env.emit(entry)
-            return Effect.void
+          // Still opening: the stream ended before its first element.
+          if (entry.fetch === fetch) {
+            return Effect.die(emptyStream(entry.def, env.logKeyOf(entry)))
           }
-          if (entry.fetch !== fetch) return Effect.void
-          entry.kept = false
-          env.store(entry, result)
-          entry.fetch = undefined
-          if (!env.settleOnce) entry.live = fetch
-          env.resumeAll(entry.waiters, Exit.succeed(value))
-          env.afterFetch(entry, true, undefined)
-          env.fetchEnded()
-          // Settled before the unsubscribe, which the fiber still runs and teardown awaits.
-          return env.settleOnce ? Effect.interrupt : Effect.void
-        })),
-      // Still opening: the stream ended before its first element.
-      Effect.suspend(() =>
-        entry.fetch === fetch
-          ? Effect.die(emptyStream(entry.def, env.logKeyOf(entry)))
-          : Effect.void
-      )
+          if (entry.live !== fetch) return Effect.void
+          // Detach before callbacks so new reads reopen the stream.
+          entry.live = undefined
+          // Capture callers and their result before notifying watchers.
+          const joined = Array.from(entry.waiters)
+          const exit = Exit.succeed((entry.result as AsyncResult.Success<any, any>).value)
+          entry.waiters.clear()
+          try {
+            env.afterFetch(entry, false, undefined)
+            // No element is left to confirm a patch: a watched entry reopens.
+            if (entry.patches.length > 0) env.invalidateEntry(entry)
+          } finally {
+            // A throwing watcher must not strand these detached callers.
+            for (const waiter of joined) waiter.resume(exit)
+          }
+          return Effect.void
+        })
+      ),
+      Reconnect,
+      reconnect
     )
   },
   once: (def, stream, logKey) =>
@@ -5091,6 +5402,7 @@ const buildCache = (
   const defaultIdleMs = options.idleMs ?? cacheIdleMs(options.idleTimeToLive)
   const settleOnce = options.settleOnce === true
   const fetches = options.fetches !== false
+  const offServer = (def: QueryDef): boolean => settleOnce && !def.server
   const persistence = settleOnce
     ? undefined
     : Context.get(context, queryCore.Persistence)
@@ -5114,6 +5426,8 @@ const buildCache = (
   const sharedFetches = new Set<Shared>()
   // The awaited sets still waiting on an entry.
   const awaits = new Set<Await>()
+  // Done when an awaited prefetch's entry first goes quiet.
+  const prefetchAwaits = new Map<Entry, Deferred.Deferred<void>>()
   // Hydrated entries whose query hasn't registered yet.
   let raw = new Map<string, Map<string, RawTuple>>()
   let hydratedAt = 0
@@ -5123,6 +5437,10 @@ const buildCache = (
   let adopting = false
   // Entries made while adopting and not shipped: they look up their saved value at adoption.
   const unrestored = new Set<Entry>()
+  // On the client, the results the server is still sending. On the server, the fetches it sends the results of.
+  let late: queryCore.Late | undefined
+  let lateServer: queryCore.LateServer | undefined
+  const sending = new Set<Entry>()
   // Writes and invalidations, entry creation and run starts share one sequence.
   let seq = 0
   let issued = 0
@@ -5265,9 +5583,10 @@ const buildCache = (
       argsKey,
       args,
       logKey: undefined,
-      // A saved Success is stale from the start, as a seed is.
+      // A saved Success is stale from the start, as a seed is. Its `staleTime` is first evaluated at the next settle.
       result: saved,
       settledAt: saved === undefined ? 0 : now(),
+      staleMs: 0,
       invalidated: saved !== undefined,
       removed: false,
       watchers: new Set(),
@@ -5277,6 +5596,7 @@ const buildCache = (
       restarts: 0,
       heldRestart: false,
       kept: false,
+      handoff: false,
       idle: undefined,
       interval: undefined,
       intervalDue: undefined,
@@ -5335,7 +5655,13 @@ const buildCache = (
       entry.owed !== undefined)
   /** An entry that may have gone quiet leaves the awaited sets, and a set it empties is heard. */
   const checkAwaits = (entry: Entry): void => {
-    if (awaits.size === 0 || owesRefetch(entry)) return
+    if ((awaits.size === 0 && prefetchAwaits.size === 0) || owesRefetch(entry)) return
+    const quiet = prefetchAwaits.get(entry)
+    if (quiet !== undefined) {
+      prefetchAwaits.delete(entry)
+      Deferred.doneUnsafe(quiet, Exit.void)
+    }
+    if (awaits.size === 0) return
     for (const rec of Array.from(awaits)) {
       if (!rec.entries.delete(entry) || rec.entries.size > 0) continue
       awaits.delete(rec)
@@ -5384,20 +5710,49 @@ const buildCache = (
   }
 
   // -- state ------------------------------------------------------------------
+  const evaluateStaleTime = (entry: Entry, result: Settled): number => {
+    const { name, staleTime } = entry.def
+    if (typeof staleTime === "number") return staleTime
+    // Only a prefetch's handoff reads a Failure's lifetime, and the function has no Success to ask.
+    if (result._tag === "Failure") return 0
+    try {
+      return nonNegative(name, "staleTime", staleTime(result, entry.args))
+    } catch (error) {
+      const logKey = logKeyOf(entry)
+      report(
+        new StaleTimeInvalid({
+          query: name,
+          logKey,
+          error,
+          message: "[Query] staleTime of " + quote(name) + " threw or returned an invalid duration at " + logKey +
+            ". The entry is stale."
+        })
+      )
+      return 0
+    }
+  }
+  const setResult = (entry: Entry, result: Settled, settledAt: number): void => {
+    entry.result = result
+    entry.settledAt = settledAt
+    entry.staleMs = evaluateStaleTime(entry, result)
+    entry.interval = undefined
+  }
   const isStale = (entry: Entry): boolean =>
     settleOnce
       ? entry.result === undefined
-      : entry.result === undefined || entry.result._tag === "Failure" ||
+      : entry.result === undefined || (entry.result._tag === "Failure" && !entry.handoff) ||
         entry.invalidated ||
         // A live stream keeps its entry fresh.
         (entry.live === undefined &&
-          now() - entry.settledAt >= entry.def.staleMs)
+          now() - entry.settledAt >= entry.staleMs)
   const hasLive = (entry: Entry): boolean => entry.patches.some((patch) => patch.live)
   /** Inside the fetch-free window, a hydrated entry. */
   const inWindow = (entry: Entry): boolean => windowOpen && entry.hydrated
-  /** The server value. `waiting` means only that a stored fetch is in flight, and not a list's append. */
+  /** The server value, waiting during a fetch or stream reconnection but not a list append. */
   const view = (entry: Entry): AsyncResult.AsyncResult<any, any> => {
-    const waiting = entry.fetch !== undefined && !entry.fetch.append
+    const waiting = entry.fetch !== undefined
+      ? !entry.fetch.append
+      : entry.live?.reconnecting === true
     return entry.result === undefined
       ? AsyncResult.initial(waiting)
       : withWaiting(entry.result, waiting)
@@ -5602,16 +5957,19 @@ const buildCache = (
     }
     return ms === Infinity ? undefined : ms
   }
-  const fireInterval = (entry: Entry): void => {
-    // Paused: the due time stays, and the edge pass picks it up.
-    if (paused() || entry.watchers.size === 0) return
+  /** A time trigger: an interval that fired, or a host edge. */
+  const refetch = (entry: Entry, trigger: "interval" | "visibility" | "connectivity"): void => {
     if (entry.fetch !== undefined) {
       // During a list's append it is owed. During a walk it is dropped, as during any fetch.
-      if (entry.fetch.append) entry.owed ??= "interval"
+      if (entry.fetch.append) entry.owed ??= trigger
       return
     }
     const build = survivingBuild(entry)
-    if (build !== undefined) ensureFetch(entry, "interval", build)
+    if (build !== undefined) ensureFetch(entry, trigger, build)
+  }
+  const fireInterval = (entry: Entry): void => {
+    // Paused: the due time stays, and the edge pass picks it up.
+    if (!paused() && entry.watchers.size > 0) refetch(entry, "interval")
   }
   const armInterval = (entry: Entry): void => {
     if (entry.intervalCancel !== undefined) entry.intervalCancel()
@@ -5669,6 +6027,7 @@ const buildCache = (
     envCache ??= {
       settleOnce,
       fetches,
+      offServer,
       isDisposed: () => disposed,
       now,
       report,
@@ -5731,8 +6090,9 @@ const buildCache = (
       ? () => build.fetcher(entry.args)
       : () => live.body(cacheEnv(), entry, fetch, build)
     let page: PageRef | undefined
+    let settle: (exit: Exit.Exit<any, any>) => Effect.Effect<any, any> = identity
     if (entry.def.list !== undefined) {
-      ;({ body, page } = entry.def.list.ops.prepareFetch(
+      ;({ body, late: settle, page } = entry.def.list.ops.prepareFetch(
         cacheEnv(),
         entry,
         fetch,
@@ -5741,19 +6101,28 @@ const buildCache = (
         append
       ))
     }
+    // The server's own fetch of the entry may still answer. The fetcher runs, and is reported, only if it doesn't.
+    const wait = append || live !== undefined ? undefined : late?.claim(entry.def, entry.argsKey)
+    const started = () => emitFetch(entry, trigger, restart, true, page, effectiveParent, watcher)
     // Reported before the entry turns ordinary, so the event says whether it fetched inside the window.
-    emitFetch(entry, trigger, restart, true, page, effectiveParent, watcher)
+    if (wait === undefined) started()
     // A fetch after hydration makes the entry ordinary: a `get` joins it.
     entry.hydrated = false
     // The fetcher never starts inside the call that asked for it, nor before the fetch it replaces has finished
     // its cleanup. The wait is uninterruptible, so a chain of restarts still ends in order.
     const key = drainKey(entry)
     const previous = draining.get(key)
+    const run = traced(entry.def, trigger, body, effectiveParent)
     const fiber = runFork(Effect.andThen(
       previous === undefined
         ? Effect.yieldNow
         : Effect.uninterruptible(Fiber.await(previous)),
-      traced(entry.def, trigger, body, effectiveParent)
+      wait === undefined ? run : Effect.flatMap(wait, (exit) => {
+        if (Exit.isExit(exit)) return settle(exit)
+        if (exit === "Malformed") decodeFailed(entry.def, logKeyOf(entry))
+        started()
+        return run
+      })
     ))
     fetch.fiber = fiber
     fetchFibers.add(fiber)
@@ -5763,6 +6132,13 @@ const buildCache = (
       build.fibers.delete(fiber)
       if (draining.get(key) === fiber) draining.delete(key)
       onFetchExit(entry, fetch, exit)
+      if (!disposed && entry.fetch === undefined && sending.delete(entry)) {
+        lateServer!.settled(
+          entry.def.name,
+          encodeEntry(entry) ?? [entry.argsKey],
+          entry.result === undefined && Exit.isFailure(exit) ? exit.cause : undefined
+        )
+      }
       notify(fetchEndListeners, undefined)
     })
     emit(entry)
@@ -5790,7 +6166,7 @@ const buildCache = (
     parent?: queryCore.SpanContext | undefined,
     watcher?: string | undefined
   ): void => {
-    if (entry.fetch !== undefined || disposed || !fetches) return
+    if (entry.fetch !== undefined || disposed || !fetches || offServer(entry.def)) return
     if (settleOnce && entry.result !== undefined) return
     if (hasLive(entry)) {
       holdBack(entry, trigger, watcher)
@@ -5823,31 +6199,30 @@ const buildCache = (
   /** A settle or a stored write: patches held after success are confirmed and go. */
   const store = (entry: Entry, result: Settled): void => {
     save(entry, result)
-    entry.result = result
-    entry.settledAt = now()
+    setResult(entry, result, now())
     entry.invalidated = false
     entry.restarts = 0
     entry.heldRestart = false
-    entry.interval = undefined
     entry.hydrated = false
+    entry.handoff = false
     confirmHeld(entry)
     scheduleInterval(entry)
   }
   /**
-   * Stores a fetch's Fails over the entry's last Success, and returns whether it did. An unwatched entry never
-   * holds a Failure with no previous Success, except on the server, so that one isn't stored.
+   * Stores a fetch's Fails over the entry's last Success, and returns whether it did. An unwatched entry only
+   * holds a Failure with no previous Success on the server, or as a prefetch's handoff to its first watcher.
    */
-  const storeFailure = (entry: Entry, cause: Cause.Cause<any>): boolean => {
+  const storeFailure = (entry: Entry, cause: Cause.Cause<any>, trigger: Trigger): boolean => {
     const previous = entry.result
     const previousSuccess = previous === undefined
       ? Option.none<AsyncResult.Success<any, any>>()
       : previous._tag === "Success"
       ? Option.some(previous)
       : previous.previousSuccess
-    if (
-      entry.watchers.size === 0 && !settleOnce && Option.isNone(previousSuccess)
-    ) return false
+    const handoff = entry.watchers.size === 0 && !settleOnce && Option.isNone(previousSuccess)
+    if (handoff && trigger !== "prefetch") return false
     store(entry, AsyncResult.failure(cause, { previousSuccess }))
+    entry.handoff = handoff
     return true
   }
   /** A fetcher's defect is never stored: the previous state stays, marked stale, so a remount fetches fresh. */
@@ -5893,16 +6268,9 @@ const buildCache = (
     exit: Exit.Exit<any, any>
   ): void => {
     if (disposed) return
-    if (entry.live === fetch) {
-      // Ended after its first element: completion keeps the last value, a failure settles as a fetch's does.
-      entry.live = undefined
-      if (exit._tag === "Success") {
-        afterFetch(entry, false, undefined)
-        // No element is left to confirm a patch: a watched entry reopens.
-        if (entry.patches.length > 0) invalidateEntry(entry)
-        return
-      }
-    } else if (entry.fetch !== fetch) return
+    // Stream failures settle like fetch failures; the stream body handles completion.
+    if (entry.live === fetch) entry.live = undefined
+    else if (entry.fetch !== fetch) return
     entry.kept = false
     if (entry.def.list !== undefined) {
       return entry.def.list.ops.onWalkExit(cacheEnv(), entry, fetch, exit)
@@ -5916,7 +6284,7 @@ const buildCache = (
     } else if (Cause.hasDies(exit.cause)) {
       defect = markDefect(entry, exit.cause)
     } else if (Cause.hasFails(exit.cause)) {
-      stored = storeFailure(entry, failsOnly(exit.cause))
+      stored = storeFailure(entry, failsOnly(exit.cause), fetch.trigger)
     }
     // Otherwise interrupted, such as by the fetcher itself: a revert, never a Failure.
     resumeAll(entry.waiters, callerExit(exit))
@@ -6090,7 +6458,11 @@ const buildCache = (
     const entry = ensureEntry(register(def), args)
     const build = buildOf(fetcher)
     const first = entry.watchers.size === 0
-    const windowed = inWindow(entry)
+    // A fresh handed-off Failure is read like a hydrated one. A stale one goes, as if never stored.
+    const handoff = entry.handoff && !isStale(entry)
+    if (entry.handoff && !handoff) entry.result = undefined
+    entry.handoff = false
+    const windowed = inWindow(entry) || handoff
     if (holds > 0) {
       // Decided at release. The window is read now, as the decision would have been.
       held.add(entry)
@@ -6303,7 +6675,8 @@ const buildCache = (
       cancelIdle(entry)
       // During a list's append, the walk it waits for is owed.
       if (entry.fetch?.append) entry.owed ??= "get"
-      ensureFetch(entry, "get", build)
+      // A reconnecting stream's next element answers it.
+      if (entry.live === undefined) ensureFetch(entry, "get", build)
       return Effect.sync(() => leave(entry, waiter))
     })
 
@@ -6312,6 +6685,8 @@ const buildCache = (
     Effect.suspend((): Effect.Effect<any, any> => {
       if (disposed) return Effect.interrupt
       const registered = register(def)
+      // Its fetch never starts.
+      if (offServer(registered)) return Effect.interrupt
       const argsKey = registered.argsKey(args)
       // A started run reading back an entry it invalidates calls the fetcher itself: never from the store, never
       // joined and never stored.
@@ -6364,6 +6739,7 @@ const buildCache = (
         return settledEffect(result)
       }
       const build = buildOf(fetcher)
+      if (entry.live?.reconnecting) return getStored(entry, build)
       if (hasLive(entry)) {
         resetIdle(entry)
         // A live patch only registers over a Success, and no stored fetch runs under it.
@@ -6381,24 +6757,29 @@ const buildCache = (
       return getStored(entry, build)
     })
 
-  const prefetch: CacheInternals["prefetch"] = (def, args, fetcher) => {
-    if (disposed) return
+  const prefetch: CacheInternals["prefetch"] = (def, args, fetcher, awaited) => {
+    if (disposed) return undefined
     const entry = ensureEntry(register(def), args)
     // Nothing under a live patch.
-    if (hasLive(entry)) return
+    if (hasLive(entry)) return undefined
     // A list that holds pages, stale ones included, isn't loaded again.
     if (
       inWindow(entry) || !isStale(entry) ||
       (entry.def.list !== undefined &&
         entry.def.list.ops.heldPages(entry).length > 0)
     ) {
-      return resetIdle(entry)
+      resetIdle(entry)
+      return undefined
     }
     if (entry.fetch !== undefined) entry.kept = true
     // A stream query's idle deadline runs while its stream opens, so it counts from the latest request.
     resetIdle(entry)
     ensureFetch(entry, "prefetch", buildOf(fetcher))
     afterQuiet(entry)
+    if (awaited !== true || !owesRefetch(entry)) return undefined
+    let quiet = prefetchAwaits.get(entry)
+    if (quiet === undefined) prefetchAwaits.set(entry, quiet = Deferred.makeUnsafe())
+    return Deferred.await(quiet)
   }
 
   const loadMore: CacheInternals["loadMore"] = (
@@ -6433,6 +6814,7 @@ const buildCache = (
       }
     }
     if (targets.tags.size > 0) raw.clear()
+    late?.drop((query, argsKey) => targetsHit(targets, query, undefined, argsKey))
     return out
   }
   const invalidateEntry = (
@@ -6456,27 +6838,23 @@ const buildCache = (
     entry.deferred = undefined
     entry.deferredParent = undefined
     entry.deferredWatcher = undefined
-    // A live stream closes, and a watched entry opens another.
     if (entry.live !== undefined) dropFetch(entry)
     // In flight: interrupted and restarted, watched or not.
     if (entry.fetch !== undefined) {
       return replaceFetch(entry, entry.fetch, parent)
     }
-    if (entry.watchers.size > 0) {
+    if (entry.watchers.size > 0 || entry.waiters.size > 0) {
       const build = survivingBuild(entry)
       if (build !== undefined) {
         ensureFetch(entry, trigger, build, parent, deferredWatcher)
       }
     }
   }
-  const invalidate: CacheInternals["invalidate"] = (
-    targets,
-    invalidateOptions
-  ) => {
-    if (disposed) return
-    registerTargets(targets)
-    if (settleOnce) {
-      if (invalidateOptions?.byHand === true) {
+  const invalidate: CacheInternals["invalidate"] = (...targets) =>
+    Effect.withFiberSucceed((fiber) => {
+      if (disposed || targets.length === 0) return
+      registerTargets(targets)
+      if (settleOnce) {
         const named = targets.find((target) => isQuery(target) || target._tag === "Entry")
         const query = named === undefined
           ? undefined
@@ -6491,14 +6869,14 @@ const buildCache = (
               " was called on a per-request server cache, where it does nothing."
           })
         )
+        return
       }
-      return
-    }
-    const parent = invalidateOptions?.parent
-    for (const entry of resolve(compileTargets(targets))) {
-      invalidateEntry(entry, "invalidation", parent)
-    }
-  }
+      const span = Context.getOrUndefined(fiber.context, Tracer.ParentSpan)
+      const parent = span && queryCore.spanContextOf(span)
+      for (const entry of resolve(compileTargets(targets))) {
+        invalidateEntry(entry, "invalidation", parent)
+      }
+    })
 
   // -- runs, patches and writes -----------------------------------------------
   /** The check made when a run's patches stop being live on an entry: a refetch that was held back. */
@@ -6515,7 +6893,8 @@ const buildCache = (
       entry.deferredWatcher = undefined
       // An invalidation held back by the patch closes an open stream now, watched or not.
       if (deferred !== undefined && entry.live !== undefined) dropFetch(entry)
-      if (entry.fetch === undefined && entry.watchers.size > 0) {
+      // `get`s that joined a reconnecting stream wait for its successor.
+      if (entry.fetch === undefined && (entry.watchers.size > 0 || entry.waiters.size > 0)) {
         if (isStale(entry) || (intervalElapsed(entry) && !paused())) {
           const build = survivingBuild(entry)
           if (build !== undefined) {
@@ -6858,6 +7237,18 @@ const buildCache = (
 
   // -- hydration --------------------------------------------------------------
   let hydrateDecode: ((def: QueryDef, tuple: RawTuple) => unknown) | undefined
+  function decodeFailed(def: QueryDef, logKey: string): void {
+    report(
+      new HydrationDecodeFailed({
+        query: def.name,
+        part: "value",
+        logKey,
+        message: "[Query] a hydrated entry of " + quote(def.name) + " at " +
+          logKey +
+          " failed to decode. The entry is cold."
+      })
+    )
+  }
   /** Decodes the raw hydrated entries of a query that just registered. */
   function decodeRaw(def: QueryDef): void {
     const byKey = raw.get(def.name)
@@ -6900,25 +7291,14 @@ const buildCache = (
             )
           )
       } catch {
-        const logKey = def.logKey(args, argsKey)
-        report(
-          new HydrationDecodeFailed({
-            query: def.name,
-            part: "value",
-            logKey,
-            message: "[Query] a hydrated entry of " + quote(def.name) + " at " +
-              logKey +
-              " failed to decode. The entry is cold."
-          })
-        )
+        decodeFailed(def, def.logKey(args, argsKey))
         continue
       }
       const entry = existing ?? ensureEntry(def, args, argsKey)
-      entry.result = result
       unrestored.delete(entry)
       // It ages from the client's mount. Under `static` its age is unknown: stale unless never stale by age.
-      entry.settledAt = hydratedAt
-      entry.invalidated = hydratedStatic && def.staleMs !== Infinity
+      setResult(entry, result, hydratedAt)
+      entry.invalidated = hydratedStatic && entry.staleMs !== Infinity
       entry.hydrated = windowOpen
       afterQuiet(entry)
     }
@@ -6937,6 +7317,7 @@ const buildCache = (
     hydratedAt = hydrateOptions?.at ?? now()
     hydratedStatic = hydrateOptions?.static === true
     hydrateDecode = hydrateOptions?.decodeSuccess
+    late = hydrateOptions?.late
     windowOpen = !hydratedStatic
     adopting = true
     raw = parsed
@@ -6945,6 +7326,14 @@ const buildCache = (
       const def = queries.get(name)
       if (def !== undefined) decodeRaw(def)
     }
+  }
+  const hydrateLate: CacheInternals["hydrateLate"] = (query, tuple) => {
+    if (disposed || !isRawTuple(tuple)) return
+    let byKey = raw.get(query)
+    if (byKey === undefined) raw.set(query, byKey = new Map())
+    byKey.set(tuple[0], tuple)
+    const def = queries.get(query)
+    if (def !== undefined) decodeRaw(def)
   }
   const closeWindow = (): void => {
     adopting = false
@@ -7018,59 +7407,76 @@ const buildCache = (
   let emitted:
     | Map<string, Map<string, AsyncResult.Success<any, any>>>
     | undefined
-  const dehydrate: CacheInternals["dehydrate"] = () => {
+  const ships = (def: QueryDef): boolean =>
+    !holdsRedacted(def.args.ast) &&
+    !holdsRedacted(def.success.ast) &&
+    !holdsRedacted(def.error.ast)
+  /** A settled entry as `~query` ships it. `undefined` for one that is cold, secret or doesn't encode. */
+  const encodeEntry = (entry: Entry): RawTuple | undefined => {
+    const result = entry.result
+    if (result === undefined || !ships(entry.def)) return undefined
+    try {
+      const codec = entry.def.codec()
+      return result._tag === "Success"
+        ? [
+          entry.argsKey,
+          0,
+          codec.encodeSuccess(result.value),
+          result.timestamp
+        ]
+        : [
+          entry.argsKey,
+          1,
+          result.cause.reasons.filter(Cause.isFailReason).map((reason) => codec.encodeError(reason.error)),
+          entry.settledAt
+        ]
+    } catch {
+      const logKey = logKeyOf(entry)
+      report(
+        new EncodeFailed({
+          query: entry.def.name,
+          logKey,
+          message: "[Query] the entry of " + quote(entry.def.name) + " at " +
+            logKey +
+            " failed to encode. It was left out, and the client fetches it."
+        })
+      )
+      return undefined
+    }
+  }
+  const dehydrate: CacheInternals["dehydrate"] = (server) => {
     const out: Dehydrated = {}
     emitted = new Map()
+    lateServer = server
     for (const entry of allEntries()) {
+      if (server !== undefined && entry.fetch !== undefined) {
+        const sends = entry.def.live === undefined && ships(entry.def)
+        if (sends || entry.waiters.size > 0) {
+          entry.watchers.clear()
+          if (sends) {
+            sending.add(entry)
+            server.pending(entry.def.name, entry.argsKey)
+          }
+          continue
+        }
+      }
       dropFetch(entry)
       resumeAll(entry.waiters, Exit.interrupt())
       resumeAll(entry.moreWaiters, Exit.interrupt())
       entry.target = undefined
       if (entry.shared !== undefined) endShared(entry.shared, Exit.interrupt())
-      const result = entry.result
-      if (
-        result === undefined ||
-        holdsRedacted(entry.def.args.ast) ||
-        holdsRedacted(entry.def.success.ast) ||
-        holdsRedacted(entry.def.error.ast)
-      ) {
+      const tuple = encodeEntry(entry)
+      if (tuple === undefined) {
         afterQuiet(entry)
         continue
       }
-      try {
-        const codec = entry.def.codec()
-        const tuple: RawTuple = result._tag === "Success"
-          ? [
-            entry.argsKey,
-            0,
-            codec.encodeSuccess(result.value),
-            result.timestamp
-          ]
-          : [
-            entry.argsKey,
-            1,
-            result.cause.reasons.filter(Cause.isFailReason).map((reason) => codec.encodeError(reason.error)),
-            entry.settledAt
-          ]
-        ;(out[entry.def.name] ??= []).push(tuple)
-        if (result._tag === "Success") {
-          let byKey = emitted.get(entry.def.name)
-          if (byKey === undefined) {
-            emitted.set(entry.def.name, byKey = new Map())
-          }
-          byKey.set(entry.argsKey, result)
+      ;(out[entry.def.name] ??= []).push(tuple)
+      if (entry.result!._tag === "Success") {
+        let byKey = emitted.get(entry.def.name)
+        if (byKey === undefined) {
+          emitted.set(entry.def.name, byKey = new Map())
         }
-      } catch {
-        const logKey = logKeyOf(entry)
-        report(
-          new EncodeFailed({
-            query: entry.def.name,
-            logKey,
-            message: "[Query] the entry of " + quote(entry.def.name) + " at " +
-              logKey +
-              " failed to encode. It was left out, and the client fetches it."
-          })
-        )
+        byKey.set(entry.argsKey, entry.result as AsyncResult.Success<any, any>)
       }
     }
     return out
@@ -7152,21 +7558,17 @@ const buildCache = (
   }
 
   // -- host signals -----------------------------------------------------------
-  /** One synchronous pass over watched entries, on a false-to-true edge with both signals then true. */
+  // Remember both rises until visible and online. The last rise names the pass.
+  let pendingEdges = 0
   const edgePass = (trigger: "visibility" | "connectivity"): void => {
+    const edges = pendingEdges
+    pendingEdges = 0
     for (const entry of allEntries()) {
       if (entry.watchers.size === 0) continue
-      if (entry.fetch !== undefined) {
-        if (entry.fetch.append && (isStale(entry) || intervalElapsed(entry))) {
-          entry.owed ??= trigger
-        }
-        continue
-      }
-      if (isStale(entry) || intervalElapsed(entry)) {
-        const build = survivingBuild(entry)
-        if (build !== undefined) ensureFetch(entry, trigger, build)
+      if (((edges & entry.def.refetchEdges) !== 0 && isStale(entry)) || intervalElapsed(entry)) {
+        refetch(entry, trigger)
       } else if (
-        entry.intervalDue !== undefined && entry.intervalCancel === undefined
+        entry.fetch === undefined && entry.intervalDue !== undefined && entry.intervalCancel === undefined
       ) {
         // Not due yet: it sleeps for the remainder.
         armInterval(entry)
@@ -7175,7 +7577,8 @@ const buildCache = (
   }
   const listen = (
     signal: Signal,
-    trigger: "visibility" | "connectivity"
+    trigger: "visibility" | "connectivity",
+    edge: number
   ): () => void => {
     let last = signal.get()
     return signal.subscribe((value) => {
@@ -7183,12 +7586,13 @@ const buildCache = (
       last = value
       if (disposed || settleOnce) return
       if (trigger === "visibility" && was && !value) persistence?.flush()
-      if (was || !value || paused()) return
-      edgePass(trigger)
+      if (was || !value) return
+      pendingEdges |= edge
+      if (!paused()) edgePass(trigger)
     })
   }
-  const offVisibility = listen(visibility, "visibility")
-  const offConnectivity = listen(connectivity, "connectivity")
+  const offVisibility = listen(visibility, "visibility", visibilityEdge)
+  const offConnectivity = listen(connectivity, "connectivity", connectivityEdge)
 
   // -- the service ------------------------------------------------------------
   const self: CacheInternals = {
@@ -7196,6 +7600,7 @@ const buildCache = (
     register: (def) => {
       register(def)
     },
+    offServer: (def) => offServer(register(def)),
     watch,
     hold,
     peek,
@@ -7211,6 +7616,7 @@ const buildCache = (
       decode: (def: QueryDef) => Effect.fail(snapshotIssue(def, "no client ~query payload"))
     },
     hydrate,
+    hydrateLate,
     closeWindow,
     isWindowOpen: () => windowOpen,
     seed,
@@ -7234,7 +7640,7 @@ const buildCache = (
       for (const entry of allEntries()) {
         if (entry.result !== undefined) continue
         const missed = entry.fetch !== undefined ||
-          (!fetches && (entry.watchers.size > 0 || entry.waiters.size > 0))
+          (!fetches && !offServer(entry.def) && (entry.watchers.size > 0 || entry.waiters.size > 0))
         if (missed) out.push({ query: entry.def.name, logKey: logKeyOf(entry) })
       }
       return out
@@ -7305,8 +7711,10 @@ const buildCache = (
     }
     for (const fiber of Array.from(timers)) fiber.interruptUnsafe()
     timers.clear()
-    // A run's wait outlives no cache: its owner is closing too.
+    // Run owners are closing too; release any remaining prefetch waiters.
     awaits.clear()
+    for (const quiet of prefetchAwaits.values()) Deferred.doneUnsafe(quiet, Exit.void)
+    prefetchAwaits.clear()
     // Disposal ends when every fetch has finished its cleanup.
     return Fiber.interruptAll(fetchFibers)
   })

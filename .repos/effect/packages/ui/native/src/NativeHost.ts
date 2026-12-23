@@ -16,6 +16,7 @@
  * @stability experimental
  * @since 4.2.0
  */
+import * as dev from "#dev"
 import type * as Context from "effect/Context"
 import type * as Renderer from "effect/ui/Renderer"
 import { blurFocused, focus, trackKeyboard } from "./internal/focus.ts"
@@ -59,6 +60,22 @@ export interface UIManager {
     node: unknown,
     includeTransform: boolean
   ): ReadonlyArray<number> | null | undefined
+  /**
+   * Calls back synchronously with the node's bounds. `pageX` and `pageY` are
+   * relative to the root view, as a touch's are, whereas
+   * `getBoundingClientRect` adds the root view's own offset.
+   */
+  measure(
+    node: unknown,
+    callback: (
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+      pageX: number,
+      pageY: number
+    ) => void
+  ): void
   sendAccessibilityEvent(node: unknown, eventType: string): void
   /**
    * Marks the node as the JS responder, which stops native views inside it
@@ -93,6 +110,12 @@ export interface Options {
    * keyboard events.
    */
   readonly device: Native.Device
+  /**
+   * Whether native has a view named `viewName`. Asking makes Android register
+   * the Fabric views of the app's packages, so the host asks before it creates
+   * the first view that React Native doesn't ship.
+   */
+  readonly hasComponent?: ((viewName: string) => boolean) | undefined
   /** Called after every `commit`, whether or not it changed anything. */
   readonly onCommit?: (() => void) | undefined
 }
@@ -161,6 +184,9 @@ export class NativeNode {
 const defaultsOf = ({ host, kind: { defaults } }: NativeNode) =>
   typeof defaults === "function" ? defaults(host) : defaults
 
+// Views React Native ships, which Fabric knows from the start.
+const builtIn = /^(RCT|Android|VirtualView$)/
+
 const rawText: Native.ViewKind = { viewName: "RCTRawText" }
 
 let lastTag = 0
@@ -188,6 +214,7 @@ export const make = (options: Options): {
   const cloneChildren = ui.cloneNodeWithNewChildren
   const cloneBoth = ui.cloneNodeWithNewChildrenAndProps
   const appendChild = ui.appendChild
+  let hasComponent = options.hasComponent
   listen(ui)
   trackKeyboard(device)
   const colors = new Map<string, unknown>()
@@ -241,6 +268,10 @@ export const make = (options: Options): {
   }
   // The LayoutAnimation config for the next commit that changes the tree.
   let layout: object | undefined
+  let tickPending = false
+  const tick = () => {
+    tickPending = false
+  }
   const commit = () => {
     for (const hook of precommits) hook(view)
     if (root.dirty) {
@@ -256,6 +287,13 @@ export const make = (options: Options): {
         ui.configureNextLayoutAnimation(layout, noop, noop)
       }
       ui.completeRoot(rootTag, set)
+      // Expo can drain promise microtasks outside React Native's RuntimeScheduler
+      // on Android. Fabric mounts pending trees at the end of a scheduler task,
+      // so one native timer covers all commits until that task runs.
+      if (device.os === "android" && !tickPending) {
+        tickPending = true
+        setTimeout(tick, 0)
+      }
     }
     layout = undefined
     for (const hook of commits) hook(view)
@@ -340,6 +378,13 @@ export const make = (options: Options): {
     if (n.shadow === undefined) {
       n.viewName = viewName
       n.parentTag = parentTag
+      // On Android, creating a package's view before its registration gives
+      // the name a stand-in for good, which drops the view's native state,
+      // such as the size of its content.
+      if (hasComponent !== undefined && !builtIn.test(viewName)) {
+        hasComponent(viewName)
+        hasComponent = undefined
+      }
       const defaults = wrapDefaultsOf(n)
       shadow = createNode(
         n.tag,
@@ -358,6 +403,7 @@ export const make = (options: Options): {
     }
     pending = undefined
     n.kidsChanged = false
+    if (n.kind.children?.(view) === false) return n.shadow = shadow
     const textual = n.kind.text === true
     if (n.lead !== undefined) appendChild(shadow, build(n.lead, n.tag))
     for (let k = n.first; k !== undefined; k = k.next) {
@@ -526,6 +572,7 @@ const listen = (ui: UIManager) => {
     const hook = handle.kind.events?.[type]
     if (hook === undefined) {
       const name = type[3]!.toLowerCase() + type.slice(4)
+      dev.reservedEvent(handle, name)
       // Native sends these to the deepest view under the pointer.
       return fire(
         bubbles.test(type) ? nearest(handle, name) : handle,

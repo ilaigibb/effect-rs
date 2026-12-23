@@ -4,15 +4,15 @@
  * Show a clicked note's title while its detail query loads. A shared
  * `UiAtom` holds the preview outside the detail query's cache.
  */
-import { Note } from "#domain/Note"
-import { GetNote } from "#queries/GetNote"
-import { ListNotes } from "#queries/ListNotes"
+import { Note } from "#domain/notes/Note"
+import { GetNote } from "#notes/queries/GetNote"
+import { ListNotes } from "#notes/queries/ListNotes"
+import { Notes } from "#notes/services/Notes"
+import { AppRoute } from "#routes"
 import { Layer, Option, Schema, Struct } from "effect"
 import { AsyncResult, Atom } from "effect/reactivity"
 import { Component, UiAtom, UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
-import { Notes } from "../fixtures/notes/services/Notes.ts"
-import { AppRoute } from "../fixtures/routes.ts"
 
 // Keep the card schema and preview slot in a shared module so neither page
 // needs to import the other's queries.

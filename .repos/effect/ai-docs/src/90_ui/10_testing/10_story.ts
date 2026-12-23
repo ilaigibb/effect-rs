@@ -4,11 +4,11 @@
  * Drive `update` with messages and resolve Commands by hand, with no runtime
  * or view.
  */
-import type { Note } from "#domain/Note"
+import type { Note } from "#domain/notes/Note"
+import { NoteEditor, NoteEditorEvents, NoteEditorMessage, SaveNote } from "#notes/components/NoteEditor"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect } from "effect"
 import { Story } from "effect/ui/testing"
-import { NoteEditor, NoteEditorEvents, NoteEditorMessage, SaveNote } from "../fixtures/notes/components/NoteEditor.ts"
 
 // In an app this file sits next to the component:
 // `notes/components/NoteEditor.story.test.ts`. Test logic with a Story: what

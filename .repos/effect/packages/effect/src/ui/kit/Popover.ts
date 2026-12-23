@@ -86,10 +86,12 @@
  * press them. Escape asks the popover to close, wherever focus is. When the
  * popover opens by a press, focus moves to the `initialFocus` element, or
  * else to the first element in the popup that Tab reaches, or else to the
- * popup. Tab leaves the popup for the page, and the popover then asks to
- * close with `focus-out`. As a close starts with focus in the popup, focus
- * goes back to the trigger, and the popup is `inert` through its exit.
- * `Dialog` describes the rest, which is the same here.
+ * popup. In Tab order the popup follows its trigger, wherever the portal is
+ * drawn, except where `Dialog` says it can't. When focus leaves the popup, including for another trigger or out
+ * of the page, the popover asks to close with `focus-out`. As a close starts
+ * with focus in the popup, focus goes back to the trigger, and the popup is
+ * `inert` through its exit. `Dialog` describes the rest, which is the same
+ * here.
  *
  * **Modes**
  *
@@ -254,7 +256,7 @@
  * if (!/<div[^>]* hidden[^>]* style="position:static/.test(html)) throw new Error("the portal has a box of its own")
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 import * as Effect from "../../Effect.ts"
@@ -298,7 +300,7 @@ import * as Positioning from "./Positioning.ts"
 /**
  * The side of the trigger a popover shows on.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -307,7 +309,7 @@ export const PopoverSide = Positioning.Side
 /**
  * The side of the trigger a popover shows on.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -316,7 +318,7 @@ export type PopoverSide = typeof PopoverSide.Type
 /**
  * How a popover lines up with its trigger along the side it shows on.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -325,7 +327,7 @@ export const PopoverAlign = Positioning.Align
 /**
  * How a popover lines up with its trigger along the side it shows on.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -371,7 +373,7 @@ export type PopoverAlign = typeof PopoverAlign.Type
  * - `topLayer`: `false` draws the popover in place, out of the top layer,
  *   as the module's **In place** describes. `true` when left out.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -393,7 +395,7 @@ export const PopoverProps = Schema.Struct({
 /**
  * The props of a `Popover`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -403,7 +405,7 @@ export type PopoverProps = typeof PopoverProps.Type
  * Why a popover asks to open: a press on a trigger, or the mouse resting on
  * one with `openOnHover`.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -415,7 +417,7 @@ export const PopoverOpenReason = Schema.Literals([
 /**
  * Why a popover asks to open.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -425,7 +427,7 @@ export type PopoverOpenReason = typeof PopoverOpenReason.Type
  * Why a popover asks to close: a `Dialog`'s reasons, or the pointer leaving a
  * popover that was opened by hover.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -437,7 +439,7 @@ export const PopoverDismissReason = Schema.Literals([
 /**
  * Why a popover asks to close.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -451,7 +453,7 @@ export type PopoverDismissReason = typeof PopoverDismissReason.Type
  * decides whether to change `open`. `Settled` reports that the transitions and
  * animations of an open or a close finished.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -467,7 +469,7 @@ export const PopoverEvents = UiSchema.TaggedEnum({
 /**
  * What a `Popover` emits.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -476,7 +478,7 @@ export type PopoverEvents = typeof PopoverEvents.Type
 /**
  * Why a change of a popover skips its transition, as `data-instant` reports it.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -807,7 +809,7 @@ const TrackSwitch = Mount.makeStream(
  * - `disabled`: the trigger takes no press and no hover.
  * - `openOnHover`, `delay`, `closeDelay`: as on the `trigger` part.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -840,7 +842,7 @@ export interface PopoverTriggerProps {
  * over the caller's. It takes the element's mount, so the caller can't set
  * another one on it.
  *
- * @stability unstable
+ * @stability experimental
  * @category components
  * @since 4.2.0
  */
@@ -913,7 +915,7 @@ export const PopoverTrigger = <Msg, R = never>(
  * History restore saves nothing of it: after Back, forward or a reload it
  * starts from `init`.
  *
- * @stability unstable
+ * @stability experimental
  * @category components
  * @since 4.2.0
  */
@@ -1200,7 +1202,7 @@ export const Popover = Html.component({
             )
             : viewport
         })
-        const popupPart = p.part("div", (b) => {
+        const popupPart = p.part(dialog.popup, (b) => {
           const popup = placed(b).attr("data-instant", instant)
           return dialog.mounted
             ? popup.onMount(
@@ -1259,7 +1261,7 @@ export const Popover = Html.component({
                 instant
               )
           ),
-          popup: <B extends View.PartTarget<"div">>(element: B) => popupPart(dialog.popup(element)),
+          popup: popupPart,
           arrow,
           viewport: viewportPart,
           title: dialog.title,

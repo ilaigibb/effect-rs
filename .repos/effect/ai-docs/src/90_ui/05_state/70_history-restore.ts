@@ -13,7 +13,12 @@ import { Html } from "effect/ui/html"
 // an instance that restores saved state replays `init` for its Commands.
 // Pipe an init Command through `Command.skipOnRestore` to skip it when restoring
 // work already recorded in the Model. Fresh mounts and hydration from server
-// state still run it. Owners of shared state restore like any other component.
+// state still run it. Providers of shared state restore like any other
+// component.
+// A provider hosted with `Component.provide` is saved with the host,
+// and a reload brings it back on the host's first mount. Back and forward
+// leave it alone while the host stays mounted. With `restore: false` it
+// starts from `init` after a reload.
 // Pass `restore: false` to `BrowserRouter.layer`, `BrowserRouter.layerHash`, or
 // `Router.memory` to disable saving and restoring state for the whole router.
 
@@ -46,8 +51,11 @@ export const ShareNoteForm = Html.component({
     error: Schema.NullOr(Schema.String)
   }),
   message: ShareNoteMessage,
-  // Runs when the Router saves, not on Back, so the password is never written
-  // to `history.state`. Clear what depends on a Command an `update` started
+  // This clears the password from the form's saved Model. A child with
+  // `onPropsChange` saves its own props even if the parent skips restore.
+  // Hold a secret prop in `Schema.Redacted` to omit it from history and
+  // server state. Setting `restore: false` on the child affects history only.
+  // Clear what depends on a Command an `update` started
   // (after Back, `sending: true` would wait for a request that isn't running)
   // and what only the DOM knew (hover, focus, a measurement). Use
   // `Schema.Redacted` in the Model instead when a value must never be

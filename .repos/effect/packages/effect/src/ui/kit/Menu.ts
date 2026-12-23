@@ -122,7 +122,8 @@
  * direction, Enter and Space open it, and in the submenu the arrow key
  * back in the submenu's direction closes it. Escape
  * closes the popup, or with `closeParentOnEsc` the whole menu, and Tab
- * closes it and moves focus on from the trigger.
+ * closes it and moves focus on from the trigger. Keys held with Alt, Ctrl
+ * or Meta, Escape included, are left to the browser.
  *
  * With a filter, focus stays in the input and the highlighted item is its
  * `aria-activedescendant`. The arrow keys move the highlight, Enter picks
@@ -255,7 +256,7 @@
  * if (!/role="menuitemcheckbox"[^>]* aria-checked="true"/.test(html)) throw new Error("the checkbox item isn't checked")
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 import * as Effect from "../../Effect.ts"
@@ -284,9 +285,18 @@ import {
 } from "./internal/attributes.ts"
 import { backdropStyle, blockers, cutPath } from "./internal/blocker.ts"
 import { isRtl, provided, rightToLeft } from "./internal/direction.ts"
-import { focusFinal, focusWith, isElement, isHTMLElement, keepFocus, override, ringFor } from "./internal/dom.ts"
+import {
+  elementOf,
+  focusFinal,
+  focusWith,
+  isElement,
+  isHTMLElement,
+  keepFocus,
+  override,
+  ringFor
+} from "./internal/dom.ts"
 import { type TextFilter, textFilter } from "./internal/filter.ts"
-import { isHover, methodOf, onHover } from "./internal/interaction.ts"
+import { isHover, methodOf, onHover, watchPointerMoves } from "./internal/interaction.ts"
 import { joinEscape } from "./internal/layers.ts"
 import { grouped, keyed } from "./internal/list.ts"
 import {
@@ -314,7 +324,7 @@ import * as Typeahead from "./Typeahead.ts"
  * filtering match, whether it can be picked, and whether a checkbox or
  * radio item is checked.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -328,7 +338,7 @@ export const MenuItem = Schema.Struct({
 /**
  * One item of a `Menu`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -338,7 +348,7 @@ export type MenuItem = typeof MenuItem.Type
  * How the menu was opened or closed: `"keyboard"` for a key or a click
  * from no pointer.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -352,7 +362,7 @@ export const MenuInteraction = Schema.Literals([
 /**
  * How the menu was opened or closed.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -387,7 +397,7 @@ export type MenuInteraction = typeof MenuInteraction.Type
  * A submenu that closes because its parent closed reports the parent's
  * reason.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -408,7 +418,7 @@ export const MenuChangeReason = Schema.Literals([
 /**
  * Why a `Menu` asks to open or close.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -419,7 +429,7 @@ export type MenuChangeReason = typeof MenuChangeReason.Type
  * and typeahead, `"pointer"` for hovering, and `"none"` for opening,
  * closing and filtering.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -432,7 +442,7 @@ export const MenuHighlightReason = Schema.Literals([
 /**
  * Why the highlighted item changed.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -443,7 +453,7 @@ export type MenuHighlightReason = typeof MenuHighlightReason.Type
  * `"input-clear"` for emptying the input, `"clear-press"` for the `clear`
  * part, and `"none"` for the menu having closed.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -457,7 +467,7 @@ export const MenuQueryReason = Schema.Literals([
 /**
  * Why the filter's query changes.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -468,7 +478,7 @@ export type MenuQueryReason = typeof MenuQueryReason.Type
  * anywhere in it, at its start, or at its end. Each ignores case, accents
  * and punctuation.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -481,7 +491,7 @@ export const MenuFilterMode = Schema.Literals([
 /**
  * How a filtering menu matches an item's label against the query.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -507,8 +517,8 @@ export type MenuFilterMode = typeof MenuFilterMode.Type
  *   when left out.
  * - `orientation`: `"vertical"`, the default, moves with ArrowDown and
  *   ArrowUp, and `"horizontal"` with ArrowRight and ArrowLeft.
- * - `highlightItemOnHover`: the pointer highlights the item it's over. True
- *   when left out.
+ * - `highlightItemOnHover`: moving the pointer highlights the item it's over.
+ *   True when left out. Pressing an item highlights it either way.
  * - `closeParentOnEsc`: in a submenu, Escape closes the whole menu and not
  *   only the submenu. False when left out.
  * - `openOnHover`: the pointer resting on the trigger for `delay`
@@ -544,7 +554,7 @@ export type MenuFilterMode = typeof MenuFilterMode.Type
  *   and `"inline-end"` with `align` `"start"` in a submenu. `topLayer:
  *   false` draws the menu in place, as the module describes.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -579,7 +589,7 @@ export const MenuProps = Schema.Struct({
 /**
  * The props of a `Menu`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -605,7 +615,7 @@ export type MenuProps = typeof MenuProps.Type
  * - `Settled`: reports that the popup's transitions ended, after it
  *   opened or closed.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -627,7 +637,7 @@ export const MenuEvents = UiSchema.TaggedEnum({
 /**
  * What a `Menu` emits.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -637,7 +647,7 @@ export type MenuEvents = typeof MenuEvents.Type
  * Where a menu's popup is in its transitions: `"starting"` for the first
  * frame after it opens, `"ending"` while it closes, `null` otherwise.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -651,7 +661,7 @@ const Instant = Schema.Literals(["click", "dismiss", "trigger-change", "group"])
  * once the popup has moved to another trigger, and `"group"` for a menu of
  * a `Menubar` that opened from another one, or closed for it.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -677,7 +687,8 @@ const ParentState = Schema.Struct({
   orientation: ListNavigation.Orientation,
   disabled: Schema.Boolean,
   topLayer: Schema.Boolean,
-  disabledItems: Schema.Array(Schema.String)
+  disabledItems: Schema.Array(Schema.String),
+  pointer: Schema.NullOr(Schema.String)
 })
 
 type ParentState = typeof ParentState.Type
@@ -739,7 +750,8 @@ const MenuMessage = UiSchema.TaggedEnum({
   ReleasedSpace: { action: Schema.NullOr(ItemAction) },
   EnteredItem: { value: Schema.String },
   LeftItem: {},
-  PressedItem: {},
+  MovedPointer: { value: Schema.String },
+  PressedItem: { value: Schema.String },
   ReleasedItem: { action: ItemAction, pointerType: Schema.String },
   ClickedItem: { action: ItemAction, pointerType: Schema.String },
   CompletedWaitBeforeResetTyping: {},
@@ -757,9 +769,11 @@ const MenuMessage = UiSchema.TaggedEnum({
   ChangedSubmenus: { submenus: Schema.Array(Submenu) },
   ChangedParent: { parent: ParentState },
   RequestedCloseByChild: { reason: MenuChangeReason },
+  CompletedChildPick: {},
   MovedViewport: { direction: Schema.String },
   SettledViewport: {},
   SettledTriggerChange: {},
+  ChangedFilter: {},
   ChangedInput: { value: Schema.String },
   PressedInputKey: { key: Schema.String, modified: Schema.Boolean },
   FocusedInput: {},
@@ -788,12 +802,19 @@ const MenuModel = Schema.Struct({
   trigger: Schema.NullOr(Schema.String),
   hoverTrigger: Schema.NullOr(Schema.String),
   hoverTriggerId: Schema.NullOr(Schema.String),
+  hoverDelay: Schema.Number,
   hoverCloseDelay: Schema.Number,
   closeDelay: Schema.Number,
   hovering: Schema.Boolean,
+  // The pointer is over this submenu's trigger but hasn't moved, so the hover delay hasn't started.
+  resting: Schema.Boolean,
   stick: Schema.Boolean,
   active: Schema.NullOr(Schema.String),
-  activeByKey: Schema.Boolean,
+  activeSource: MenuHighlightReason,
+  // An item the pointer has moved over or pressed since the menu opened or a key moved the highlight, else null.
+  // While null, items that appear or shift under a still pointer don't count as hovered.
+  pointer: Schema.NullOr(Schema.String),
+  focus: Schema.Number,
   typeahead: Typeahead.State,
   spaceDown: Schema.Boolean,
   placement: Schema.NullOr(Positioning.Placement),
@@ -833,7 +854,7 @@ type Base = Component.Step<MenuModel, MenuMessage, MenuEvents, never>
 interface Shared {
   readonly parent?: ParentState | undefined
   readonly menubar?: MenubarShared | undefined
-  readonly provider?: { readonly direction: string } | undefined
+  readonly direction?: { readonly direction: string } | undefined
 }
 
 type MenuUpdate =
@@ -841,7 +862,7 @@ type MenuUpdate =
   & {
     readonly reads: Shared
     send(
-      owner: "self",
+      provider: "self",
       message: Extract<MenuMessage, { readonly _tag: "RequestedCloseByChild" }>
     ): Base
   }
@@ -852,6 +873,12 @@ const wait = (name: string, completed: () => MenuMessage) =>
     { args: { delay: Schema.Number }, mode: "switch" },
     ({ delay }) => Effect.as(sleep(delay), completed())
   )
+
+const CloseAfterChildPick = Command.make(
+  "CloseAfterChildPick",
+  {},
+  () => Effect.succeed(MenuMessage.CompletedChildPick())
+)
 
 const WaitBeforeHoverOpen = wait(
   "WaitBeforeHoverOpen",
@@ -887,7 +914,7 @@ const barOf = ({ props, reads }: Reads): MenubarShared | undefined =>
 
 // The CSS `direction` a menu, its parent or its menubar found, unless a
 // `DirectionProvider` decides.
-const rtlOf = ({ reads }: { readonly reads: Shared }, css: boolean) => rightToLeft(reads.provider, css)
+const rtlOf = ({ reads }: { readonly reads: Shared }, css: boolean) => rightToLeft(reads.direction, css)
 
 const disabledOf = (input: Reads): boolean => {
   const parent = parentOf(input)
@@ -897,6 +924,9 @@ const disabledOf = (input: Reads): boolean => {
 }
 
 const hoverOf = (props: MenuProps, nested: boolean): boolean => props.openOnHover ?? nested
+
+// A submenu trigger that appears under a still pointer isn't hovered yet.
+const pointerRests = (input: Reads): boolean => parentOf(input)?.pointer === null
 
 const hoverOpened = (reason: MenuChangeReason | null, input: Reads): boolean =>
   reason === "trigger-hover" && barOf(input) === undefined
@@ -927,17 +957,14 @@ const firstEnabled = (
   return ordered.find(ListNavigation.available) ?? ordered[0]
 }
 
-const autoHighlighted = (props: MenuProps, query: string): string | null => {
-  const auto = props.autoHighlight
-  if (
-    auto === undefined || auto === false ||
-    (auto === true && query.trim() === "")
-  ) return null
-  const matches = matcherOf({ ...props, query })
-  return (matches === null
-    ? props.items[0]
-    : props.items.find((item) => matches(item.label)))?.value ?? null
-}
+const autoHighlighted = (
+  props: MenuProps,
+  visible?: ReadonlyArray<MenuItem>
+): string | null =>
+  !props.autoHighlight || props.query === undefined ||
+    (props.autoHighlight === true && props.query.trim() === "")
+    ? null
+    : (visible ?? visibleOf(props))[0]?.value ?? null
 
 const commit = (
   base: Base,
@@ -950,6 +977,25 @@ const commit = (
     : base.set(after).emit(
       MenuEvents.Highlighted({ value: after.active, reason })
     )
+
+// The highlight follows once the parent passes the query back, see `ChangedFilter`.
+const requestQuery = ($: MenuUpdate, query: string, reason: MenuQueryReason) =>
+  commit(
+    $,
+    $.model,
+    UiStruct.evolve($.model, {
+      active: $.props.autoHighlight ? $.model.active : null,
+      activeSource: "none",
+      pointer: null
+    }),
+    "none"
+  ).emit(MenuEvents.RequestedQuery({ query, reason }))
+
+const initialActive = (
+  props: MenuProps,
+  keyboard: boolean,
+  last = false
+): string | null => keyboard ? firstEnabled(visibleOf(props), last)?.value ?? null : null
 
 const open = (
   model: MenuModel,
@@ -971,11 +1017,7 @@ const open = (
   const sticks = hoverOpened(reason, $) || reason === "trigger-focus"
   const keyboard = method === "keyboard" && reason !== "trigger-hover" &&
     reason !== "trigger-focus"
-  const active = filteringOf(props) && props.autoHighlight === "always"
-    ? visibleOf(props)[0]?.value ?? null
-    : keyboard
-    ? firstEnabled(visibleOf(props), last)?.value ?? null
-    : null
+  const active = initialActive(props, keyboard, last)
   const next = UiStruct.evolve(model, {
     openMethod: method,
     closeMethod: null,
@@ -985,7 +1027,7 @@ const open = (
     hovering: reason === "trigger-hover",
     stick: sticks,
     active,
-    activeByKey: keyboard,
+    activeSource: keyboard ? "keyboard" : "none",
     typeahead: Typeahead.reset(model.typeahead),
     spaceDown: false,
     pressing: context === null && reason === "trigger-press" &&
@@ -1040,6 +1082,9 @@ const dismiss = (
   }).emit(MenuEvents.RequestedClose({ reason }))
 }
 
+const requestParentClose = ($: MenuUpdate, reason: MenuChangeReason): Base =>
+  parentOf($) === undefined ? $ : $.send("self", MenuMessage.RequestedCloseByChild({ reason }))
+
 const closeTree = (
   model: MenuModel,
   $: MenuUpdate,
@@ -1047,9 +1092,7 @@ const closeTree = (
   method: MenuInteraction | null,
   first?: MenuEvents
 ) => {
-  const base: Base = parentOf($) === undefined
-    ? $
-    : $.send("self", MenuMessage.RequestedCloseByChild({ reason }))
+  const base = requestParentClose($, reason)
   return dismiss(
     model,
     $,
@@ -1088,7 +1131,7 @@ const activate = (
     return commit(
       $,
       model,
-      UiStruct.evolve(next, { active: action.value }),
+      UiStruct.evolve(next, { active: action.value, activeSource: method === "keyboard" ? "keyboard" : "pointer" }),
       "none"
     ).emit(picked)
   }
@@ -1119,7 +1162,7 @@ const navigate = (model: MenuModel, $: MenuUpdate, key: string) => {
     : commit(
       $,
       model,
-      UiStruct.evolve(model, { active: item.value, activeByKey: true }),
+      UiStruct.evolve(model, { active: item.value, activeSource: "keyboard", pointer: null }),
       "keyboard"
     )
 }
@@ -1129,11 +1172,17 @@ const typeKey = (model: MenuModel, $: MenuUpdate, key: string) => {
   const from = model.active === null
     ? -1
     : items.findIndex((item) => item.value === model.active)
-  const { index, state } = Typeahead.step(model.typeahead, key, items, from)
+  // Omit disabled flags to include disabled matches.
+  const { index, state } = Typeahead.step(
+    model.typeahead,
+    key,
+    items.map(({ label }) => ({ label })),
+    from
+  )
   const item = items[index]
   const moved = item === undefined
     ? {}
-    : { active: item.value, activeByKey: true }
+    : { active: item.value, activeSource: "keyboard" as const, pointer: null }
   return commit(
     $,
     model,
@@ -1255,21 +1304,57 @@ const enterTrigger = (
         { group: true }
       )
   }
+  const resting = pointerRests($)
   const next = UiStruct.evolve($.model, {
     hovering: true,
+    resting,
     hoverTrigger: message.key,
     hoverTriggerId: message.triggerId,
+    hoverDelay: message.delay,
     hoverCloseDelay: message.closeDelay
   })
   if (disabledOf($)) return $.set(next)
   if (!props.open) {
-    return $.set(next).run(WaitBeforeHoverOpen.make({ delay: message.delay }))
+    return resting ? $.set(next) : $.set(next).run(WaitBeforeHoverOpen.make({ delay: message.delay }))
   }
   const stay = Command.interrupt(WaitBeforeHoverClose)
   return opensFor($.model, props, message.key, message.triggerId)
     ? $.set(next).run(stay)
     : hoverOpen(next, $).run(stay)
 }
+
+const pointAt = ($: MenuUpdate, value: string, highlights = $.props.highlightItemOnHover !== false): Base => {
+  if (!$.props.open) return $
+  return highlights && ($.model.active !== value || $.model.activeSource === "none")
+    ? commit(
+      $,
+      $.model,
+      UiStruct.evolve($.model, { pointer: value, active: value, activeSource: "pointer" }),
+      "pointer"
+    )
+    : $.evolve({ pointer: value })
+}
+
+const enterSubmenu = ($: MenuUpdate, reason: MenuChangeReason) =>
+  commit(
+    $,
+    $.model,
+    UiStruct.evolve($.model, {
+      openMethod: "keyboard",
+      reason,
+      trigger: "submenu",
+      hovering: false,
+      stick: false,
+      keyboard: true,
+      active: initialActive($.props, true),
+      activeSource: "keyboard",
+      pointer: null,
+      focus: $.model.focus + 1,
+      typeahead: Typeahead.reset($.model.typeahead),
+      spaceDown: false
+    }),
+    "none"
+  ).run(Command.interrupt(WaitBeforeHoverClose))
 
 const hoverOpen = (model: MenuModel, $: MenuUpdate) =>
   open(
@@ -1360,7 +1445,8 @@ const shares = (
   topLayer: props.topLayer ?? model.parentTopLayer,
   disabledItems: props.items.filter((item) => item.disabled === true).map((
     item
-  ) => item.value)
+  ) => item.value),
+  pointer: model.pointer
 })
 
 const TrackMenuArgs = {
@@ -1374,7 +1460,9 @@ const TrackMenuArgs = {
   nested: Schema.Boolean,
   initialFocus: Schema.Boolean,
   active: Schema.NullOr(Schema.String),
+  watchPointer: Schema.Boolean,
   scroll: Schema.Boolean,
+  focus: Schema.Number,
   pressing: Schema.Boolean,
   finalFocus: Schema.Boolean,
   focusLeft: Schema.Boolean,
@@ -1484,7 +1572,8 @@ const watch = (
 
     const focusActive = (
       scroll: boolean,
-      visible: boolean | undefined
+      visible: boolean | undefined,
+      enter = false
     ) => {
       if (!current.open) return
       const item = current.active === null
@@ -1501,7 +1590,7 @@ const watch = (
       if (item === null) {
         if (
           current.initialFocus && document.activeElement !== popup() &&
-          node.contains(document.activeElement)
+          (enter || node.contains(document.activeElement))
         ) {
           focusWith(popup(), visible)
         }
@@ -1536,6 +1625,8 @@ const watch = (
         send(MenuMessage.FoundTrigger({ id }))
       }
     }
+
+    const focusLost = () => document.activeElement === null || document.activeElement === document.body
 
     let before: HTMLElement | null = null
     const returnTo = () => current.context ? before : trigger()
@@ -1579,8 +1670,7 @@ const watch = (
       leftAt = null
       unblockParent()
       const focused = document.activeElement
-      const lost = focused === null || focused === document.body ||
-        node.contains(focused)
+      const lost = focusLost() || node.contains(focused)
       if (current.finalFocus && (lost || !current.focusLeft)) {
         const target = returnTo()
         const restore = () => focusFinal(document, current.popupId, target, lost, current.closeMethod)
@@ -1634,10 +1724,8 @@ const watch = (
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (!current.open || event.defaultPrevented) return
-      if (
-        event.key === "Tab" && !current.nested && !event.altKey &&
-        !event.ctrlKey && !event.metaKey
-      ) {
+      const chord = event.altKey || event.ctrlKey || event.metaKey
+      if (event.key === "Tab" && !current.nested && !chord) {
         const anchor = returnTo()
         // Inert only until the browser has moved focus on from the anchor, so a refused close leaves it usable.
         node.inert = true
@@ -1656,16 +1744,16 @@ const watch = (
       const field = input()
       if (field === null || event.target !== field || event.isComposing) return
       // The input's handler takes every key, so its Escape is cancelled here for the document listener to skip.
-      if (event.key === "Escape") return event.preventDefault()
+      if (event.key === "Escape" && !chord) return event.preventDefault()
       const item = current.active === null
         ? null
         : document.getElementById(current.active)
       const hasValue = field.value !== ""
-      const plain = !event.shiftKey && !event.ctrlKey && !event.altKey &&
-        !event.metaKey
+      const plain = !chord && !event.shiftKey
       if (
         item !== null &&
-        (event.key === "Enter" || (event.key === " " && !hasValue && plain))
+        ((event.key === "Enter" && !chord) ||
+          (event.key === " " && !hasValue && plain))
       ) {
         event.preventDefault()
         event.stopPropagation()
@@ -1674,7 +1762,7 @@ const watch = (
       }
       const nav = keys(current.orientation, current.provider ?? rtl)
       if (
-        current.orientation === "vertical" &&
+        current.orientation === "vertical" && !chord &&
         (event.key === nav.next || event.key === nav.previous)
       ) {
         event.preventDefault()
@@ -1948,16 +2036,26 @@ const watch = (
       if (previous.open && next.open && next.lock !== previous.lock) {
         cut(trigger())
       }
+      // Re-entry must move focus even if the active item is unchanged.
+      const entered = next.focus !== previous.focus
       if (previous.open && !next.open) {
         closing()
       } else if (!previous.open && next.open) {
         opening()
       } else if (
+        next.open && next.active === null && previous.active !== null &&
+        input() === null && focusLost() &&
+        document.getElementById(previous.active) === null
+      ) {
+        // The focused item was removed, so its popup takes the keys and its ring. An item still in the document
+        // lost focus to something else, such as a dialog opening over the menu.
+        focusWith(popup(), previous.scroll)
+      } else if (
         next.open &&
-        (next.active !== previous.active ||
+        (entered || next.active !== previous.active ||
           (next.scroll && next.trigger !== previous.trigger))
       ) {
-        focusActive(next.scroll, next.scroll)
+        focusActive(next.scroll, next.scroll, entered)
       }
       const switched = next.open && next.trigger !== viewportKey &&
         viewportKey !== null && next.trigger !== null
@@ -2032,13 +2130,21 @@ const watch = (
             node,
             signal,
             () => send(MenuMessage.PressedKey({ key: "Escape", action: null })),
-            open
+            open,
+            true
           )
         }
         document.addEventListener("mouseout", onTriggerLeave, {
           capture: true,
           passive: true,
           signal
+        })
+        watchPointerMoves(node, signal, (event) => {
+          if (!current.watchPointer) return
+          const item = elementOf(event.target)?.closest("[data-menu-item]")
+          // A submenu's popup is inside this one, and its own mount watches it.
+          if (item == null || item.closest("[data-menu-popup]") !== popup()) return
+          send(MenuMessage.MovedPointer({ value: item.getAttribute("data-menu-item")! }))
         })
         node.addEventListener("keydown", onKeyDown, { capture: true, signal })
         node.addEventListener("mousedown", (event) => {
@@ -2251,7 +2357,7 @@ const pressable = <B extends Handles<any>>(
  * `openOnHover`, `delay` and `closeDelay` set how the pointer opens and
  * closes the menu from it.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -2267,7 +2373,7 @@ export interface MenuTriggerOptions {
  * how the user pressed it, and the reason to pass to the menu as
  * `openReason`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -2281,7 +2387,7 @@ export interface MenuTriggerPress {
  * A `<button>` builder: what `MenuTrigger` accepts as `element`, from the
  * caller's `h.button`, and what it returns.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -2296,7 +2402,7 @@ export type MenuTriggerElement<Msg, R = never> = Html.Element<
 /**
  * The props of a `MenuTrigger`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -2344,7 +2450,7 @@ export interface MenuTriggerProps {
  * `onHover`, it reserves the element's mount slot, so the caller can't set
  * another mount on it.
  *
- * @stability unstable
+ * @stability experimental
  * @category components
  * @since 4.2.0
  */
@@ -2412,8 +2518,9 @@ export const MenuTrigger = <Msg, R = never>(
         (pointerType) => message(onPress, methodOf(pointerType), "trigger-press")
       ).on(
         "keydown",
-        ({ composing, key }) =>
-          !open && !composing && (key === "ArrowDown" || key === "ArrowUp")
+        ({ alt, composing, ctrl, key, meta }) =>
+          !open && !composing && !alt && !ctrl && !meta &&
+            (key === "ArrowDown" || key === "ArrowUp")
             ? message(onPress, "keyboard", "trigger-press")
             : undefined,
         { preventDefault: true }
@@ -2435,7 +2542,7 @@ export const MenuTrigger = <Msg, R = never>(
  * filters its own items: `contains`, `startsWith` and `endsWith` of a text
  * and a query, ignoring case, accents and punctuation by default.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -2450,7 +2557,7 @@ export interface MenuFilter {
  * `Intl.Collator` options over the defaults: search usage, base
  * sensitivity, punctuation ignored.
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */
@@ -2555,7 +2662,7 @@ export const menuFilter = (
  * History restore saves nothing of it: after Back, forward or a reload it
  * starts from `init`.
  *
- * @stability unstable
+ * @stability experimental
  * @category components
  * @since 4.2.0
  */
@@ -2578,7 +2685,7 @@ export const Menu = Html.component({
   },
   reads: {
     parent: {
-      owner: "self",
+      provider: "self",
       optional: true,
       report: (_model, props) => ({
         item: props.parentItem ?? "",
@@ -2587,7 +2694,7 @@ export const Menu = Html.component({
       onChange: (parent) => MenuMessage.ChangedParent({ parent })
     },
     menubar: {
-      owner: MenubarKey,
+      provider: MenubarKey,
       optional: true,
       report: (model, props) => ({
         open: props.open,
@@ -2597,12 +2704,12 @@ export const Menu = Html.component({
       }),
       onChange: (menubar) => MenuMessage.ChangedMenubar({ menubar })
     },
-    toolbar: { owner: ToolbarKey, optional: true },
-    provider: { owner: DirectionProvider, optional: true }
+    toolbar: { provider: ToolbarKey, optional: true },
+    direction: { provider: DirectionProvider, optional: true }
   },
   restore: false
 }).make({
-  init: () => ({
+  init: ({ props }) => ({
     mounted: false,
     started: false,
     openMethod: null,
@@ -2613,12 +2720,16 @@ export const Menu = Html.component({
     trigger: null,
     hoverTrigger: null,
     hoverTriggerId: null,
+    hoverDelay: 0,
     hoverCloseDelay: 0,
     closeDelay: 0,
     hovering: false,
+    resting: false,
     stick: false,
-    active: null,
-    activeByKey: false,
+    active: props.open && props.openMethod !== "keyboard" ? autoHighlighted(props) : null,
+    activeSource: "none",
+    pointer: null,
+    focus: 0,
     typeahead: Typeahead.initial,
     spaceDown: false,
     placement: null,
@@ -2642,6 +2753,7 @@ export const Menu = Html.component({
     barCurrent: null,
     provided: null
   }),
+  onPropsChange: (props) => props.open && filteringOf(props) ? MenuMessage.ChangedFilter() : undefined,
   update: {
     PressedTrigger: ($, { key, pointerType, triggerId }) => pressTrigger($, methodOf(pointerType), key, triggerId),
     ReleasedTrigger: ($) => $.evolve({ pressing: false }),
@@ -2652,7 +2764,7 @@ export const Menu = Html.component({
         : $.evolve({
           openMethod: null,
           active: null,
-          activeByKey: false,
+          activeSource: "none",
           pressing: false
         }),
     PressedContextTrigger: ($, { key, pointerType, triggerId, x, y }) => {
@@ -2703,7 +2815,7 @@ export const Menu = Html.component({
         Command.interrupt(WaitBeforeHoverOpen)
       ),
     CompletedWaitBeforeHoverOpen: ($) =>
-      $.props.open || !$.model.hovering || disabledOf($)
+      $.props.open || !$.model.hovering || disabledOf($) || pointerRests($)
         ? $.model
         : hoverOpen($.model, $),
     LeftHoverArea: ($) =>
@@ -2726,11 +2838,13 @@ export const Menu = Html.component({
     ClickedSubmenuTrigger: ($, { pointerType }) => pressTrigger($, methodOf(pointerType), "submenu", null),
     PressedSubmenuTriggerKey: ($, { key }) => {
       const parent = parentOf($)
-      if ($.props.open || parent === undefined || disabledOf($)) return $.model
+      if (parent === undefined || disabledOf($)) return $.model
       const reason = key === keys(parent.orientation, parent.rtl).open
         ? "list-navigation"
         : "trigger-press"
-      return open($.model, $, reason, "keyboard", "submenu", null)
+      return $.props.open
+        ? enterSubmenu($, reason)
+        : open($.model, $, reason, "keyboard", "submenu", null)
     },
     PressedKey: ($, { action, key }) => pressKey($.model, $, key, action),
     ReleasedSpace: ($, { action }) => {
@@ -2740,27 +2854,20 @@ export const Menu = Html.component({
         ? activate(next, $, action, "keyboard")
         : next
     },
-    EnteredItem: ($, { value }) =>
-      $.props.open && $.props.highlightItemOnHover !== false &&
-        $.model.active !== value
-        ? commit(
-          $,
-          $.model,
-          UiStruct.evolve($.model, { active: value, activeByKey: false }),
-          "pointer"
-        )
-        : $.model,
+    EnteredItem: ($, { value }) => $.model.pointer === null ? $.model : pointAt($, value),
     LeftItem: ($) =>
-      $.model.active === null || $.model.submenus.some((submenu) => submenu.open && submenu.item === $.model.active) ||
+      $.model.pointer === null || $.model.active === null ||
+        $.model.submenus.some((submenu) => submenu.open && submenu.item === $.model.active) ||
         filteringOf($.props)
         ? $.model
         : commit(
           $,
           $.model,
-          UiStruct.evolve($.model, { active: null, activeByKey: false }),
+          UiStruct.evolve($.model, { active: null, activeSource: "none" }),
           "pointer"
         ),
-    PressedItem: ($) => $.evolve({ pressedItem: true }),
+    MovedPointer: ($, { value }) => pointAt($, value),
+    PressedItem: ($, { value }) => pointAt($, value, true).evolve({ pressedItem: true }),
     ReleasedItem: ($, { action, pointerType }) =>
       $.model.pressing && $.model.releaseAllowed && !$.model.pressedItem &&
         action.kind !== "link"
@@ -2779,7 +2886,8 @@ export const Menu = Html.component({
       const next = UiStruct.evolve($.model, {
         mounted: true,
         closeMethod: null,
-        focusLeft: false
+        focusLeft: false,
+        pointer: null
       })
       // A detached `MenuTrigger` bypasses the menu's own opening logic.
       if (props.openMethod !== "keyboard" || $.model.active !== null) {
@@ -2789,7 +2897,7 @@ export const Menu = Html.component({
       return commit(
         $,
         $.model,
-        UiStruct.evolve(next, { active, activeByKey: true }),
+        UiStruct.evolve(next, { active, activeSource: "keyboard" }),
         "none"
       )
     },
@@ -2804,6 +2912,7 @@ export const Menu = Html.component({
         openMethod: null,
         pressedItem: false,
         active: null,
+        activeSource: "none",
         transitioning: false,
         direction: null,
         instant: $.model.instant === "trigger-change" ? null : $.model.instant
@@ -2838,39 +2947,52 @@ export const Menu = Html.component({
       if ($.props.parentItem === undefined) return $.model
       const next = UiStruct.evolve($.model, {
         rtl: parent.rtl,
-        parentTopLayer: parent.topLayer
+        parentTopLayer: parent.topLayer,
+        resting: $.model.hovering && parent.pointer === null
       })
-      if (!$.props.open) return next
+      if (!$.props.open) {
+        // Only the first move starts the delay, so a consumer that declined the open isn't asked again.
+        return $.model.resting && $.model.hovering && parent.open && parent.pointer === $.props.parentItem
+          ? $.set(next).run(WaitBeforeHoverOpen.make({ delay: $.model.hoverDelay }))
+          : next
+      }
       if (!parent.open) return dismiss(next, $, parent.reason ?? "none", null)
       if (parent.active !== null && parent.active !== $.props.parentItem) {
         return dismiss(next, $, "sibling-open", null)
       }
       return next
     },
-    RequestedCloseByChild: ($, { reason }) =>
-      $.props.open
-        ? closeTree(
-          $.model,
-          $,
-          reason,
-          reason === "escape-key" ? "keyboard" : null
-        )
-        : $.model,
+    RequestedCloseByChild: ($, { reason }) => {
+      if (!$.props.open) return $.model
+      // Forward before Picked can close this menu, but defer our own
+      // dismissal so the child stays mounted long enough to deliver Picked.
+      return reason === "item-press"
+        ? requestParentClose($, reason).run(CloseAfterChildPick.make())
+        : closeTree($.model, $, reason, reason === "escape-key" ? "keyboard" : null)
+    },
+    CompletedChildPick: ($) => dismiss($.model, $, "item-press", null),
     MovedViewport: ($, { direction }) => $.evolve({ transitioning: true, direction, instant: null }),
     SettledViewport: ($) => $.evolve({ transitioning: false }),
     SettledTriggerChange: ($) => $.props.open ? $.evolve({ instant: "trigger-change" }) : $.model,
-    ChangedInput: ($, { value }) => {
-      const props = $.props
-      if (!props.open || disabledOf($)) return $.model
-      const reason = value === "" ? "input-clear" : "input-change"
-      const next = UiStruct.evolve($.model, {
-        active: autoHighlighted(props, value),
-        activeByKey: false
-      })
-      return commit($, $.model, next, "none").emit(
-        MenuEvents.RequestedQuery({ query: value, reason })
-      )
+    ChangedFilter: ($) => {
+      const { model, props } = $
+      // ShowedPopup handles keyboard opens from a detached trigger.
+      if (!model.mounted && props.openMethod === "keyboard") return model
+      const visible = visibleOf(props)
+      // Keep a keyboard or pointer choice while it's still visible.
+      return model.activeSource !== "none" && visible.some((item) => item.value === model.active)
+        ? model
+        : commit(
+          $,
+          model,
+          UiStruct.evolve(model, { active: autoHighlighted(props, visible), activeSource: "none" }),
+          "none"
+        )
     },
+    ChangedInput: ($, { value }) =>
+      !$.props.open || disabledOf($)
+        ? $.model
+        : requestQuery($, value, value === "" ? "input-clear" : "input-change"),
     PressedInputKey: ($, { key, modified }) => {
       const props = $.props
       const next = UiStruct.evolve($.model, { keyboard: true })
@@ -2900,13 +3022,7 @@ export const Menu = Html.component({
       if (!props.open || disabledOf($) || (props.query ?? "") === "") {
         return $.model
       }
-      const next = UiStruct.evolve($.model, {
-        active: autoHighlighted(props, ""),
-        activeByKey: false
-      })
-      return commit($, $.model, next, "none").emit(
-        MenuEvents.RequestedQuery({ query: "", reason: "clear-press" })
-      )
+      return requestQuery($, "", "clear-press")
     },
     PressedBarKey: ($, { key, trigger }) =>
       disabledOf($)
@@ -3117,7 +3233,10 @@ export const Menu = Html.component({
           .on("blur", MenuMessage.BlurredTrigger())
           .on(
             "keydown",
-            ({ composing, key: pressed }) => composing ? undefined : triggerKey(pressed, key, triggerId),
+            ({ alt, composing, ctrl, key: pressed, meta }) =>
+              composing || alt || ctrl || meta
+                ? undefined
+                : triggerKey(pressed, key, triggerId),
             {
               preventDefault: true
             }
@@ -3235,8 +3354,8 @@ export const Menu = Html.component({
       )
         .on(
           "keydown",
-          ({ composing, key }) =>
-            !composing &&
+          ({ alt, composing, ctrl, key, meta }) =>
+            !composing && !alt && !ctrl && !meta &&
               (key === parentKeys.open || key === "Enter" || key === " ")
               ? MenuMessage.PressedSubmenuTriggerKey({ key })
               : undefined,
@@ -3312,14 +3431,16 @@ export const Menu = Html.component({
           active: highlighted !== null && items.has(highlighted)
             ? itemId(highlighted)
             : null,
-          scroll: model.activeByKey,
+          watchPointer: open && model.pointer === null,
+          scroll: model.activeSource === "keyboard",
+          focus: model.focus,
           pressing: model.pressing,
           finalFocus: props.finalFocus !== false,
           focusLeft: model.focusLeft,
           closeMethod: model.closeMethod,
           hoverClose: open && hovered,
           rtl: cssRtl,
-          provider: provided(p.reads.provider),
+          provider: provided(p.reads.direction),
           trigger: activeTrigger,
           popupId,
           inputId: filtering ? inputId : null,
@@ -3344,9 +3465,10 @@ export const Menu = Html.component({
     const keyMessage = (action: ItemAction | null) => (event: Html.KeyPayload) =>
       event.composing || (event.key === "Enter" && action?.kind === "link")
         ? undefined
-        : event.key.startsWith("Arrow") || event.key === "Home" ||
-            event.key === "End" || event.key === "Enter" ||
-            event.key === "Escape" || Typeahead.isPrintable(event)
+        : !event.alt && !event.ctrl && !event.meta &&
+            (event.key.startsWith("Arrow") || event.key === "Home" ||
+              event.key === "End" || event.key === "Enter" ||
+              event.key === "Escape" || Typeahead.isPrintable(event))
         ? MenuMessage.PressedKey({ key: event.key, action })
         : undefined
 
@@ -3441,12 +3563,18 @@ export const Menu = Html.component({
         hidden: flag(!shownItem),
         "data-menu-item": value
       })
-      const own = onHover(
-        checks ? checkedAttrs(attrs, item.checked === true) : attrs,
-        () => hovers && !active ? MenuMessage.EnteredItem({ value }) : undefined,
-        () => hovers ? MenuMessage.LeftItem() : undefined
-      )
-        .on("mousedown", MenuMessage.PressedItem())
+      const base = checks ? checkedAttrs(attrs, item.checked === true) : attrs
+      const own = (hovers
+        ? onHover(
+          base,
+          MenuMessage.EnteredItem({ value }),
+          MenuMessage.LeftItem()
+        )
+        : base)
+        .on(
+          "mousedown",
+          ({ pointerType }) => pointerType === "touch" ? undefined : MenuMessage.PressedItem({ value })
+        )
         .on(
           "mouseup",
           ({ pointerType }) =>
@@ -3592,12 +3720,9 @@ export const Menu = Html.component({
         .disabled(disabled)
         .on("input", ({ value }) => MenuMessage.ChangedInput({ value }))
         .on("keydown", ({ alt, composing, ctrl, key, meta, shift }) =>
-          composing
+          composing || alt || ctrl || meta
             ? undefined
-            : MenuMessage.PressedInputKey({
-              key,
-              modified: alt || ctrl || meta || shift
-            }))
+            : MenuMessage.PressedInputKey({ key, modified: shift }))
         .on("mousedown", MenuMessage.PressedInput())
         .on("focus", MenuMessage.FocusedInput())
         .on("blur", MenuMessage.BlurredInput())

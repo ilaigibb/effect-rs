@@ -18,7 +18,7 @@
  * `TestHost.setVisible` and `TestHost.setOnline` (which `TestHost.layer()`
  * always provides, starting `true`).
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 import { dev } from "#ui/dev"
@@ -52,16 +52,17 @@ import * as signals from "./internal/signals.ts"
  * end every press, including one the browser cancels, such as a touch that
  * turns into a scroll, which sends no `mouseup`.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
 export interface DocumentEvents {
   readonly keydown: Html.KeyPayload
   readonly keyup: Html.KeyPayload
-  readonly mousedown: Html.PointerPayload
-  readonly mouseup: Html.PointerPayload
-  readonly click: Html.PointerPayload
+  readonly mousedown: Html.ClickPayload
+  readonly mouseup: Html.ClickPayload
+  readonly click: Html.ClickPayload
+  readonly dblclick: Html.ClickPayload
   readonly pointerup: Html.PointerPayload
   readonly pointercancel: Html.PointerPayload
 }
@@ -69,7 +70,7 @@ export interface DocumentEvents {
 /**
  * The viewport's `innerWidth` and `innerHeight` when a window `resize` fires.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -79,26 +80,41 @@ export interface ResizePayload {
 }
 
 /**
+ * The payload of a window `blur`: whether the document still has focus
+ * (`document.hasFocus()`), such as when focus moved into an embedded
+ * `<iframe>`. Omitted (`undefined`) by custom `GlobalEvents` sources that
+ * don't report it, which means an ordinary window blur.
+ *
+ * @stability experimental
+ * @category events
+ * @since 4.2.0
+ */
+export interface WindowBlurPayload {
+  readonly within?: boolean | undefined
+}
+
+/**
  * The events `onWindow` listens for, with their payloads.
  *
  * **Details**
  *
  * `focus` and `blur` don't bubble, so a listener in the bubble phase hears
  * only the window's own: the window gaining and losing focus, not an element
- * in it.
+ * in it. `blur`'s `within` is `document.hasFocus()` (`true` when focus moved
+ * into an `<iframe>`); omitting it means an ordinary window blur.
  *
  * Page `scroll` events bubble from the document to the window; element scroll
  * events don't bubble. With `capture: true`, the listener also receives element
  * scrolls. In either phase, `top` and `left` are the page's `window.scrollY`
  * and `window.scrollX` when the event fires.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
 export interface WindowEvents {
   readonly focus: {}
-  readonly blur: {}
+  readonly blur: WindowBlurPayload
   readonly scroll: Html.ScrollPayload
   readonly resize: ResizePayload
 }
@@ -122,7 +138,7 @@ export interface WindowEvents {
  * element given to {@link holdModal}, is in the document, wherever the event
  * started. `HtmlKeyboard.shortcuts` skips rows without `whileModal` then.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -136,7 +152,7 @@ export type GlobalPayload<P> = P & {
  * The payload of `onCustomEvent`: the event's `detail`, which is `null`
  * when the event has none.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -150,7 +166,7 @@ export interface CustomEventPayload {
  * the capture phase, before any element sees the event, so a handler that
  * stops it can't hide it.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -177,7 +193,7 @@ export interface GlobalEventOptions extends View.EventOptions {
  * `fireDocument`, `fireCustomEvent` and `fireWindow`, or with
  * `TestGlobalEvents` from `effect/ui/html/testing`.
  *
- * @stability unstable
+ * @stability experimental
  * @category services
  * @since 4.2.0
  */
@@ -197,7 +213,7 @@ export interface GlobalEvents {
  * The source of document and window events. It defaults to one that never
  * fires.
  *
- * @stability unstable
+ * @stability experimental
  * @category references
  * @since 4.2.0
  */
@@ -335,7 +351,7 @@ const listenFor = (
  * }).pipe(Effect.scoped, Effect.runSync)
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category subscriptions
  * @since 4.2.0
  */
@@ -400,7 +416,7 @@ export const onDocument = <K extends keyof DocumentEvents, Msg>(
  * }).pipe(Effect.scoped, Effect.runSync)
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category subscriptions
  * @since 4.2.0
  */
@@ -419,7 +435,7 @@ export const shortcuts = <
  * The options of {@link keySequences}: those of {@link onDocument}, and
  * `timeout`, the longest gap allowed between two presses of a row.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -495,7 +511,7 @@ export interface KeySequenceOptions extends GlobalEventOptions {
  * }).pipe(Effect.scoped, Effect.runSync)
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category subscriptions
  * @since 4.2.0
  */
@@ -567,7 +583,7 @@ const modifiers = ["Shift", "Control", "Alt", "Meta", "AltGraph"]
  * A modal moved to another document needs a new hold there, and the old one
  * released. Release it as the modal starts closing.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -601,7 +617,7 @@ export const holdModal: (element: Element) => () => void = modals.hold
  * subscriptions().map((subscription) => subscription.key) // => ['effect/ui/html/window:"focus"', 'effect/ui/html/window:"blur"']
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category subscriptions
  * @since 4.2.0
  */
@@ -654,7 +670,7 @@ export const onWindow = <K extends keyof WindowEvents, Msg>(
  * }).pipe(Effect.scoped, Effect.runSync)
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category subscriptions
  * @since 4.2.0
  */
@@ -679,7 +695,7 @@ export const onCustomEvent = <Msg>(
  * nothing. A test fires them with `HtmlScene`'s `frame`, or with
  * `TestAnimationFrames` from `effect/ui/html/testing`.
  *
- * @stability unstable
+ * @stability experimental
  * @category services
  * @since 4.2.0
  */
@@ -691,7 +707,7 @@ export interface AnimationFrames {
 /**
  * The source of animation frames. It defaults to one that never fires.
  *
- * @stability unstable
+ * @stability experimental
  * @category references
  * @since 4.2.0
  */
@@ -755,7 +771,7 @@ export const AnimationFrames: Context.Reference<AnimationFrames> = frames.Animat
  * }).pipe(Effect.scoped, Effect.runSync)
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category subscriptions
  * @since 4.2.0
  */
@@ -816,7 +832,7 @@ const noop = () => {}
  * The default returns `undefined` and never notifies listeners. In tests, use
  * `HtmlScene.mediaQuery` or `TestMediaQueries` from `effect/ui/html/testing`.
  *
- * @stability unstable
+ * @stability experimental
  * @category services
  * @since 4.2.0
  */
@@ -832,7 +848,7 @@ export interface MediaQueries {
  * The source of CSS media query matches. It defaults to one that never fires
  * and sends nothing.
  *
- * @stability unstable
+ * @stability experimental
  * @category references
  * @since 4.2.0
  */
@@ -921,7 +937,7 @@ const attachValue = (
  * }).pipe(Effect.scoped, Effect.runSync)
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category subscriptions
  * @since 4.2.0
  */
@@ -1029,7 +1045,7 @@ const attachConnectivity = makeAttachSignal(
  * }).pipe(Effect.scoped, Effect.runSync)
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category subscriptions
  * @since 4.2.0
  */
@@ -1097,7 +1113,7 @@ export const onVisibility = <Msg>(
  * }).pipe(Effect.scoped, Effect.runSync)
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category subscriptions
  * @since 4.2.0
  */

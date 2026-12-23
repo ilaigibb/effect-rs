@@ -103,7 +103,7 @@
  * // The live wiring provides `DeleteTodo.layer`, which requires `KeyValueStore`.
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 import type * as Cause from "../Cause.ts"
@@ -134,7 +134,7 @@ import type * as Renderer from "./Renderer.ts"
 /**
  * Identifies a Command value.
  *
- * @stability unstable
+ * @stability experimental
  * @category type ids
  * @since 4.2.0
  */
@@ -143,7 +143,7 @@ export const TypeId = "~effect/ui/Command" as const
 /**
  * Identifies a Command value.
  *
- * @stability unstable
+ * @stability experimental
  * @category type ids
  * @since 4.2.0
  */
@@ -152,7 +152,7 @@ export type TypeId = typeof TypeId
 /**
  * Identifies a Command definition: a factory from `make` or a `Service` class.
  *
- * @stability unstable
+ * @stability experimental
  * @category type ids
  * @since 4.2.0
  */
@@ -161,7 +161,7 @@ export const DefinitionTypeId = "~effect/ui/Command/Definition" as const
 /**
  * Identifies a Command definition: a factory from `make` or a `Service` class.
  *
- * @stability unstable
+ * @stability experimental
  * @category type ids
  * @since 4.2.0
  */
@@ -171,7 +171,7 @@ export type DefinitionTypeId = typeof DefinitionTypeId
  * Identifies a Command issued by a `Service` whose body can fail, before
  * `match` has mapped its two channels to messages.
  *
- * @stability unstable
+ * @stability experimental
  * @category type ids
  * @since 4.2.0
  */
@@ -180,7 +180,7 @@ export const UnmatchedTypeId = "~effect/ui/Command/Unmatched" as const
 /**
  * Identifies an unmatched Command.
  *
- * @stability unstable
+ * @stability experimental
  * @category type ids
  * @since 4.2.0
  */
@@ -208,7 +208,7 @@ export type UnmatchedTypeId = typeof UnmatchedTypeId
  * needs to know in the Model, such as a `Submitting` state, and issue nothing
  * while it holds.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -217,7 +217,7 @@ export type Mode = "concurrent" | "switch" | "queue"
 /**
  * What `args` accepts: a fields record or a `Schema.Struct`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -228,7 +228,7 @@ export type ArgsInput =
 /**
  * The fields of an `args` input.
  *
- * @stability unstable
+ * @stability experimental
  * @category utility types
  * @since 4.2.0
  */
@@ -240,7 +240,7 @@ export type ArgsFields<In> = In extends Schema.Struct<infer Fields> ? Fields
  * The decoded args struct of an `args` input: what the body, `invalidates`,
  * `optimistic` and `writes` get.
  *
- * @stability unstable
+ * @stability experimental
  * @category utility types
  * @since 4.2.0
  */
@@ -258,7 +258,7 @@ type Json =
 /**
  * The args fields a `group` may name: those whose encoded form is JSON.
  *
- * @stability unstable
+ * @stability experimental
  * @category utility types
  * @since 4.2.0
  */
@@ -275,7 +275,7 @@ export type GroupField<In> =
  * `group` fields of the Command's args, or none for a Command without a
  * `group`.
  *
- * @stability unstable
+ * @stability experimental
  * @category utility types
  * @since 4.2.0
  */
@@ -285,7 +285,7 @@ export type GroupArg<Args, G extends string> = [G] extends [never] ? []
 /**
  * The arguments of `make`: optional when every field of the args is.
  *
- * @stability unstable
+ * @stability experimental
  * @category utility types
  * @since 4.2.0
  */
@@ -307,7 +307,7 @@ export type MakeArgs<Args> = {} extends Args ? [args?: Args] : [args: Args]
  *   those fields, encoded. Without it, all runs of a Command in one instance
  *   are one group.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -343,7 +343,7 @@ export interface Options<In extends ArgsInput, G extends string> {
  * }
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -356,7 +356,7 @@ export interface FrameworkServices {
 /**
  * The union of the registered framework services.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -367,7 +367,7 @@ export type FrameworkService = FrameworkServices[keyof FrameworkServices]
  * it's issued. A story test reads these off the issued Command without a
  * cache. `make` Commands declare nothing.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -400,7 +400,7 @@ export interface Declared {
  * unsampled root stays unsampled. `Tracer.Span` and `Tracer.ExternalSpan`
  * match this shape as well.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -413,7 +413,7 @@ export const SpanContext = /*#__PURE__*/ Schema.Struct({
 /**
  * A Command run's span coordinates.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -422,7 +422,7 @@ export type SpanContext = typeof SpanContext.Type
 /**
  * The data every issued Command carries, matched or not.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -444,6 +444,11 @@ export interface Data extends Declared {
    */
   readonly skipOnRestore?: true | undefined
   /**
+   * When `true`, server rendering drops this Command without reporting
+   * `ServerCommandIssued`.
+   */
+  readonly skipOnServer?: true | undefined
+  /**
    * The args Schema, for the log.
    *
    * @internal
@@ -463,7 +468,7 @@ export interface Data extends Declared {
 /**
  * The shared fields of an issued Command.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -490,7 +495,7 @@ export interface Proto<out Msg, in Source = Msg, in SourceE = never> extends Pip
  * Phantom variance for a Command's message type and the success and failure
  * of its definition.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -504,7 +509,7 @@ export interface Variance<out Msg, in Source, in SourceE = never> {
  * The kind of an issued Command: `"Effect"` for one message, `"Stream"` for a
  * Stream of them.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -527,7 +532,7 @@ export type Kind = "Effect" | "Stream"
  * One interface for both kinds, rather than two, is what lets
  * `command.pipe(Command.map((result) => ...))` infer `result`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -563,7 +568,7 @@ export interface Issued<
  * `match` maps both channels. It already carries the Command's data: its
  * name, args and what it declares about the cache.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -588,7 +593,7 @@ export interface Unmatched<out A, out E, out R, out K extends Kind> extends Pipe
  * It produces no message. With a group key, only the runs of that group are
  * interrupted.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -612,7 +617,7 @@ export interface Interrupt extends Pipeable.Pipeable {
  * result is `never` (`Effect.never`, `Effect.die`, `Stream.never`) produces
  * no message, so any component can run it.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -624,7 +629,7 @@ export type Command<Msg, R = never> =
 /**
  * The requirements of a Command, or of a union of them.
  *
- * @stability unstable
+ * @stability experimental
  * @category utility types
  * @since 4.2.0
  */
@@ -633,7 +638,7 @@ export type Requirements<C> = C extends Issued<infer _Msg, infer R, infer _S, in
 /**
  * The message type of a Command, or of a union of them.
  *
- * @stability unstable
+ * @stability experimental
  * @category utility types
  * @since 4.2.0
  */
@@ -645,7 +650,7 @@ export type Message<C> = C extends Proto<infer Msg, infer _Source, infer _Source
  * What resolves a Command in a story: the definition's own success, for a
  * definition or an issued Command, before any `map` or `match`.
  *
- * @stability unstable
+ * @stability experimental
  * @category utility types
  * @since 4.2.0
  */
@@ -658,7 +663,7 @@ export type Result<C> = C extends Proto<infer _Msg, infer Source, infer _SourceE
  * What fails a Command in a story: the definition's own typed failure, for a
  * definition or an issued Command, before `match`.
  *
- * @stability unstable
+ * @stability experimental
  * @category utility types
  * @since 4.2.0
  */
@@ -672,7 +677,7 @@ export type Failure<C> = C extends Proto<infer _Msg, infer _Source, infer Source
  * a Command whose kind is `"Effect" | "Stream"` becomes a union of the two kinds,
  * so it still fits `Command<B>`.
  *
- * @stability unstable
+ * @stability experimental
  * @category utility types
  * @since 4.2.0
  */
@@ -692,7 +697,7 @@ export type Mapped<C, B> = C extends Issued<infer _Msg, infer R, infer Source, i
  * `E` the body's typed failure and `G` its `group` fields. Story steps
  * such as `resolve` take a definition and are typed by it.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -720,7 +725,7 @@ export interface Definition<
 /**
  * Helper types for `Definition`.
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 export declare namespace Definition {
@@ -773,7 +778,7 @@ export declare namespace Definition {
  * What `Command.make` returns: a definition whose `make` issues the Command
  * from its args struct.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -801,7 +806,7 @@ export interface Factory<
  * A `Context.Service` holding the Command's implementation. Attach one with
  * `toLayer` (or fake with `X.toLayer(fn)`), and issue Commands with `make`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -870,7 +875,7 @@ type BodyResult<Success extends Schema.Top> = [Success] extends [Component.NoopS
 /**
  * Helper types for `Service`.
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 export declare namespace Service {
@@ -1162,7 +1167,7 @@ const define = (
 /**
  * Returns `true` if `u` is a Command.
  *
- * @stability unstable
+ * @stability experimental
  * @category guards
  * @since 4.2.0
  */
@@ -1172,7 +1177,7 @@ export const isCommand = (u: unknown): u is Command<unknown, unknown> => Predica
  * Returns `true` if `u` is a Command issued by a `Service` whose body can
  * fail, before `match`.
  *
- * @stability unstable
+ * @stability experimental
  * @category guards
  * @since 4.2.0
  */
@@ -1184,7 +1189,7 @@ export const isUnmatched = (
  * Returns `true` if `u` is a Command definition: a factory from `make` or a
  * `Service` class.
  *
- * @stability unstable
+ * @stability experimental
  * @category guards
  * @since 4.2.0
  */
@@ -1193,7 +1198,7 @@ export const isDefinition = (u: unknown): u is Definition.Any => Predicate.hasPr
 /**
  * The name of a Command definition: the factory's name, or the service's key.
  *
- * @stability unstable
+ * @stability experimental
  * @category accessors
  * @since 4.2.0
  */
@@ -1260,7 +1265,7 @@ type UnsupportedServices<R> = [Exclude<R, FrameworkService>] extends [never] ? n
  * // In a component: `$.run(RollDie.make({ sides: 6 }))`, pending in a story as { name: "RollDie", args: { sides: 6 } }
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */
@@ -1396,7 +1401,7 @@ export const make: {
  * const Fake = SaveTodo.toLayer(() => Effect.succeed(Message.SucceededSaveTodo()))
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */
@@ -1555,7 +1560,7 @@ export const Service: <Self>() => {
  * )
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category mapping
  * @since 4.2.0
  */
@@ -1610,7 +1615,7 @@ export const map: {
  * form, `Command.as(input, message)`, to preserve each branch's types.
  *
  * @see map
- * @stability unstable
+ * @stability experimental
  * @category mapping
  * @since 4.2.0
  */
@@ -1660,7 +1665,7 @@ export const as: {
  * ```
  *
  * @see as
- * @stability unstable
+ * @stability experimental
  * @category mapping
  * @since 4.2.0
  */
@@ -1717,7 +1722,7 @@ export const asNoop = <C extends Command<any, any>>(
  *   }))
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category mapping
  * @since 4.2.0
  */
@@ -1746,7 +1751,7 @@ export const match: {
  * Passes when `C` is an issued or unmatched Effect-kind `Service` Command,
  * and otherwise says why `Command.afterRefetch` doesn't take it.
  *
- * @stability unstable
+ * @stability experimental
  * @category utility types
  * @since 4.2.0
  */
@@ -1754,10 +1759,14 @@ export type AwaitsRefetch<C> = C extends Unmatched<infer _A, infer _E, infer R, 
   : C extends Issued<infer _Msg, infer R, infer _S, infer K, infer _SE> ? AwaitsRefetchOf<R, K>
   : never
 
-// `SourceE` is contravariant: `never` admits every issued Command.
+// `Source` and `SourceE` are contravariant: `never` admits every issued Command.
 type Awaitable =
-  | Issued<any, any, any, Kind, never>
+  | Issued<any, any, never, Kind, never>
   | Unmatched<any, any, any, Kind>
+
+// Re-issues `self` with `fields` set, keeping it unmatched if it was.
+const withFields = (self: Awaitable, fields: Partial<Data>): any =>
+  makeIssued({ ...(self as unknown as Fields), ...fields }, UnmatchedTypeId in self)
 
 type AwaitsRefetchOf<R, K> = [K] extends ["Effect"] ? [R] extends [never] ? {
       readonly "Command.afterRefetch takes a Command.Service Command. A Command.make Command invalidates nothing": never
@@ -1824,7 +1833,7 @@ type AwaitsRefetchOf<R, K> = [K] extends ["Effect"] ? [R] extends [never] ? {
  * )
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category mapping
  * @since 4.2.0
  */
@@ -1833,14 +1842,10 @@ export const afterRefetch: {
     budget: Duration.Input
   ): <C extends Awaitable>(self: C & AwaitsRefetch<C>) => C
   <C extends Awaitable>(self: C & AwaitsRefetch<C>, budget: Duration.Input): C
-} = dual(2, (self: Awaitable, budget: Duration.Input): any =>
-  makeIssued(
-    {
-      ...(self as unknown as Fields),
-      afterRefetch: Duration.fromInputUnsafe(budget)
-    },
-    UnmatchedTypeId in self
-  ))
+} = dual(
+  2,
+  (self: Awaitable, budget: Duration.Input): any => withFields(self, { afterRefetch: Duration.fromInputUnsafe(budget) })
+)
 
 /**
  * Runs a Command as a child of an earlier span context, continuing its trace
@@ -1878,7 +1883,7 @@ export const afterRefetch: {
  * command.parentSpan // => parent
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category mapping
  * @since 4.2.0
  */
@@ -1897,13 +1902,7 @@ export const withParentSpan: {
       span == null || span.traceId === noSpan.traceId ||
       span.spanId === noSpan.spanId
     ) return self
-    return makeIssued(
-      {
-        ...(self as unknown as Fields),
-        parentSpan: spanContextOf(span)
-      },
-      UnmatchedTypeId in self
-    )
+    return withFields(self, { parentSpan: spanContextOf(span) })
   }
 )
 
@@ -1936,15 +1935,45 @@ export const withParentSpan: {
  * start.skipOnRestore // => true
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category mapping
  * @since 4.2.0
  */
-export const skipOnRestore = <C extends Awaitable>(self: C): C =>
-  makeIssued(
-    { ...(self as unknown as Fields), skipOnRestore: true },
-    UnmatchedTypeId in self
-  )
+export const skipOnRestore = <C extends Awaitable>(self: C): C => withFields(self, { skipOnRestore: true })
+
+/**
+ * Marks a Command the server is expected to drop, so it isn't reported as
+ * `ServerCommandIssued`. The browser still runs it.
+ *
+ * **When to use**
+ *
+ * Use when `update` issues a Command the browser repeats after hydration.
+ * Data the server renders still belongs in a query.
+ *
+ * **Details**
+ *
+ * Accepts issued and unmatched Commands; `match` and `map` preserve the
+ * marker. The server still logs `CommandDropped`. `Command.interrupt`
+ * needs no marker: the server ignores it.
+ *
+ * **Example** (Restarting a tracker when a prop changes)
+ *
+ * ```ts import.meta.vitest
+ * import { Command } from "effect/ui"
+ * import { Effect, Schema } from "effect"
+ *
+ * const Track = Command.make("Track", { args: { order: Schema.String } }, () => Effect.never)
+ *
+ * // In `update`: `$.run(Command.interrupt(Track)).run(track)`
+ * const track = Track.make({ order: "order-2" }).pipe(Command.skipOnServer)
+ * track.skipOnServer // => true
+ * ```
+ *
+ * @stability experimental
+ * @category mapping
+ * @since 4.2.2
+ */
+export const skipOnServer = <C extends Awaitable>(self: C): C => withFields(self, { skipOnServer: true })
 
 /**
  * Issues a Command that interrupts the running and queued runs of another one.
@@ -1961,7 +1990,8 @@ export const skipOnRestore = <C extends Awaitable>(self: C): C =>
  * a `queue` or `switch` run issued after the interrupt starts once the
  * interrupted run's cleanup has finished. With a pick of the Command's `group`
  * fields, only the runs of that group are interrupted. Without one, every run
- * of the Command the instance has is.
+ * of the Command the instance has is. Server rendering ignores it, since no
+ * Command runs there.
  *
  * **Example** (Cancelling an upload)
  *
@@ -1978,7 +2008,7 @@ export const skipOnRestore = <C extends Awaitable>(self: C): C =>
  * const cancel = Command.interrupt(UploadFile, { name: "photo.png" })
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */
@@ -2006,9 +2036,10 @@ export const interrupt = <Args, G extends string>(
  *
  * Data the server renders comes from a query: a query fetched by the
  * server's per-request cache. `init`'s Commands are dropped silently, since
- * the client runs them when it adopts the Model.
+ * the client runs them when it adopts the Model. So are Commands marked with
+ * `Command.skipOnServer`, and `Command.interrupt` is ignored.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -2030,7 +2061,7 @@ export class ServerCommandIssued extends TaggedClass("ServerCommandIssued")<{
  * doesn't fail the instance or the run that replaced it. It's reported every
  * time, and the log has the run's `CommandInterrupted` entry.
  *
- * @stability unstable
+ * @stability experimental
  * @category problems
  * @since 4.2.0
  */
@@ -2077,7 +2108,7 @@ export {
    * `Component.provide` remounts, or for a mount in a later flush. Production
    * builds never report it.
    *
-   * @stability unstable
+   * @stability experimental
    * @category problems
    * @since 4.2.0
    */

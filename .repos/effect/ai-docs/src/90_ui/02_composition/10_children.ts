@@ -4,11 +4,11 @@
  * Keyed children, mapping their events and failures, and restarting a child by
  * changing its key.
  */
-import { Note } from "#domain/Note"
+import { Note } from "#domain/notes/Note"
+import { NoteEditor } from "#notes/components/NoteEditor"
 import { Schema } from "effect"
 import { UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
-import { NoteEditor } from "../fixtures/notes/components/NoteEditor.ts"
 
 export const OpenNotesMessage = UiSchema.TaggedEnum({
   // A child's event: the event's verb, then this parent's name for the child.

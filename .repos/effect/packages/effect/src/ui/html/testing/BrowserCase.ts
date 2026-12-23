@@ -2,7 +2,7 @@
  * Mounts a `Case` in a real document, as the workbench page of
  * `DevToolsVite.plugin` does.
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 import * as hot from "#ui/hot"
@@ -11,7 +11,7 @@ import type * as Scope from "../../../Scope.ts"
 import type * as Component from "../../Component.ts"
 import * as caseRun from "../../internal/caseRun.ts"
 import type * as Kernel from "../../internal/kernel.ts"
-import { afterCommit } from "../../internal/refs.ts"
+import { awaitCommit } from "../../internal/refs.ts"
 import type * as Renderer from "../../Renderer.ts"
 import type * as Case from "../../testing/Case.ts"
 import * as BrowserHost from "../BrowserHost.ts"
@@ -32,7 +32,7 @@ import type * as Html from "../Html.ts"
  * A full reload starts the case over rather than replaying messages onto
  * a saved Model. In-place hot reload still updates the mounted component.
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */
@@ -61,12 +61,11 @@ export const mount = <C extends Case.AnyComponent, R>(
       })
     ),
     (root) =>
-      Effect.callback<void>((resume) => {
-        const tree = (root as unknown as {
+      awaitCommit(
+        (root as unknown as {
           readonly instance: Kernel.Instance
         }).instance.tree
-        afterCommit(tree, () => resume(Effect.void))
-      })
+      )
   ) as any
 
 type ElementsOf<C> = C extends { readonly "~V"?: infer V } ? V : never

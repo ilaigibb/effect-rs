@@ -18,7 +18,11 @@ class GetUser extends Query.Service<GetUser>()(
     args: { id: Schema.String },
     success: User,
     error: NotFound,
-    staleTime: "30 seconds",
+    staleTime: (success, args) => {
+      expect(success).type.toBe<AsyncResult.Success<User, NotFound>>()
+      expect(args).type.toBe<{ readonly id: string }>()
+      return "30 seconds"
+    },
     refetchInterval: (result, args) => {
       expect(result).type.toBe<
         | AsyncResult.Success<User, NotFound>
@@ -190,6 +194,13 @@ describe("Query", () => {
     expect(GetUser.error).type.toBe<typeof NotFound>()
     expect(Count.args).type.toBe<Schema.String>()
   })
+
+  it("names a query's args and the AsyncResult from peek", () => {
+    expect<Query.Args<typeof GetUser>>().type.toBe<{ readonly id: string }>()
+    expect<Query.Result<typeof GetUser>>().type.toBe<
+      Effect.Success<ReturnType<typeof GetUser.peek>>
+    >()
+  })
 })
 
 const Page = Schema.Struct({
@@ -207,7 +218,11 @@ class ListUsers extends Query.InfiniteService<ListUsers>()(
     error: NotFound,
     cursor: Schema.Number,
     next: (lastPage) => lastPage.next === null ? Option.none() : Option.some(lastPage.next),
-    staleTime: "1 minute",
+    staleTime: (success, args) => {
+      expect(success).type.toBe<AsyncResult.Success<ReadonlyArray<typeof Page.Type>, NotFound>>()
+      expect(args).type.toBe<{ readonly team: string }>()
+      return "1 minute"
+    },
     reactivityKeys: (args) => {
       expect(args).type.toBe<{ readonly team: string }>()
       return ["team:" + args.team]
@@ -221,10 +236,10 @@ describe("InfiniteService", () => {
       typeof Page.Type
     >()
     expect<Query.InfiniteQuery.Item<typeof ListUsers>>().type.toBe<User>()
-    expect<Query.Query.Success<typeof ListUsers>>().type.toBe<
+    expect<Query.Success<typeof ListUsers>>().type.toBe<
       ReadonlyArray<typeof Page.Type>
     >()
-    expect<Query.Query.Error<typeof ListUsers>>().type.toBe<NotFound>()
+    expect<Query.Error<typeof ListUsers>>().type.toBe<NotFound>()
     expect(ListUsers.items([])).type.toBe<ReadonlyArray<User>>()
   })
 

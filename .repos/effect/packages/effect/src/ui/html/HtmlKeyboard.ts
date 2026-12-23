@@ -3,7 +3,7 @@
  * shortcuts into a handler for `HtmlSubscription.onDocument` or an
  * element's `keydown` handler.
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 import type * as Html from "./Html.ts"
@@ -25,10 +25,15 @@ import * as keys from "./internal/keys.ts"
  * defaults to `false` (ignored on a document listener while a modal is open),
  * and `repeat` defaults to `false` (ignored while the key auto-repeats).
  *
+ * When Alt or Option produces a key other than an ASCII letter, an
+ * `alt: true` row for an ASCII letter also matches its physical `code`.
+ * For example, `"j"` matches `"KeyJ"` when Option+J produces `"∆"`.
+ * If the layout produces an ASCII letter, that letter determines the match.
+ *
  * Set `whileModal: true` on document shortcut rows that should match inside
  * a modal, such as a dialog's own `mod+s` shortcut.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -55,7 +60,7 @@ export interface Shortcut<Msg> {
  * The modifiers and guards apply to every press of the row, as they do to a
  * {@link Shortcut}'s one press.
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */
@@ -122,7 +127,7 @@ export interface Sequence<Msg> extends Omit<Shortcut<Msg>, "key"> {
  * }).pipe(Effect.scoped, Effect.runSync)
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category events
  * @since 4.2.0
  */

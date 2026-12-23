@@ -17,7 +17,7 @@
  * so switching target is a Layer swap. `Host` is public so third parties can
  * implement one.
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 import * as Cause from "../Cause.ts"
@@ -32,7 +32,10 @@ import type * as AsyncResult from "../reactivity/AsyncResult.ts"
 import * as Schema from "../Schema.ts"
 import * as SchemaTransformation from "../SchemaTransformation.ts"
 import type * as Scope from "../Scope.ts"
+import type * as Stream from "../Stream.ts"
 import type * as Component from "./Component.ts"
+import * as flushes from "./internal/flushes.ts"
+import * as hydrateRun from "./internal/hydrateRun.ts"
 import type * as Kernel from "./internal/kernel.ts"
 import * as owners from "./internal/owners.ts"
 import * as runtime from "./internal/runtime.ts"
@@ -56,7 +59,7 @@ import type * as View from "./View.ts"
  * or fails, or when the instance is gone or not yet started. The result is
  * whether a handler produced a message.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -71,7 +74,7 @@ export type Dispatch = (
  * An element's events as a host reads them: its handlers, the dispatch that
  * runs them and their options.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -103,7 +106,7 @@ export interface Events {
  * options of an element that has some, so the host can start listening for
  * the events they name. It may be called again with the same names.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -121,7 +124,7 @@ export interface HostEvents<Node> {
  * A mount a host's `runsMounts` function stands in for: the instance's
  * path, the element's node, and the mount the view last rendered there.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -167,9 +170,12 @@ export interface HostMount<Node> {
  * `Html`. A host that never runs `onMount` work, or shows a vocabulary on
  * other nodes, sets it to `false`. A function runs in place of each mount's
  * body, with the mount's lifecycle and log unchanged: `send` delivers a
- * result as the body would, and the Effect is interrupted when the element
- * goes. `commit` is called once at the end of each flush and after mounting,
- * for hosts that apply changes in a batch.
+ * result as the body would, `changes` starts each reader with the latest args
+ * and supplies subsequent updates, and the Effect is interrupted when the
+ * element goes.
+ * Use `Mount.run` to run a local mount factory on another host's node.
+ * `commit` is called once at the end of each flush and after mounting, for
+ * hosts that apply changes in a batch.
  *
  * `head` receives the head the runtime folded, in the root vocabulary's form
  * (an `HtmlHead` for `Html` when `HtmlHead` is imported, else a title-only
@@ -179,8 +185,8 @@ export interface HostMount<Node> {
  * document, such as a native one, leaves it out and the head is only
  * computed.
  *
- * `hydration` lets the renderer read nodes a server rendered, so a
- * hydrating mount adopts them. A host without it builds every node fresh.
+ * `hydration` describes how to read server-rendered nodes. Both `mount` and
+ * `hydrate` build fresh nodes even when the host provides it.
  *
  * `visible`, if given, says whether the host shows `node`: `false` when it
  * or an ancestor is hidden, or it's off the host's tree. Key and paste
@@ -227,7 +233,7 @@ export interface HostMount<Node> {
  * them in place and returns `true`, or returns `false` when the change
  * needs a reload. In production it does nothing.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -269,7 +275,8 @@ export interface Host<Node> {
     | boolean
     | ((
       mount: HostMount<Node>,
-      send: (result: unknown) => Effect.Effect<void>
+      send: (result: unknown) => Effect.Effect<void>,
+      changes: Stream.Stream<unknown>
     ) => Effect.Effect<void>)
   /**
    * Returns `attrs` keyed by the names `setAttr` stores them under on `node`,
@@ -322,7 +329,7 @@ export interface Host<Node> {
  * `setProp`, so the host can keep what the user changed in the server's
  * nodes before they adopted. A host without it gets `setProp`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -359,18 +366,28 @@ export interface Hydration<Node> {
  * included, by query name and args key. The client's cache hydrates from it,
  * so a watch over a shipped entry doesn't fetch while the hydration window is
  * open. An entry still in flight at the budget isn't shipped, and the client
- * fetches it. `~static` is set by a render with `static: true`, and `~key` by
- * a render with `key` so hydration mounts at the same root path.
+ * fetches it. `~pending` lists the entries whose results follow in the same
+ * response, from `HtmlServer.renderToStream`: the client waits for those
+ * instead, for no longer than its `deadline`. `~static` is set by a render
+ * with `static: true`, and `~key` by a render with `key` so hydration mounts
+ * at the same root path.
+ *
+ * An instance whose component has `onPropsChange` is saved as `{ model,
+ * props }`, with `queries` when it has queries, its props encoded with its
+ * props Schema. Props that hold a `Schema.Redacted` or don't encode to JSON
+ * synchronously are left out. If the saved props decode synchronously and
+ * differ from the current props, the instance gets `onPropsChange`'s message
+ * before its first render. Otherwise it adopts the Model without a message.
  *
  * `~props` holds the root's props, encoded with its props Schema, from a
  * render with `includeProps: true`. Use `HtmlHydrate.decodeProps` to read them.
  *
- * `~reported` holds, by path, an owner's reports from its readers, encoded
- * with its `collects.schema`, unless it has none. An owner that adopts its
+ * `~reported` holds, by path, a provider's reports from its readers, encoded
+ * with its `collects.schema`, unless it has none. A provider that adopts its
  * Model starts from them, so its first render matches the server's and its
  * `collects.onChange` runs only if the client's reports differ, even with no
- * reader left to report. The comparison waits until nothing below the owner
- * is still building its Layer to adopt. An owner whose `collects.schema` holds
+ * reader left to report. The comparison waits until nothing below the provider
+ * is still building its Layer to adopt. A provider whose `collects.schema` holds
  * a `Schema.Redacted` can't ship them, so it's deferred with its subtree.
  *
  * **Gotchas**
@@ -388,7 +405,7 @@ export interface Hydration<Node> {
  * hydrates the cache. Without it, every query fetches again, and instances
  * whose snapshots reference `~query` are built fresh rather than adopted.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -396,6 +413,11 @@ export interface State {
   readonly [path: string]: unknown
   readonly "~deferred"?: ReadonlyArray<string> | undefined
   readonly "~query"?: unknown
+  readonly "~pending"?: {
+    /** In milliseconds. `null` for none. */
+    readonly deadline: number | null
+    readonly queries: ReadonlyArray<readonly [query: string, argsKey: string]>
+  } | undefined
   readonly "~props"?: unknown
   readonly "~reported"?: { readonly [path: string]: unknown } | undefined
   readonly "~static"?: boolean | undefined
@@ -409,7 +431,7 @@ export interface State {
  * view's root is an element is emitted as that `Element` without a wrapping
  * `Range`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -431,7 +453,7 @@ export type ServerNode =
 /**
  * The server render result, including state for hydration and reported failures.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -451,7 +473,7 @@ export interface Prerendered<out Model, out H = unknown> {
  * the failed instance; `~deferred` may instead list an ancestor whose subtree
  * hydration rebuilds. Intentional deferrals do not produce failures.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -464,7 +486,7 @@ export interface ServerFailure {
 /**
  * The `Renderer` service: the `Host` a tree is mounted on.
  *
- * @stability unstable
+ * @stability experimental
  * @category services
  * @since 4.2.0
  */
@@ -475,7 +497,7 @@ export interface Renderer {
 /**
  * The `Renderer` service.
  *
- * @stability unstable
+ * @stability experimental
  * @category services
  * @since 4.2.0
  */
@@ -484,7 +506,7 @@ export const Renderer: Context.Service<Renderer, Renderer> = services.Renderer
 /**
  * Provides a `Host` to mount on.
  *
- * @stability unstable
+ * @stability experimental
  * @category layers
  * @since 4.2.0
  */
@@ -500,7 +522,7 @@ export const layer = <Node>(host: Host<Node>): Layer.Layer<Renderer> => Layer.su
  * the Command, so two instances never collide. `at` derives a ref for one row
  * of a list.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -516,7 +538,7 @@ export interface Ref<in out Node> {
 /**
  * Declares a ref. A vocabulary wraps this to type the node by tag.
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */
@@ -548,7 +570,7 @@ const isRef = (u: unknown): u is Ref<any> =>
  * decodes with a shorter name. Its `key` is still exact, and the runtime
  * resolves refs by key.
  *
- * @stability unstable
+ * @stability experimental
  * @category schemas
  * @since 4.2.0
  */
@@ -575,7 +597,7 @@ export const Ref: Schema.decodeTo<Schema.declare<Ref<any>>, Schema.String> = Sch
  * runtime gives every Command run one, so it's a framework service and never
  * part of a component's requirements.
  *
- * @stability unstable
+ * @stability experimental
  * @category services
  * @since 4.2.0
  */
@@ -586,7 +608,7 @@ export interface Refs {
 /**
  * The `Refs` service.
  *
- * @stability unstable
+ * @stability experimental
  * @category services
  * @since 4.2.0
  */
@@ -609,7 +631,7 @@ export const Refs: Context.Service<Refs, Refs> = services.Refs
  *
  * `duration` and `budget` are in milliseconds.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -664,7 +686,7 @@ export type SlowPhase =
  * })
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @category layers
  * @since 4.2.0
  */
@@ -739,9 +761,77 @@ const budgetOf = (input: Duration.Input | undefined): number | undefined =>
   input === undefined ? undefined : Duration.toMillis(input)
 
 /**
+ * Registers synchronous callbacks before the current tree's renderer writes
+ * and after the following commit, until the Scope closes.
+ *
+ * **When to use**
+ *
+ * Use to read layout for FLIP animations or scroll anchoring before and after
+ * nodes move, including nodes whose views did not re-render.
+ *
+ * **Details**
+ *
+ * - `before` runs before the first renderer write since the last commit,
+ *   including dirty ancestors rendered before a message's `update`.
+ * - `after` runs once per pair, after the host's `commit`, new mounts and
+ *   `onCommit` Commands run. A render they queue gets its own pair. If they
+ *   trigger a renderer write, the pending `after` runs before that write.
+ * - A flush with no rendering or other renderer writes runs neither callback.
+ *   An unchanged view still runs both, since `before` runs before the diff.
+ * - Registrations join the next pair, never one already open. A hook registered
+ *   by a mount does not observe the render that started that mount.
+ * - Closing the Scope stops both callbacks, including a pending `after`.
+ *   Exceptions thrown by either callback are logged with `Effect.logError`.
+ *
+ * **Gotchas**
+ *
+ * `before` must only read; sending messages or writing to the host is unsupported.
+ * `after` may do both. A renderer write triggered by `after` runs all remaining
+ * `after` callbacks before opening the next pair. Direct host writes, such as
+ * setting `scrollTop`, do not trigger these callbacks.
+ *
+ * Outside a mounted tree, `onFlush` registers nothing.
+ *
+ * **Example** (Animating moved rows)
+ *
+ * ```ts
+ * import { Effect } from "effect"
+ * import { Component, Mount, Renderer } from "effect/ui"
+ *
+ * const AnimateLayout = Mount.make("AnimateLayout", {}, (list: HTMLElement) =>
+ *   Effect.gen(function*() {
+ *     const rects = new Map<Element, DOMRect>()
+ *     yield* Renderer.onFlush({
+ *       before: () => {
+ *         for (const row of list.children) rects.set(row, row.getBoundingClientRect())
+ *       },
+ *       after: () => {
+ *         for (const [row, from] of rects) {
+ *           const to = row.getBoundingClientRect()
+ *           if (row.isConnected && from.top !== to.top) {
+ *             row.animate([{ translate: `0 ${from.top - to.top}px` }, { translate: "0" }], 200)
+ *           }
+ *         }
+ *         rects.clear()
+ *       }
+ *     })
+ *     return Component.noop
+ *   }))
+ * ```
+ *
+ * @stability experimental
+ * @category resource management
+ * @since 4.2.1
+ */
+export const onFlush: (options: {
+  readonly before?: (() => void) | undefined
+  readonly after?: (() => void) | undefined
+}) => Effect.Effect<void, never, Scope.Scope> = flushes.onFlush
+
+/**
  * A mounted tree.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -757,8 +847,8 @@ export interface Root<out Model, in Msg, in Props = never> {
   /** Gives the root new props without remounting, as a parent does a child. */
   readonly setProps: (props: Props) => void
   /**
-   * Completes once every instance has adopted the server's nodes, at once
-   * without hydration. Head sync and the router's announcements start with
+   * Completes once no instance is waiting for hydration, immediately for
+   * a fresh mount. Head sync and the router's announcements start with
    * the commit of the flush that finished adoption, which may still be
    * running when this completes, so don't expect the document head to show
    * it yet.
@@ -769,7 +859,7 @@ export interface Root<out Model, in Msg, in Props = never> {
 /**
  * An instance of a mounted root, as its `MessageLog` entries name it.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -799,7 +889,7 @@ export interface Instance {
  * once the root has closed. Without a `MessageLog`, instances are
  * unnumbered, so it always returns `undefined`.
  *
- * @stability unstable
+ * @stability experimental
  * @category inspection
  * @since 4.2.0
  */
@@ -827,7 +917,7 @@ export const instanceAt = (
  * Without an enabled `MessageLog`, instances are unnumbered, so this returns
  * `undefined`.
  *
- * @stability unstable
+ * @stability experimental
  * @category inspection
  * @since 4.2.0
  */
@@ -852,7 +942,7 @@ export const instance = (
  * Dispatch does not decode the message. Tools accepting JSON must decode it
  * with the `message` schema first.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -875,7 +965,7 @@ export interface ControlledInstance extends Instance {
  * `frozen` means `update` did not run. `unchanged` means `update` ran but
  * returned `undefined`.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -891,13 +981,25 @@ export type Dispatched =
  * What `mount` requires for a root with vocabulary `V`: the vocabulary's host
  * marker, or nothing for a host-neutral root.
  *
- * @stability unstable
+ * @stability experimental
  * @category utility types
  * @since 4.2.0
  */
 export type HostOf<V> = [V] extends [never] ? never
   : V extends View.Elements ? V["Host"]
   : never
+
+interface MountOptions<V extends View.Elements, RF, Events> {
+  readonly fallback?:
+    | ((
+      failure: AsyncResult.Failure<never, unknown>,
+      h: View.WithTags<never, {}, V>
+    ) => View.Content<never, RF>)
+    | undefined
+  readonly query?: QueryOptions | undefined
+  readonly head?: boolean | undefined
+  readonly onEmit?: ((event: Events) => void) | undefined
+}
 
 /**
  * Mounts a component tree in `container` on the `Renderer`'s host, for the
@@ -920,8 +1022,8 @@ export type HostOf<V> = [V] extends [never] ? never
  * requirements are added to the mount's. `init` still only sees plain props,
  * so a Story or a test can pass them directly.
  *
- * It builds every node fresh. A server render is hydrated with
- * `HtmlHydrate.hydrate`.
+ * It builds every node fresh. Use `hydrate` to start from prerendered
+ * state or `HtmlHydrate.hydrate` to adopt server-rendered HTML.
  *
  * `onEmit` receives the root's events in emission order, as a parent's
  * `onEmit` would; without it nothing is retained. `init`'s events arrive
@@ -947,7 +1049,7 @@ export type HostOf<V> = [V] extends [never] ? never
  * Any Effect passed as `props` is run, so a root's props can't themselves be
  * an Effect. Props decoded from a Schema never are.
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */
@@ -965,18 +1067,7 @@ export const mount: <
   component: Component.Members<Name, Props, Model, Msg, Events, R, V, any>,
   props: Component.PropsInput<Props, never, RP>,
   container: unknown,
-  options?: {
-    readonly key?: string | undefined
-    readonly fallback?:
-      | ((
-        failure: AsyncResult.Failure<never, unknown>,
-        h: View.WithTags<never, {}, V>
-      ) => View.Content<never, RF>)
-      | undefined
-    readonly query?: QueryOptions | undefined
-    readonly head?: boolean | undefined
-    readonly onEmit?: ((event: Events) => void) | undefined
-  }
+  options?: MountOptions<V, RF, Events> & { readonly key?: string | undefined }
 ) => Effect.Effect<
   Root<Model, Msg, Props>,
   never,
@@ -984,10 +1075,70 @@ export const mount: <
 > = runtime.mount as any
 
 /**
- * Cache-wide options for the query cache a mount owns. The app never
- * provides the cache, so they go through `mount`.
+ * Mounts a component tree on the Renderer's host for the life of the current
+ * Scope, building fresh nodes from prerendered state.
  *
- * @stability unstable
+ * **Details**
+ *
+ * Pass `state` from `prerender` or `HtmlServer.renderToHtml` on the same build.
+ * The options are the same as for `mount` except that the root key comes
+ * from `state["~key"]`. Each instance decodes its Model by path. A missing,
+ * deferred or undecodable entry starts that instance and its subtree from
+ * `init`. The query cache hydrates from `~query` and the Router still
+ * determines the current location.
+ *
+ * Hydration suppresses events from `init` for each instance whose Model it
+ * restores. If the root falls back to `init`, `onEmit` receives its events
+ * as it does with `mount`.
+ *
+ * **Gotchas**
+ *
+ * Hydration runs Commands from `init` even when the Model decodes, so
+ * restoring a live session this way could repeat their effects. To adopt
+ * existing DOM nodes, use `HtmlHydrate.hydrateEffect`.
+ *
+ * @see {@link mount}
+ * @see {@link prerender}
+ * @stability experimental
+ * @category constructors
+ * @since 4.2.2
+ */
+export const hydrate = <
+  Name extends string,
+  Props,
+  Model,
+  Msg,
+  Events,
+  R,
+  V extends View.Elements,
+  RF = never,
+  RP = never
+>(
+  component: Component.Members<Name, Props, Model, Msg, Events, R, V, any>,
+  { props, container, state, ...options }: MountOptions<V, RF, Events> & {
+    readonly props: Component.PropsInput<Props, never, RP>
+    readonly container: unknown
+    readonly state: State
+  }
+): Effect.Effect<
+  Root<Model, Msg, Props>,
+  never,
+  R | RF | RP | HostOf<V> | Renderer | Scope.Scope
+> =>
+  Effect.suspend(() =>
+    runtime.mount(component as unknown as Component.Any, props, container, {
+      ...options,
+      onEmit: options.onEmit as Kernel.Tree["onEmit"],
+      key: state["~key"],
+      hydrate: hydrateRun.hydrating(state)
+    })
+  )
+
+/**
+ * Cache-wide options for the query cache a mount owns. The app never
+ * provides the cache, so they go through `mount` or `hydrate`.
+ *
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -1008,9 +1159,10 @@ export interface QueryOptions {
  * message that changes a query's args fetches the next key in the same
  * render. No Command runs: `init`'s are dropped silently, and one from
  * `update` is dropped, logged as `CommandDropped` with reason `"server"`
- * and reported as `Command.ServerCommandIssued`. Events are applied, so a
- * child can change its parent. Subscriptions other than query watches, and
- * `onMount` work, never run.
+ * and reported as `Command.ServerCommandIssued` unless it is marked with
+ * `Command.skipOnServer`. `Command.interrupt` is ignored. Events are
+ * applied, so a child can change its parent. Subscriptions other than query
+ * watches, and `onMount` work, never run.
  *
  * Rendering waits until nothing is in flight or `budget` (default 500 ms) is
  * spent, whichever comes first. Any fetch in flight holds it, a prefetch
@@ -1039,7 +1191,7 @@ export interface QueryOptions {
  * and its requirements are added to the render's. The client resolves its
  * own, so with `Router.props` both sides read the route from their Router.
  *
- * @stability unstable
+ * @stability experimental
  * @category constructors
  * @since 4.2.0
  */

@@ -49,10 +49,11 @@ describe("bound children in the browser", { concurrent: false }, () => {
         update: ($) => $.model,
         view: (h) => h.form(h.input)
       })
+      const Place = Schema.Literals(["direct", "wrapped", "aside", "first"])
       const Places = Html.component({
         name: "Places",
-        model: Schema.Literals(["direct", "wrapped", "aside"]),
-        message: Schema.Literals(["direct", "wrapped", "aside"]),
+        model: Place,
+        message: Place,
         children: () => ({ field: Component.child(Field, { key: "f" }) })
       }).make({
         init: () => "direct",
@@ -60,6 +61,7 @@ describe("bound children in the browser", { concurrent: false }, () => {
         // The old place comes first when moving from main (or its removed section) to aside.
         view: (h, place) =>
           h.div(
+            place === "first" ? h.children.field() : null,
             h.main(
               place === "direct"
                 ? h.children.field()
@@ -109,6 +111,14 @@ describe("bound children in the browser", { concurrent: false }, () => {
       assert.strictEqual(app.querySelector("aside > form > input"), input)
       assert.strictEqual(input.value, "typed")
       assert.strictEqual(document.activeElement, input)
+
+      // Its new place precedes the old parent, which becomes empty.
+      root.send("first")
+      yield* tick
+      assert.strictEqual(app.querySelector("div > form > input"), input)
+      assert.strictEqual(app.querySelector("aside")!.childNodes.length, 0)
+      assert.strictEqual(input.value, "typed")
+      assert.strictEqual(document.activeElement, input)
     }).pipe(Effect.scoped))
 
   it.effect("draw new nodes with the same Model when moved across a namespace, and keep them otherwise", () =>
@@ -121,8 +131,8 @@ describe("bound children in the browser", { concurrent: false }, () => {
       })
       const Mover = Html.component({
         name: "Mover",
-        model: Schema.Literals(["html", "svg", "section"]),
-        message: Schema.Literals(["html", "svg", "section"]),
+        model: Schema.Literals(["html", "svg", "section", "math"]),
+        message: Schema.Literals(["html", "svg", "section", "math"]),
         children: () => ({ shape: Component.child(Shape, { key: "s" }) })
       }).make({
         init: () => "html",
@@ -132,7 +142,8 @@ describe("bound children in the browser", { concurrent: false }, () => {
           h.div(
             where === "svg" ? h.el("svg", h.el("g", h.children.shape())) : null,
             where === "html" ? h.p(h.children.shape()) : null,
-            where === "section" ? h.section(h.children.shape()) : null
+            where === "section" ? h.section(h.children.shape()) : null,
+            where === "math" ? h.el("math", h.children.shape()) : null
           )
       })
       const SVG = "http://www.w3.org/2000/svg"
@@ -154,6 +165,9 @@ describe("bound children in the browser", { concurrent: false }, () => {
       root.send("section")
       yield* tick
       assert.strictEqual(app.querySelector("section > a"), back)
+      root.send("math")
+      yield* tick
+      assert.strictEqual(app.querySelector("math > a")!.namespaceURI, "http://www.w3.org/1998/Math/MathML")
       assert.strictEqual(inits, 1)
     }).pipe(Effect.scoped))
 

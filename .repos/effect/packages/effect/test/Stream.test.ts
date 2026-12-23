@@ -1102,6 +1102,22 @@ describe("Stream", () => {
         deepStrictEqual(events, ["ensuring", Exit.interrupt()])
       }))
 
+    it.effect("run - restores upstream failures when interrupted during sink cleanup", () =>
+      Effect.gen(function*() {
+        const cleanupStarted = yield* Deferred.make<void>()
+        const finishCleanup = yield* Deferred.make<void>()
+        const sink = Sink.drain.pipe(
+          Sink.onExit(() =>
+            Deferred.succeed(cleanupStarted, void 0).pipe(Effect.andThen(Deferred.await(finishCleanup)))
+          )
+        )
+        const fiber = yield* Stream.fail("StreamError").pipe(Stream.run(sink), Effect.forkChild)
+        yield* Deferred.await(cleanupStarted)
+        fiber.interruptUnsafe()
+        yield* Deferred.succeed(finishCleanup, void 0)
+        assertExitFailure(yield* Fiber.await(fiber), Cause.combine(Cause.fail("StreamError"), Cause.interrupt()))
+      }))
+
     it.effect("pipeThrough - upstream failures bypass sink error handlers", () =>
       Effect.gen(function*() {
         const sink = Sink.forEach((n: number) => n > 10 ? Effect.fail("SinkError" as const) : Effect.void)
@@ -3648,6 +3664,23 @@ describe("Stream", () => {
         yield* TestClock.adjust(Duration.seconds(1))
         const result = yield* Fiber.join(fiber)
         deepStrictEqual(result, [0, 2, 4, 6, 8])
+      }))
+
+    it.effect("throttleEnforce - ignores wall clock rollback", () =>
+      Effect.gen(function*() {
+        yield* TestClock.setTime(10_000)
+        const result = yield* Stream.make(1, 2).pipe(
+          Stream.rechunk(1),
+          Stream.tap((value) => value === 2 ? TestClock.setTime(5_000) : Effect.void),
+          Stream.throttle({
+            cost: () => 1,
+            units: 1,
+            duration: Duration.seconds(1),
+            strategy: "enforce"
+          }),
+          Stream.runCollect
+        )
+        deepStrictEqual(result, [1])
       }))
 
     it.effect("throttleShape", () =>

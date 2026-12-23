@@ -34,6 +34,7 @@
  * scrolling does not re-render:
  *
  * - `root`: `--scroll-area-corner-width`, `--scroll-area-corner-height`
+ *   (both start at `0px`)
  * - `viewport`: `--scroll-area-overflow-x-start`, `--scroll-area-overflow-x-end`,
  *   `--scroll-area-overflow-y-start`, `--scroll-area-overflow-y-end`
  * - `scrollbar`: `--scroll-area-thumb-height` (vertical) or
@@ -106,7 +107,7 @@
  * }
  * ```
  *
- * @stability unstable
+ * @stability experimental
  * @since 4.2.0
  */
 
@@ -115,6 +116,7 @@ import * as Queue from "../../Queue.ts"
 import * as Schema from "../../Schema.ts"
 import * as Stream from "../../Stream.ts"
 import * as Html from "../html/Html.ts"
+import { afterHostCommit } from "../internal/refs.ts"
 import * as Mount from "../Mount.ts"
 import * as UiSchema from "../UiSchema.ts"
 import * as View from "../View.ts"
@@ -148,7 +150,7 @@ const overflowVars = [
 /**
  * The orientation of a scrollbar.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -157,7 +159,7 @@ export const ScrollAreaOrientation = Schema.Literals(["vertical", "horizontal"])
 /**
  * The orientation of a scrollbar.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -181,7 +183,7 @@ const thumbAttr = (orientation: ScrollAreaOrientation): string =>
  * attributes are applied. Pass a single number for all four edges or an object
  * to configure them individually.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -199,7 +201,7 @@ export const ScrollAreaOverflowEdgeThreshold = Schema.Union([
  * The threshold in pixels that must be passed before the overflow edge
  * attributes are applied.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -208,7 +210,7 @@ export type ScrollAreaOverflowEdgeThreshold = typeof ScrollAreaOverflowEdgeThres
 /**
  * Schema for {@link ScrollAreaProps}.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -219,7 +221,7 @@ export const ScrollAreaProps = Schema.Struct({
 /**
  * The props of a {@link ScrollArea}.
  *
- * @stability unstable
+ * @stability experimental
  * @category models
  * @since 4.2.0
  */
@@ -408,12 +410,11 @@ interface Track {
 
 const TrackScrollArea = Mount.makeStream(
   "TrackScrollArea",
-  { args: TrackScrollAreaArgs },
+  // Starts before the host commit to register the overflow properties (see `onStart`).
+  { args: TrackScrollAreaArgs, beforeCommit: true },
   (root: HTMLElement, initial, changes) =>
     Stream.callback<ScrollAreaMessage>((queue) =>
       Effect.gen(function*() {
-        registerOverflowVars(root.ownerDocument.defaultView)
-
         let args: TrackScrollAreaArgs = initial
         const send = (message: ScrollAreaMessage) => Queue.offerUnsafe(queue, message)
         const find = (attr: string) => root.querySelector<HTMLElement>(attrSelector(attr, args.id))
@@ -824,8 +825,6 @@ const TrackScrollArea = Mount.makeStream(
         root.addEventListener("pointerleave", () => setHovering(false), {
           signal
         })
-        root.style.setProperty(cornerWidthVar, "0px")
-        root.style.setProperty(cornerHeightVar, "0px")
 
         measure()
 
@@ -869,11 +868,23 @@ const TrackScrollArea = Mount.makeStream(
         )
 
         yield* Stream.runForEach(changes, (next) =>
-          Effect.sync(() => {
-            args = next
-            measure()
-          })).pipe(Effect.forkScoped)
+          Effect.andThen(
+            afterHostCommit,
+            Effect.sync(() => {
+              args = next
+              measure()
+            })
+          )).pipe(Effect.forkScoped)
       })
+    ).pipe(
+      // Registering after a commit that shows a popover restyles its contents a
+      // second time. Measure once the commit has shown the area. Waiting here,
+      // not inside the callback, delivers the first measurement before Dialog
+      // picks initial focus.
+      Stream.onStart(Effect.andThen(
+        Effect.sync(() => registerOverflowVars(root.ownerDocument.defaultView)),
+        afterHostCommit
+      ))
     )
 )
 
@@ -924,7 +935,7 @@ const overflowData = <B extends Attributed<B>>(
  * History restore saves nothing of it: after Back, forward or a reload it
  * starts from `init`.
  *
- * @stability unstable
+ * @stability experimental
  * @category components
  * @since 4.2.0
  */
@@ -1043,7 +1054,7 @@ export const ScrollArea = Html.component({
             hasOverflowY: model.hasOverflowY,
             ...thresholdsOf(p.props.overflowEdgeThreshold)
           }))
-          .forward(ownStyle("position:relative"))),
+          .forward(ownStyle(`position:relative;${cornerWidthVar}:0px;${cornerHeightVar}:0px`))),
       viewport: p.part("div", (b) =>
         areaState(b)
           .attrs({
