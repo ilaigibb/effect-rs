@@ -45,9 +45,13 @@ describe("Effect's internal functions", () => {
     expect(Internal.isStreamSchema(bytes)).toBe(true);
     expect(Internal.isStreamUint8Array(bytes)).toBe(true);
     expect(Internal.isStreamSchema(Schema.String)).toBe(false);
+    expect(Internal.isUpgrade(HttpApiSchema.Upgrade({ protocol: "echo" }))).toBe(true);
     expect(Internal.isUpgrade(Schema.String)).toBe(false);
     expect(Internal.getStatusSuccessSchema(Schema.String)).toBe(200);
     expect(Internal.getStatusErrorSchema(Schema.String)).toBe(500);
+    const teapot = Schema.String.pipe(HttpApiSchema.status(418));
+    expect(Internal.getStatusSuccessSchema(teapot)).toBe(418);
+    expect(Internal.getStatusErrorSchema(teapot)).toBe(418);
   });
 
   it("a missing one is named, with the fix", () => {

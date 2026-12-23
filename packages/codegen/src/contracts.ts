@@ -2,6 +2,7 @@
 // schema inside exported RPC groups and HTTP APIs.
 
 import { Schema } from "effect";
+import { RpcSchema } from "effect/rpc";
 
 export interface NamedSchema {
   readonly name: string;
@@ -18,16 +19,10 @@ const asSchema = (value: unknown): Schema.Top | undefined =>
 
 /** A stream RPC's success schema carries its element and error schemas. */
 function streamParts(schema: Schema.Top): ReadonlyArray<readonly [string, Schema.Top]> | undefined {
-  const stream = schema as unknown as Record<string, unknown>;
-  const success = asSchema(stream.success);
-  const error = asSchema(stream.error);
-  if (
-    success === undefined ||
-    error === undefined ||
-    !Object.getOwnPropertySymbols(stream).some((symbol) => String(symbol).includes("Stream"))
-  ) {
-    return undefined;
-  }
+  if (!RpcSchema.isStreamSchema(schema)) return undefined;
+  const success = asSchema(schema.success);
+  const error = asSchema(schema.error);
+  if (success === undefined || error === undefined) return undefined;
   return [
     ["streamSuccess", success],
     ["streamError", error],

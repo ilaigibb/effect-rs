@@ -43,12 +43,14 @@ pub async fn relay(
                 Err(error) => {
                     let defect = json!({ "_tag": "Defect", "defect": error.defect() });
                     let frame = client_parser.lock().unwrap().encode(&defect);
+                    // Held through the close, so no reply follows the defect.
+                    let mut client_writer = client_writer.lock().await;
                     if let Some(frame) = frame {
-                        let _ = client_writer.lock().await.write(Frame::Text(frame)).await;
+                        let _ = client_writer.write(Frame::Text(frame)).await;
                     }
                     if error == DecodeError::MaxBufferSizeExceeded {
                         let event = CloseEvent::new(1009, error.to_string());
-                        let _ = client_writer.lock().await.close(event).await;
+                        let _ = client_writer.close(event).await;
                         return Some(frames);
                     }
                     continue;

@@ -30,7 +30,7 @@ const files = execFileSync("git", ["ls-files", "*package.json", "*.md", ":!.repo
 
 const [wanted] = process.argv.slice(2);
 if (wanted) {
-  if (!/^\d+\.\d+\.\d+/.test(wanted)) fail(`${wanted} is not a version. Fix: write one, as 4.3.0`);
+  if (!/^\d+\.\d+\.\d+$/.test(wanted)) fail(`${wanted} is not a version. Fix: write one, as 4.3.0`);
   for (const { path, pattern, text } of files) {
     const next = text.replace(pattern, `$1${wanted}$3`);
     if (next !== text) writeFileSync(join(root, path), next);

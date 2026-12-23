@@ -370,8 +370,8 @@ function defaultOf(link: SchemaAST.Link): { value: unknown } | undefined {
     Exit.isSuccess(sent) &&
     Option.isOption(sent.value) &&
     Option.getOrUndefined(sent.value) !== undefined;
+  const wire = Schema.toCodecJson(Schema.make<Schema.Codec<unknown>>(link.to));
   if (!filled && option.value !== undefined) {
-    const wire = Schema.toCodecJson(Schema.make<Schema.Codec<unknown>>(link.to));
     const read = Schema.decodeUnknownExit(wire)(null);
     if (Exit.isSuccess(read) && read.value === undefined)
       throw new Error(
@@ -383,9 +383,7 @@ function defaultOf(link: SchemaAST.Link): { value: unknown } | undefined {
       'uses a decoding default that the encoding leaves out. Fix: remove `encodingStrategy: "omit"`',
     );
   // Effect takes the default in encoded form, so only its JSON form is left to make.
-  const encoded = Schema.encodeUnknownExit(
-    Schema.toCodecJson(Schema.make<Schema.Codec<unknown>>(link.to)),
-  )(option.value);
+  const encoded = Schema.encodeUnknownExit(wire)(option.value);
   if (Exit.isFailure(encoded)) return fail("whose value fails the schema's checks");
   if (!isConstant(encoded.value)) return fail("whose value has no JSON form");
   return { value: encoded.value };

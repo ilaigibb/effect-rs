@@ -87,7 +87,7 @@ impl TextReader {
     /// frames unread resets the connection, and the peer would miss the close code.
     #[cfg(feature = "rpc")]
     pub(crate) async fn drain(mut self) {
-        let closed = async { while let Some(Ok(_)) = self.next().await {} };
+        let closed = async { while let Some(Ok(_)) = self.frames.next().await {} };
         // As long as `ws`, under Effect's server, waits for the peer to close too.
         let _ = tokio::time::timeout(std::time::Duration::from_secs(30), closed).await;
     }
