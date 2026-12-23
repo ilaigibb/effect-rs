@@ -49,10 +49,7 @@ pub async fn relay(
                     if error == DecodeError::MaxBufferSizeExceeded {
                         let event = CloseEvent::new(1009, error.to_string());
                         let _ = client_writer.lock().await.close(event).await;
-                        // Closing with frames unread resets the connection, and the client
-                        // would miss the 1009.
-                        while let Some(Ok(_)) = frames.next().await {}
-                        break;
+                        return Some(frames);
                     }
                     continue;
                 }
@@ -71,11 +68,12 @@ pub async fn relay(
                     continue;
                 };
                 if server_writer.write(Frame::Text(frame)).await.is_err() {
-                    return;
+                    return None;
                 }
             }
         }
         let _ = server_writer.close(CloseEvent::default()).await;
+        None
     };
 
     let to_client = async {
@@ -106,15 +104,21 @@ pub async fn relay(
             .await;
     };
 
-    tokio::select! {
-        _ = to_server => {}
-        _ = to_client => {}
+    let too_large = tokio::select! {
+        unread = to_server => unread,
+        _ = to_client => None,
+    };
+    // Only once `to_client` is gone: its next write to the closed client would end the drain.
+    if let Some(frames) = too_large {
+        let _ = server_writer.close(CloseEvent::default()).await;
+        frames.drain().await;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rpc::rpc_serialization::MAX_BUFFER_SIZE;
 
     /// Effect's server reads a request without `headers` as one with none, so `rewrite` still
     /// decides what it carries.
@@ -139,5 +143,30 @@ mod tests {
         let text = reader.text().next().await.unwrap().unwrap();
         let relayed: Value = serde_json::from_str(text.trim()).unwrap();
         assert_eq!(relayed["headers"], json!([["x-user", "relayed"]]));
+    }
+
+    /// A reset here would lose the client its 1009 while the server still has replies to send.
+    #[tokio::test]
+    async fn a_client_closed_for_an_oversized_frame_is_not_cut_off_by_a_reply() {
+        let (client, client_end) = tokio::io::duplex(1 << 20);
+        let (server, server_end) = tokio::io::duplex(4096);
+        tokio::spawn(relay(
+            Socket::from_stream(client_end),
+            RpcSerialization::Ndjson,
+            Socket::from_stream(server_end),
+            RpcSerialization::Ndjson,
+            |_| {},
+        ));
+        let (reader, mut writer) = Socket::from_stream(client).split();
+        let oversized = "a".repeat(MAX_BUFFER_SIZE + 1);
+        writer.write(Frame::Text(oversized)).await.unwrap();
+        let replies: Vec<_> = reader.text().collect().await;
+        assert_eq!(replies.len(), 1, "the defect, then the close");
+
+        let (server_reader, mut server_writer) = Socket::from_stream(server).split();
+        let reply = Frame::Text("{\"_tag\":\"Pong\"}\n".into());
+        let _ = server_writer.write(reply).await;
+        let _: Vec<_> = server_reader.text().collect().await;
+        writer.write(Frame::Text("more".into())).await.unwrap();
     }
 }

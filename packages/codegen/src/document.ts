@@ -2,7 +2,7 @@
 // `SchemaRepresentation.toJsonMultiDocument`) plus a name for each representation.
 
 import { Codegen, Exit, Option, Schema, SchemaAST, SchemaRepresentation } from "effect";
-import { Ast } from "./effect.ts";
+import { Ast, mapChildren } from "./effect.ts";
 
 export interface ExportJson {
   readonly names: ReadonlyArray<string>;
@@ -128,8 +128,6 @@ const DECODING_DEFAULT = "rsfx/decodingDefault";
 
 const DEFAULT_FIX = "Fix: write the default as `Effect.succeed(<value>)`";
 
-type Recur = (f: (ast: SchemaAST.AST) => SchemaAST.AST) => SchemaAST.AST;
-
 /**
  * Rewrites a schema so its document describes what Effect's JSON codec (`Schema.toCodecJson`, the
  * effect/rpc wire) sends, where Effect's own document does not:
@@ -187,10 +185,7 @@ export function wireForm(): (ast: SchemaAST.AST) => SchemaAST.AST {
       const link = declaredLink(ast);
       if (link !== undefined)
         out = Ast.replaceEncoding(ast, [new SchemaAST.Link(recur(link.to), link.transformation)]);
-      else {
-        const children = (ast as { readonly recur?: Recur }).recur;
-        if (children !== undefined) out = children.call(ast, recur);
-      }
+      else out = mapChildren(ast, recur);
     }
     memo.set(ast, out);
     return out;

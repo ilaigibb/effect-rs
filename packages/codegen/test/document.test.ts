@@ -43,7 +43,7 @@ describe("toExport", () => {
     ).toThrow("Fix: put `catchDecoding` after `withDecodingDefault`");
   });
 
-  // Effect 4.2.2 stopped filling a present `undefined` here, which Rust kept filling.
+  // Effect leaves a present `undefined` as it is here, and Rust would fill it.
   it("refuses a missing-key default on a schema that takes undefined, and only there", () => {
     const withKey = <S extends Schema.Top>(schema: S, value: S["Encoded"]) =>
       exportOf(

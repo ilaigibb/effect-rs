@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// rsfx is tested against one Effect version, and `effect` and every `@effect/*` package release
-// together. Each place that names the version must agree, or part of rsfx tests another Effect.
+// rsfx is tested against one Effect version, and `effect` and the `@effect/*` packages it uses
+// release together. Each place that names the version must agree, or part of rsfx tests another Effect.
 //
 //   node scripts/effect-version.ts            print the version, or fail naming each place that differs
 //   node scripts/effect-version.ts 4.3.0      set it everywhere, then run the steps it prints
@@ -11,7 +11,7 @@ import { join } from "node:path";
 
 const root = join(import.meta.dirname, "..");
 
-const NPM = /("(?:effect|@effect\/[\w-]+)": "~?)(\d[^"]*)(")/g;
+const NPM = /("(?:effect|@effect\/[\w-]+)": "[~^]?)(\d[^"]*)(")/g;
 // A link to Effect's docs, or prose such as `effect@4.2.0` and "at `~4.2.0`".
 const DOCS = /(effect%40|effect@|is its peer, at `~)(\d+\.\d+\.\d+)()/g;
 const VENDORED = ".repos/effect/packages/effect/package.json";

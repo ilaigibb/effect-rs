@@ -28,9 +28,9 @@ const outcome = (exit: Exit.Exit<unknown, unknown>): Outcome => {
 /**
  * A proxy to the server on `target`, on a port the first `restart` picks. `kill` refuses new
  * connections and cuts the open ones, as the server's death would; `restart` accepts again.
- * `garble` sends every open client a websocket text frame that is not JSON. Restarting a server process takes as
- * long as it takes, and a restart that lands on a retry decides how many failed opens each client
- * counts, which sets every later retry.
+ * `garble` sends every open client a websocket text frame that is not JSON. Restarting a server
+ * process takes as long as it takes, and a restart that lands on a retry decides how many failed
+ * opens each client counts, which sets every later retry.
  */
 const proxy = (target: number) => {
   let port = 0;

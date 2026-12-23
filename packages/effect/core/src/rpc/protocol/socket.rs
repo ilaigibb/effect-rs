@@ -183,8 +183,7 @@ async fn serve_socket_with_headers(
     stop.cancel();
     let _ = write.await;
     if overflow.is_cancelled() {
-        // Closing with frames unread resets the connection, and the client would miss the 1009.
-        while let Some(Ok(_)) = reader.next().await {}
+        reader.drain().await;
     }
 }
 

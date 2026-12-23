@@ -42,7 +42,7 @@ jobs:
       - run: pnpm --filter @acme/contracts --filter @rsfx/codegen check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
-      # What rsfx reads of Effect beyond its public types, first: it names what an upgrade broke.
+      # Includes what codegen reads of Effect beyond its public types, by name.
       - run: npx vp test run packages/codegen packages/effect packages/vitest
       - run: npx vp test run
         working-directory: conformance

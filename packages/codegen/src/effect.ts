@@ -1,7 +1,7 @@
 // What rsfx reads of Effect that Effect's public types do not promise. It is all here, so an
 // Effect upgrade that moves any of it fails by name instead of importing contracts wrongly.
 
-import { Predicate, type Schema, SchemaAST } from "effect";
+import { Predicate, Schema, SchemaAST } from "effect";
 import type { HttpApi, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import type { Workflow } from "effect/workflow";
 
@@ -37,6 +37,14 @@ export const Ast = withInternals<AstInternals>()("SchemaAST", SchemaAST, [
   "replaceContext",
   "getContextOwner",
 ]);
+
+type Recur = (f: (ast: SchemaAST.AST) => SchemaAST.AST) => SchemaAST.AST;
+
+withInternals<{ recur: Recur }>()("SchemaAST.Objects", Schema.Struct({}).ast, ["recur"]);
+
+/** `ast` with `f` applied to its children. A node with none has no `recur`. */
+export const mapChildren = (ast: SchemaAST.AST, f: Parameters<Recur>[0]): SchemaAST.AST =>
+  (ast as { readonly recur?: Recur }).recur?.(f) ?? ast;
 
 interface HttpApiSchemaInternals {
   isStreamSchema(value: unknown): boolean;
