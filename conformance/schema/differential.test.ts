@@ -407,7 +407,7 @@ const message = (cause: Cause.Cause<unknown>): string => {
 
 /**
  * What Effect makes of an input, or `undefined` when Effect itself breaks, which is no difference
- * of Rust's: Effect 4.2.0 throws or dies building a union's candidates when a member is a tuple
+ * of Rust's: Effect throws or dies building a union's candidates when a member is a tuple
  * with an optional element.
  */
 function effectDecodes(codec: Schema.Codec<unknown, unknown>, value: unknown): Outcome | undefined {

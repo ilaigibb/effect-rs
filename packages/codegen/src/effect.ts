@@ -43,8 +43,10 @@ type Recur = (f: (ast: SchemaAST.AST) => SchemaAST.AST) => SchemaAST.AST;
 withInternals<{ recur: Recur }>()("SchemaAST.Objects", Schema.Struct({}).ast, ["recur"]);
 
 /** `ast` with `f` applied to its children. A node with none has no `recur`. */
-export const mapChildren = (ast: SchemaAST.AST, f: Parameters<Recur>[0]): SchemaAST.AST =>
-  (ast as { readonly recur?: Recur }).recur?.(f) ?? ast;
+export const mapChildren = (
+  ast: SchemaAST.AST,
+  f: (ast: SchemaAST.AST) => SchemaAST.AST,
+): SchemaAST.AST => (ast as { readonly recur?: Recur }).recur?.(f) ?? ast;
 
 interface HttpApiSchemaInternals {
   isStreamSchema(value: unknown): boolean;
