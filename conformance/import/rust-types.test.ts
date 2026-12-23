@@ -4,14 +4,15 @@
 // schema a TypeScript user would write, and tsc the crate's real types.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generate, toExport } from "@rsfx/codegen";
 import { Schema } from "effect";
 import Presence from "presence";
 import * as All from "presence";
 import * as Status from "presence/status";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { canonical, firstDifference } from "../../packages/codegen/eval/values.ts";
 import * as Contracts from "./contracts/src/presence.ts";
 
@@ -115,12 +116,28 @@ describe("a crate's package follows its source", () => {
       await generate(project);
       expect(schemas()).toContain('"pinned": Schema.Boolean');
 
-      // A new checkout of the same sources has no target folder, and reuses the build above.
+      // A new checkout of the same sources has no target folder, and reuses the build above. A CI
+      // machine has none of cargo's downloads either, so resolving the workspace there would fail.
       const cache = join(workspace, "target", "rsfx-typescript", name);
       rmSync(cache, { recursive: true, force: true });
+      const home = mkdtempSync(join(tmpdir(), "rsfx-cargo-home-"));
+      vi.stubEnv("CARGO_HOME", home);
+      vi.stubEnv("CARGO_NET_OFFLINE", "true");
       await generate(project);
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
       expect(existsSync(join(cache, "Cargo.toml"))).toBe(false);
       expect(schemas()).toContain('"pinned": Schema.Boolean');
+
+      // A manifest edit that leaves the lockfile as it is still resolves the workspace again.
+      const manifest = readFileSync(join(crate, "Cargo.toml"), "utf8");
+      writeFileSync(
+        join(crate, "Cargo.toml"),
+        `${manifest}\n[features]\ndefault = ["tags"]\ntags = []\n`,
+      );
+      write(note('    pub text: String,\n    #[cfg(feature = "tags")]\n    pub tags: bool,\n'));
+      await generate(project);
+      expect(schemas()).toContain('"tags": Schema.Boolean');
 
       // A module outside the crate's folder, through `#[path]`, is a source too. The second
       // generation records it, so the edit below is the only change the third one sees.
@@ -130,7 +147,9 @@ describe("a crate's package follows its source", () => {
           `use rsfx::schema::Schema;\nuse serde::{Deserialize, Serialize};\n\n#[derive(Schema, Serialize, Deserialize)]\npub struct Extra {\n${fields}}\n`,
         );
       extra("    pub a: String,\n");
-      write(`${note("    pub text: String,\n")}\n#[path = "../../${name}_extra.rs"]\npub mod extra;\n`);
+      write(
+        `${note("    pub text: String,\n")}\n#[path = "../../${name}_extra.rs"]\npub mod extra;\n`,
+      );
       await generate(project);
       await generate(project);
       expect(schemas()).not.toContain('"b"');
@@ -143,6 +162,7 @@ describe("a crate's package follows its source", () => {
         `cannot build the schemas of the crate \`${name}\``,
       );
     } finally {
+      vi.unstubAllEnvs();
       rmSync(crate, { recursive: true, force: true });
       rmSync(outside, { force: true });
       rmSync(join(workspace, "target", "rsfx-typescript", name), { recursive: true, force: true });

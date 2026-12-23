@@ -145,12 +145,67 @@ function names(crates: ReadonlyArray<Crate>): string {
   return crates.map((crate) => crate.packageName).join(", ");
 }
 
+/**
+ * The workspace's crates. Resolving them makes cargo download every dependency, so the answer is
+ * kept until a manifest or the lockfile changes, and shared as programs' output is.
+ */
 function cargoWorkspace(project: string): Workspace {
+  const members = cargo(["metadata", "--no-deps", "--format-version", "1"], project) as Metadata;
+  const root = members.workspace_root;
+  const inside = members.packages.map((pkg) => pkg.manifest_path);
+  const hashOf = (files: ReadonlyArray<string>) => {
+    const hash = createHash("sha256").update(GENERATOR_VERSION);
+    for (const file of files) hash.update(`${relative(root, file)}\0${read(file)}\0`);
+    return hash.digest("hex");
+  };
+  const lock = join(root, "Cargo.lock");
+  const shared = () =>
+    join(sharedFolder(), `workspace-${hashOf([lock, join(root, "Cargo.toml"), ...inside])}.json`);
+  const known = readShared<Resolved>(shared());
+  if (known !== undefined) {
+    const outside = known.outside.map((file) => resolve(root, file));
+    if (hashOf(outside) === known.outsideHash) {
+      const crates = known.crates.map((crate) => moveCrate(crate, (path) => resolve(root, path)));
+      return { root, target: members.target_directory, crates };
+    }
+  }
   const metadata = cargo(["metadata", "--format-version", "1"], project) as Metadata;
+  const crates = resolveCrates(metadata);
+  const outside = metadata.packages
+    .filter((pkg) => pkg.source === null && !inside.includes(pkg.manifest_path))
+    .map((pkg) => pkg.manifest_path);
+  // Cargo may just have written the lockfile, so its hash is read again.
+  writeShared(shared(), {
+    outside: outside.map((file) => relative(root, file)),
+    outsideHash: hashOf(outside),
+    crates: crates.map((crate) => moveCrate(crate, (path) => relative(root, path))),
+  } satisfies Resolved);
+  return { root, target: metadata.target_directory, crates };
+}
+
+/** What checkouts share of a workspace, its paths relative to the workspace. */
+interface Resolved {
+  /** The manifests of local crates that are not members, which the entry's name leaves out. */
+  readonly outside: ReadonlyArray<string>;
+  readonly outsideHash: string;
+  readonly crates: ReadonlyArray<Crate>;
+}
+
+function moveCrate(crate: Crate, move: (path: string) => string): Crate {
+  return {
+    ...crate,
+    manifest: move(crate.manifest),
+    root: move(crate.root),
+    sources: crate.sources.map(move),
+    rsfx: "path" in crate.rsfx ? { path: move(crate.rsfx.path) } : crate.rsfx,
+  };
+}
+
+function resolveCrates(metadata: Metadata): Array<Crate> {
   const byId = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
   const deps = new Map(metadata.resolve.nodes.map((node) => [node.id, node.deps]));
   const features = new Map(metadata.resolve.nodes.map((node) => [node.id, node.features]));
-  const crates = metadata.workspace_members.flatMap((id): Array<Crate> => {
+  return metadata.workspace_members.flatMap((id): Array<Crate> => {
     const pkg = byId.get(id)!;
     const rsfx = deps.get(id)?.find((dep) => byId.get(dep.pkg)?.name === "rsfx");
     const lib = library(pkg);
@@ -167,7 +222,6 @@ function cargoWorkspace(project: string): Workspace {
       },
     ];
   });
-  return { root: metadata.workspace_root, target: metadata.target_directory, crates };
 }
 
 /** The target Rust code links to: a `lib`, or one built as `rlib` or `dylib` too. */
@@ -260,12 +314,19 @@ async function writePackage(project: string, workspace: Workspace, crate: Crate)
   const printedFile = join(cache, "printed.json");
   const stamp = join(cache, "hash");
   const shared = join(sharedFolder(), `${hash}.json`);
+  const move = (from: Printed, path: (file: string) => string): Printed => ({
+    ...from,
+    files: from.files.map(path),
+  });
   let printed: Printed;
   if (existsSync(printedFile) && read(stamp) === hash) {
     printed = JSON.parse(readFileSync(printedFile, "utf8")) as Printed;
   } else {
+    const known = readShared<Printed>(shared);
     printed =
-      readShared(workspace, shared) ?? (await runProgram(workspace, crate, build.source, cache));
+      known === undefined
+        ? await runProgram(workspace, crate, build.source, cache)
+        : move(known, (file) => resolve(workspace.root, file));
     writeIfChanged(printedFile, JSON.stringify(printed));
     // A module file that moved outside the hashed folders was not hashed: build again next time.
     const same = JSON.stringify(outsideFiles(workspace, crate)) === JSON.stringify(outside);
@@ -275,7 +336,12 @@ async function writePackage(project: string, workspace: Workspace, crate: Crate)
   // A module outside the crate's folders is hashed by its absolute path, so no other checkout
   // reads output that has one.
   const inside = printed.files.every((file) => crate.sources.some((dir) => isInside(file, dir)));
-  if (inside && !existsSync(shared)) writeShared(workspace, shared, printed);
+  if (inside && !existsSync(shared)) {
+    writeShared(
+      shared,
+      move(printed, (file) => relative(workspace.root, file)),
+    );
+  }
   const folder = join(project, ".rsfx", ...crate.packageName.split("/"));
   for (const [file, content] of packageFiles(crate, printed)) {
     writeIfChanged(join(folder, file), content);
@@ -362,8 +428,8 @@ function link(path: string, target: string, crate: Crate): void {
 }
 
 /**
- * The folder checkouts on this machine share programs' output in, by source hash. Each entry is
- * a few KB and goes after 30 days unused.
+ * The folder checkouts on this machine share what cargo made in, by the hash of what it came from,
+ * with paths relative to the workspace. Each entry is a few KB and goes after 30 days unused.
  */
 function sharedFolder(): string {
   const home = homedir();
@@ -376,26 +442,24 @@ function sharedFolder(): string {
 
 const UNUSED_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** Another checkout's output for the same sources, with its module files moved into this one. */
-function readShared(workspace: Workspace, file: string): Printed | undefined {
+function readShared<A>(file: string): A | undefined {
   try {
-    const printed = JSON.parse(readFileSync(file, "utf8")) as Printed;
+    const entry = JSON.parse(readFileSync(file, "utf8")) as A;
     const now = new Date();
     utimesSync(file, now, now);
-    return { ...printed, files: printed.files.map((path) => resolve(workspace.root, path)) };
+    return entry;
   } catch {
     return undefined;
   }
 }
 
-/** Shares `printed`, its module files relative to the workspace, and drops entries long unused. */
-function writeShared(workspace: Workspace, file: string, printed: Printed): void {
+/** Shares `entry`, and drops entries long unused. */
+function writeShared(file: string, entry: unknown): void {
   try {
-    const files = printed.files.map((path) => relative(workspace.root, path));
     mkdirSync(dirname(file), { recursive: true });
     // Renamed into place, so a checkout reading at the same time never sees half a file.
     const partial = `${file}.${process.pid}.partial`;
-    writeFileSync(partial, JSON.stringify({ ...printed, files }));
+    writeFileSync(partial, JSON.stringify(entry));
     renameSync(partial, file);
     const folder = dirname(file);
     for (const name of readdirSync(folder)) {
@@ -517,9 +581,7 @@ function outsideFiles(workspace: Workspace, crate: Crate): Array<string> {
   const printed = read(join(workspace.target, "rsfx-typescript", crate.name, "printed.json"));
   if (printed === undefined) return [];
   const { files = [] } = JSON.parse(printed) as Partial<Printed>;
-  return files
-    .filter((file) => !crate.sources.some((folder) => isInside(file, folder)))
-    .sort();
+  return files.filter((file) => !crate.sources.some((folder) => isInside(file, folder))).sort();
 }
 
 /**
