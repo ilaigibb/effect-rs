@@ -17,12 +17,27 @@ pub struct Config {
     pub missing: Vec<String>,
     /// `target/rsfx`.
     pub cache: PathBuf,
+    /// The cargo workspace's root, around the target folder.
+    pub root: Option<PathBuf>,
     /// The cargo workspace's crates, or why cargo could not list them.
     pub crates: Result<Vec<Crate>, String>,
     /// Every `import!` in the workspace's Rust sources.
     pub imports: Vec<Import>,
     /// The workspace's Cargo.toml files: a new dependency can move where generated code lives.
     pub manifests: Vec<PathBuf>,
+}
+
+impl Config {
+    /// `path` as a macro expanding in the workspace opens it: from the root, where cargo runs rustc
+    /// for every crate under it. A build folder copied into another checkout then opens that
+    /// checkout's files, not the ones it was built from.
+    pub fn macro_path(&self, path: &Path) -> String {
+        let root = self.root.as_deref();
+        let path = root
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path);
+        path.display().to_string()
+    }
 }
 
 /// One crate of the cargo workspace: a target of one of its packages.

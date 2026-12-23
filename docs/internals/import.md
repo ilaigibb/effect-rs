@@ -8,7 +8,7 @@ A proc macro cannot add a dependency, and two crates that each generated their o
 
 Everything else lives in `rsfx-core`, which `rsfx` re-exports. A contract edit reruns the build script and recompiles `rsfx`, which is only re-exports and generated code, never the runtime. `rsfx-build` needs `rsfx-core`'s codegen at build time, so `rsfx-core` could not hold the generated code without depending on itself.
 
-The proc macro stays thin: it only splits the specifier and emits `::rsfx::__import!(spec "<package>" "<subpath>" Name Alias "<request>")`. The build script generates `__import!` as a `macro_rules!` with one arm per export, so the knowledge of what exists, and every loud error, lives next to the generated code. The macro reads no cache file and needs no path to `target/`. Spans come from the user's tokens, so `compile_error!` points at the imported name.
+The proc macro stays thin: it only splits the specifier and emits `::rsfx::__import!(spec "<package>" "<subpath>" Name Alias "<request>")`. The build script generates `__import!` as a `macro_rules!` with one arm per export, so the knowledge of what exists, and every loud error, lives next to the generated code. The macro reads no cache file. The paths the generated arms hand it, such as `target/rsfx/requests` and a crate's root file, are written from the workspace root, where cargo runs rustc for every crate under it: a target folder copied into another checkout, as a dev runner seeds one, then opens that checkout's files. Spans come from the user's tokens, so `compile_error!` points at the imported name.
 
 ## Which packages, with no config
 

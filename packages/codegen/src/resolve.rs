@@ -74,6 +74,7 @@ impl Config {
             packages: packages.into_iter().collect(),
             missing: missing.into_iter().collect(),
             cache,
+            root: root.map(Path::to_path_buf),
             crates,
             imports,
             manifests,
