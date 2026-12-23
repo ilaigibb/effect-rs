@@ -1104,7 +1104,7 @@ fn lib_source(
         );
     };
     let error = |message: &str| format!("::core::compile_error!({message:?});");
-    let requests = crate::requests_file(&config.cache).display().to_string();
+    let requests = config.macro_path(&crate::requests_file(&config.cache));
     let crates: &[Crate] = config.crates.as_deref().unwrap_or_default();
     // An RPC group brings the module of its RPCs along, named after the alias (`$module`). A
     // name that cannot be used in Rust imports its placeholder, which fails where it is used.
@@ -1147,7 +1147,7 @@ fn lib_source(
                     let root = home
                         .root
                         .as_ref()
-                        .map(|root| root.display().to_string())
+                        .map(|root| config.macro_path(root))
                         .unwrap_or_default();
                     format!(
                         "$crate::__home_dependency!({} {:?} $alias [{}] [{}] {root:?} {requests:?} $request {{ {uses} }});",
@@ -1288,13 +1288,13 @@ fn lib_source(
 /// share one too, so their other files check both roots.
 fn host_macro(out: &mut String, config: &Config, hosted: &[Hosted]) -> Result<(), String> {
     let crates: &[Crate] = config.crates.as_deref().unwrap_or_default();
-    let requests = crate::requests_file(&config.cache).display().to_string();
+    let requests = config.macro_path(&crate::requests_file(&config.cache));
     let request = |krate: &Crate| format!("{}\t#host\t{}", krate.dir.display(), krate.name);
     // Whether the root file still has an `import!`, as the plan assumes: if not, the plan is stale.
     let root_import = |krate: &Crate| {
         format!(
             "$crate::__root_import!({:?} {requests:?} {:?} {:?});",
-            krate.root_file().display().to_string(),
+            config.macro_path(&krate.root_file()),
             request(krate),
             krate.name
         )

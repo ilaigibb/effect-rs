@@ -644,6 +644,51 @@ describe("a package imported after a build", () => {
       writeFileSync(join(workspace, "Cargo.lock"), lock);
     }
   }, 600_000);
+  it("generates on the next for a path dependency outside the workspace folder", () => {
+    // Cargo runs rustc for it from its own folder, not the workspace root.
+    const name = `outside-${Date.now()}`;
+    const outside = join(workspace, "..", name);
+    const crate = join(workspace, "crates", "uses-outside");
+    const lock = readFileSync(join(workspace, "Cargo.lock"), "utf8");
+    try {
+      mkdirSync(join(outside, "src"), { recursive: true });
+      writeFileSync(
+        join(outside, "Cargo.toml"),
+        '[package]\nname = "outside-import"\nversion = "0.1.0"\nedition = "2024"\npublish = false\n\n[dependencies]\nrsfx = { path = "../../packages/effect" }\n',
+      );
+      writeFileSync(
+        join(outside, "src", "lib.rs"),
+        `pub fn extra_max() -> i64 {\n    rsfx::import!({ EXTRA_MAX } from "@acme/${name}");\n    EXTRA_MAX\n}\n`,
+      );
+      const extra = join(outside, "node_modules", "@acme", name);
+      mkdirSync(join(extra, "src"), { recursive: true });
+      writeFileSync(
+        join(extra, "package.json"),
+        `{ "name": "@acme/${name}", "type": "module", "exports": { ".": "./src/index.ts" } }\n`,
+      );
+      writeFileSync(join(extra, "src", "index.ts"), "export const EXTRA_MAX = 5;\n");
+      mkdirSync(join(crate, "src"), { recursive: true });
+      writeFileSync(
+        join(crate, "Cargo.toml"),
+        `[package]\nname = "uses-outside"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\noutside-import = { path = "../../../${name}" }\n`,
+      );
+      writeFileSync(
+        join(crate, "src", "lib.rs"),
+        "pub fn max() -> i64 {\n    outside_import::extra_max()\n}\n",
+      );
+      const first = cargo(["check", "-p", "uses-outside", "--message-format", "short"]);
+      expect(first.stderr).toContain(
+        `\`@acme/${name}\` is new to rsfx, which generates it on the next build. Fix: build again`,
+      );
+      const second = cargo(["check", "-p", "uses-outside"]);
+      expect(second.stderr).not.toContain("error");
+      expect(second.status).toBe(0);
+    } finally {
+      rmSync(crate, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+      writeFileSync(join(workspace, "Cargo.lock"), lock);
+    }
+  }, 600_000);
 });
 
 describe("code held by a crate that is not a library", () => {

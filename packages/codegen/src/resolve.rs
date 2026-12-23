@@ -12,9 +12,13 @@ impl Config {
     /// by the `import!` calls recorded in `cache`'s requests file, with the crates that import them.
     pub fn discover(root: Option<&Path>, cache: PathBuf) -> Self {
         let mut wanted = requests(&cache);
-        let mut crates = match root {
-            Some(root) => workspace_crates(root),
-            None => Err("the build has no cargo workspace around its target folder".into()),
+        let (mut crates, workspace) = match root.map(workspace_crates) {
+            Some(Ok((crates, workspace))) => (Ok(crates), Some(workspace)),
+            Some(Err(error)) => (Err(error), None),
+            None => (
+                Err("the build has no cargo workspace around its target folder".into()),
+                None,
+            ),
         };
         let mut imports = Vec::new();
         if let (Some(root), Ok(crates)) = (root, &mut crates) {
@@ -74,6 +78,7 @@ impl Config {
             packages: packages.into_iter().collect(),
             missing: missing.into_iter().collect(),
             cache,
+            root: workspace,
             crates,
             imports,
             manifests,
@@ -81,8 +86,8 @@ impl Config {
     }
 }
 
-/// Every crate of the cargo workspace at `root`, from `cargo metadata`.
-fn workspace_crates(root: &Path) -> Result<Vec<Crate>, String> {
+/// Every crate of the cargo workspace at `root`, and its real root, from `cargo metadata`.
+fn workspace_crates(root: &Path) -> Result<(Vec<Crate>, PathBuf), String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = std::process::Command::new(cargo)
         .args([
@@ -104,7 +109,11 @@ fn workspace_crates(root: &Path) -> Result<Vec<Crate>, String> {
     }
     let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)
         .map_err(|error| format!("cargo metadata printed what rsfx cannot read: {error}"))?;
-    Ok(crates_of(&metadata))
+    let workspace = metadata["workspace_root"]
+        .as_str()
+        .map(PathBuf::from)
+        .ok_or("cargo metadata named no workspace root")?;
+    Ok((crates_of(&metadata), workspace))
 }
 
 /// The crates of `cargo metadata`'s output, one per target that builds code.
