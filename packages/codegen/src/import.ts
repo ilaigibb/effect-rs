@@ -963,9 +963,11 @@ function toDocument(
     if (ownsNode(ast) && !exported.has(ast)) exported.set(ast, name);
   }
   // A struct that renames its keys (`Schema.encodeKeys`) reaches the wire as a struct of its own,
-  // where a schema that holds it references it: that struct takes the export's name too.
+  // where a schema that holds it references it: that struct takes the export's name too. So does
+  // the schema an exported optional copy was made from, unless it is exported itself.
   for (const { name, schema } of schemas) {
-    const end = renamedStruct(recorded(schema.ast));
+    const ast = recorded(schema.ast);
+    const end = renamedStruct(ast) ?? (ownsNode(ast) ? Ast.getContextOwner(ast) : undefined);
     if (end !== undefined && !exported.has(end)) exported.set(end, name);
   }
   const document = SchemaRepresentation.toRepresentations([first, ...rest], {
