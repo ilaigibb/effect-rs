@@ -53,6 +53,12 @@ pub fn __import_request(input: TokenStream) -> TokenStream {
 
 #[doc(hidden)]
 #[proc_macro]
+pub fn __host_files(input: TokenStream) -> TokenStream {
+    import::host_files(input.into()).into()
+}
+
+#[doc(hidden)]
+#[proc_macro]
 pub fn __replan(input: TokenStream) -> TokenStream {
     import::replan(input.into()).into()
 }
