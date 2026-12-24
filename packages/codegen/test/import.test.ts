@@ -135,3 +135,32 @@ it("a struct with renamed keys is one item where another schema holds it", async
   const { references } = await importPackages([pkg]);
   expect(Object.keys(references).sort()).toEqual(["File", "Version"]);
 }, 60_000);
+
+it("an exported optional copy names its schema, unless that is exported too or is Effect's own", async () => {
+  const pkg = join(dir, "optional-copy");
+  mkdirSync(join(pkg, "src"), { recursive: true });
+  writeFileSync(
+    join(pkg, "package.json"),
+    JSON.stringify({
+      name: "@acme/optional-copy",
+      type: "module",
+      exports: { ".": "./src/index.ts" },
+    }),
+  );
+  writeFileSync(
+    join(pkg, "src", "index.ts"),
+    [
+      'import { Effect, Schema } from "effect";',
+      'const text = Schema.String.pipe(Schema.withDecodingDefaultKey(Effect.succeed("d")));',
+      "export const Doc = Schema.optionalKey(Schema.Struct({ y: text }));",
+      "export const MaybeUser = Schema.optionalKey(Schema.Struct({ x: text }));",
+      "export const User = Schema.Struct({ x: text });",
+      "export const CopyOfUser = Schema.optionalKey(User);",
+      "export const Page = Schema.Struct({ doc: Doc, user: User });",
+      "export const MaybeAge = Schema.optionalKey(Schema.Int);",
+      "export const Pos = Schema.Struct({ x: Schema.Int });",
+    ].join("\n"),
+  );
+  const { references } = await importPackages([pkg]);
+  expect(Object.keys(references).sort()).toEqual(["Doc", "MaybeUser", "Page", "Pos", "User"]);
+}, 60_000);

@@ -30,6 +30,16 @@ describe("toExport", () => {
     expect(Object.keys(references)).toEqual(["Named", "KlassEncoded"]);
   });
 
+  it("keeps an optional copy of a named schema one reference", () => {
+    const Named = Schema.Struct({
+      x: Schema.String.pipe(Schema.withDecodingDefaultKey(Effect.succeed("d"))),
+    }).annotate({ identifier: "Named" });
+    const { references } = exportOf(
+      Schema.Struct({ named: Named, optional: Schema.optionalKey(Named) }),
+    )();
+    expect(Object.keys(references)).toEqual(["Named"]);
+  });
+
   it("says to put catchDecoding after a decoding default", () => {
     expect(
       exportOf(

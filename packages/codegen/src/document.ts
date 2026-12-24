@@ -143,6 +143,14 @@ export function wireForm(): (ast: SchemaAST.AST) => SchemaAST.AST {
   const recur = (ast: SchemaAST.AST): SchemaAST.AST => {
     const done = memo.get(ast);
     if (done !== undefined) return done;
+    // An optional copy of a schema shares the rewrite of the schema itself.
+    const owner = Ast.getContextOwner(ast);
+    if (owner !== ast && ast.encoding === undefined) {
+      const rewritten = recur(owner);
+      const copy = rewritten === owner ? ast : Ast.replaceContext(rewritten, ast.context);
+      memo.set(ast, copy);
+      return copy;
+    }
     memo.set(ast, ast);
     let out = ast;
     const links = ast.encoding;
