@@ -964,10 +964,13 @@ function toDocument(
   }
   // A struct that renames its keys (`Schema.encodeKeys`) reaches the wire as a struct of its own,
   // where a schema that holds it references it: that struct takes the export's name too. So does
-  // the schema an exported optional copy was made from, unless it is exported itself.
+  // the rewrite of the schema an exported optional copy was made from, unless that is exported
+  // itself. One that was not rewritten may be Effect's own, such as `Schema.Int`.
   for (const { name, schema } of schemas) {
     const ast = recorded(schema.ast);
-    const end = renamedStruct(ast) ?? (ownsNode(ast) ? Ast.getContextOwner(ast) : undefined);
+    const owner = Ast.getContextOwner(ast);
+    const rewritten = ownsNode(ast) && owner !== Ast.getContextOwner(schema.ast);
+    const end = renamedStruct(ast) ?? (rewritten ? owner : undefined);
     if (end !== undefined && !exported.has(end)) exported.set(end, name);
   }
   const document = SchemaRepresentation.toRepresentations([first, ...rest], {
