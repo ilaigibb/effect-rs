@@ -1318,10 +1318,12 @@ fn host_macro(out: &mut String, config: &Config, hosted: &[Hosted]) -> Result<()
         }
         let mut tree = Tree::default();
         for file in &host.files {
-            tree.insert(&file.module, Leaf::File(file.path.clone()))?;
+            let path = config.macro_path(&file.path);
+            tree.insert(&file.module, Leaf::File(path.into()))?;
         }
-        let mut body = String::new();
-        tree.print(&mut body, 3);
+        let mut body = String::from("            $crate::__host_files! {\n");
+        tree.print(&mut body, 4);
+        body.push_str("            }\n");
         // The libraries it depends on whose code its own may name must still bring theirs.
         let held_below: String = hosted
             .iter()
@@ -3671,5 +3673,45 @@ mod tests {
                 .unwrap_err()
                 .contains("mixes")
         );
+    }
+
+    #[test]
+    fn a_crate_that_holds_code_opens_it_in_whichever_checkout_builds_it() {
+        let root = std::env::temp_dir().join("checkout");
+        let cache = root.join("target").join("rsfx");
+        let path = cache.join("_crates").join("todos.rs");
+        let config = Config {
+            packages: Vec::new(),
+            missing: Vec::new(),
+            cache,
+            root: Some(root.clone()),
+            crates: Ok(vec![Crate {
+                name: "engine".into(),
+                package: "engine".into(),
+                dir: root.join("engine"),
+                root: "src/lib.rs".into(),
+                lib: true,
+                names: Default::default(),
+                renamed: Default::default(),
+                conditional: Default::default(),
+                root_import: true,
+            }]),
+            imports: Vec::new(),
+            manifests: Vec::new(),
+        };
+        let hosted = [Hosted {
+            krate: 0,
+            files: vec![HostedFile {
+                module: vec!["todos".into()],
+                path: path.clone(),
+                content: String::new(),
+            }],
+        }];
+        let mut out = String::new();
+        host_macro(&mut out, &config, &hosted).unwrap();
+        // A full path would be the checkout's that wrote it, even in a copy of its target folder.
+        assert!(!out.contains(&format!("#[path = {:?}]", path.display().to_string())));
+        assert!(out.contains(&format!("#[path = {:?}]", config.macro_path(&path))));
+        assert!(out.contains("$crate::__host_files!"));
     }
 }

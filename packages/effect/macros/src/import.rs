@@ -340,6 +340,34 @@ fn record(file: &Path, line: &str) -> std::io::Result<()> {
     }
 }
 
+/// `__host_files!{ <modules> }`: the modules of the code a crate holds, each `#[path = ...]` opening
+/// this checkout's file. Written in full by the `rsfx` crate, a build folder copied into another
+/// checkout would compile the files of the one it came from.
+pub fn host_files(input: TokenStream) -> TokenStream {
+    use proc_macro2::{Group, Literal, TokenTree};
+    let moved = |token| match token {
+        TokenTree::Group(group) => {
+            let mut moved = Group::new(group.delimiter(), host_files(group.stream()));
+            moved.set_span(group.span());
+            moved.into()
+        }
+        TokenTree::Literal(literal) => {
+            match syn::parse2::<LitStr>(TokenTree::from(literal.clone()).into()) {
+                Ok(path) => {
+                    let file = local(&path.value());
+                    let file = std::path::absolute(&file).unwrap_or(file);
+                    let mut moved = Literal::string(&file.display().to_string());
+                    moved.set_span(literal.span());
+                    moved.into()
+                }
+                Err(_) => literal.into(),
+            }
+        }
+        other => other,
+    };
+    input.into_iter().map(moved).collect()
+}
+
 /// `__replan!("<requests file>" "<request>")`: records the request, which has the build script plan
 /// where generated code lives again, and expands to nothing.
 pub fn replan(input: TokenStream) -> TokenStream {
