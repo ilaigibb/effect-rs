@@ -520,7 +520,8 @@ fn complement(ranges: &[(u8, u8)]) -> Vec<(char, char)> {
     left_out
 }
 
-/// Runs every live state at once, so a match costs path length times token count.
+/// Runs every live state at once, so a match costs path length times token count. A path is matched
+/// once per ancestor, which adds a depth factor.
 fn match_docker_tokens(tokens: &[DockerToken], path: &str) -> bool {
     struct Live {
         states: Vec<usize>,

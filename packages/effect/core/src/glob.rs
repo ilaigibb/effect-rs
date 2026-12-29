@@ -2,7 +2,7 @@
 //!
 //! Patterns use `/` on every OS, and `\` makes the next character literal. A path given as text is
 //! `/`-separated too, so a `\` in it is an ordinary character. A [`Path`] is read as its OS writes
-//! it (see [`GlobPath`]), so pass Windows paths as a `Path`, never as text.
+//! it (see [`GlobPath`]), so pass Windows paths as a `Path`, never as text. Case counts on every OS.
 
 mod automaton;
 
@@ -102,8 +102,43 @@ pub fn escape(input: &str) -> String {
 ///
 /// Text is taken as it is. On Windows a [`Path`]'s `\` becomes `/`, and the `\\?\C:\` that
 /// `fs::canonicalize` answers becomes `C:/`. What is not Unicode in a `Path` becomes U+FFFD.
-pub trait GlobPath {
+pub trait GlobPath: sealed::Sealed {
     fn glob_path(&self) -> Cow<'_, str>;
+}
+
+mod sealed {
+    use std::path::{Component, Path, PathBuf};
+
+    pub trait Sealed {
+        /// Whether this is a [`Path`] with a root or a drive. Text never is.
+        fn is_rooted(&self) -> bool {
+            false
+        }
+    }
+
+    impl Sealed for str {}
+    impl Sealed for String {}
+
+    impl Sealed for Path {
+        fn is_rooted(&self) -> bool {
+            matches!(
+                self.components().next(),
+                Some(Component::Prefix(_) | Component::RootDir)
+            )
+        }
+    }
+
+    impl Sealed for PathBuf {
+        fn is_rooted(&self) -> bool {
+            self.as_path().is_rooted()
+        }
+    }
+
+    impl<T: Sealed + ?Sized> Sealed for &T {
+        fn is_rooted(&self) -> bool {
+            (**self).is_rooted()
+        }
+    }
 }
 
 impl GlobPath for str {

@@ -4,9 +4,13 @@
 //! A rule applies to the paths strictly below its scope. When several match, the last one wins,
 //! except that nothing inside a directory that a [`Subtree::Barrier`] excluded comes back.
 //!
-//! Paths are read as [`glob`](crate::glob) reads them. Empty and `.` segments are dropped, and
-//! every ancestor of a path counts as a directory. A path with a `..` segment panics, as it is a
-//! defect in Effect: it may lead outside the root, which no answer here could be right about.
+//! Paths are relative to the root the rules are written for. Empty and `.` segments are dropped,
+//! and every ancestor of a path counts as a directory. Two kinds of path panic, as no answer about
+//! them could be right:
+//!
+//! - One with a `..` segment, which may lead outside the root. It is a defect in Effect too.
+//! - An absolute [`Path`](std::path::Path), such as a folder walker answers. Strip the root first,
+//!   with `path.strip_prefix(root)`. In text a leading `/` is dropped, as in Effect.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -31,18 +35,6 @@ impl PathFilter {
     /// `PathFilter.make`: keeps the paths no rule decides.
     pub fn new(rules: impl IntoIterator<Item = Rule>) -> Self {
         Self::with_rules(rules.into_iter().collect(), false)
-    }
-
-    /// `PathFilter.fromInput`: a selection if any input is an including pattern, and otherwise a
-    /// filter that keeps the paths no rule decides.
-    pub fn from_input(
-        inputs: impl IntoIterator<Item = impl Into<Input>>,
-    ) -> Result<Self, PathFilterError> {
-        let inputs: Vec<Input> = inputs.into_iter().map(Into::into).collect();
-        let selection = inputs
-            .iter()
-            .any(|input| matches!(input, Input::Pattern(pattern) if !pattern.starts_with('!')));
-        Ok(Self::with_rules(to_rules(inputs)?, selection))
     }
 
     /// `PathFilter.select`: keeps only the paths the rules include. For patterns whose wildcards
@@ -99,34 +91,30 @@ impl PathFilter {
 
     /// `PathFilter.match`: the rule that decides a path. The last restriction that excludes the
     /// path decides it, even when none of its rules does, and otherwise the filter itself.
-    pub fn matched(&self, path: impl GlobPath, directory: bool) -> Match<'_> {
-        let path = path.glob_path();
+    ///
+    /// `None` says only that no rule decided it. Ask [`excludes`](Self::excludes) whether it is kept.
+    pub fn matched(&self, path: impl GlobPath, directory: bool) -> Option<&Rule> {
         let path = canonical(&path);
         for restriction in self.restrictions.iter().rev() {
             let decision = restriction.evaluate(&path, directory);
             if restriction.is_excluded(decision) {
-                return restriction.to_match(decision);
+                return restriction.decided_by(decision);
             }
         }
-        self.to_match(self.evaluate(&path, directory))
+        self.decided_by(self.evaluate(&path, directory))
     }
 
     /// `PathFilter.excludes`: whether the filter, or one of its restrictions, drops a path.
     /// `directory` says whether the path is one; a trailing `/` does not.
     pub fn excludes(&self, path: impl GlobPath, directory: bool) -> bool {
-        let path = path.glob_path();
         let path = canonical(&path);
         std::iter::once(self)
             .chain(&self.restrictions)
             .any(|filter| filter.is_excluded(filter.evaluate(&path, directory)))
     }
 
-    fn to_match(&self, decision: Option<usize>) -> Match<'_> {
-        match decision.map(|index| &self.rules[index]) {
-            None => Match::None,
-            Some(rule) if rule.include => Match::Include(rule),
-            Some(rule) => Match::Exclude(rule),
-        }
+    fn decided_by(&self, decision: Option<usize>) -> Option<&Rule> {
+        decision.map(|index| &self.rules[index])
     }
 
     fn is_excluded(&self, decision: Option<usize>) -> bool {
@@ -154,8 +142,20 @@ impl PathFilter {
     }
 }
 
-/// The path without empty and `.` segments.
-fn canonical(path: &str) -> Cow<'_, str> {
+/// The path as text without empty and `.` segments.
+fn canonical(path: &impl GlobPath) -> Cow<'_, str> {
+    let text = path.glob_path();
+    assert!(
+        !path.is_rooted(),
+        "PathFilter paths must be relative; strip the root first, with Path::strip_prefix: {text}"
+    );
+    match text {
+        Cow::Borrowed(text) => without_empty_segments(text),
+        Cow::Owned(text) => Cow::Owned(without_empty_segments(&text).into_owned()),
+    }
+}
+
+fn without_empty_segments(path: &str) -> Cow<'_, str> {
     let dropped = |segment: &str| segment.is_empty() || segment == ".";
     assert!(
         path.split('/').all(|segment| segment != ".."),
@@ -209,15 +209,6 @@ impl State {
         }
         decision
     }
-}
-
-/// What [`PathFilter::matched`] answers: the rule that decided the path, or `None` when no rule
-/// did and the filter's own default applies.
-#[derive(Clone, Copy, Debug)]
-pub enum Match<'a> {
-    None,
-    Exclude(&'a Rule),
-    Include(&'a Rule),
 }
 
 /// What a rule matching a directory means for the paths inside it.
@@ -435,7 +426,7 @@ impl<F: Fn(&str, bool) -> bool + Send + Sync> PathMatcher for F {
     }
 }
 
-/// A pattern or a rule, for [`PathFilter::from_input`] and [`PathFilter::select`].
+/// A pattern or a rule, for [`PathFilter::select`].
 ///
 /// A pattern includes paths and its wildcards skip names that start with `.`. After a leading `!`
 /// it excludes them, those names too. Write `\!` for a literal `!`.
@@ -537,9 +528,9 @@ mod tests {
     fn decide(filter: &PathFilter, rules: &[Rule], path: &str, directory: bool) -> Decision {
         let index = |rule| rules.iter().position(|own| std::ptr::eq(own, rule));
         match filter.matched(path, directory) {
-            Match::None => Decision::None,
-            Match::Exclude(rule) => Exclude(index(rule).expect("the filter's own rule")),
-            Match::Include(rule) => Include(index(rule).expect("the filter's own rule")),
+            None => Decision::None,
+            Some(rule) if rule.is_include() => Include(index(rule).expect("the filter's own rule")),
+            Some(rule) => Exclude(index(rule).expect("the filter's own rule")),
         }
     }
 
@@ -635,6 +626,13 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "strip the root first")]
+    fn an_absolute_path_panics() {
+        let root = std::env::current_dir().expect("a current directory");
+        PathFilter::empty().excludes(root.join("a"), false);
+    }
+
+    #[test]
     fn bad_scopes_and_patterns_that_are_not_relative_fail() -> TestResult {
         for scope in ["a//b", "./a", "a/..", ".."] {
             let error = include("x")?.with_scope(scope).unwrap_err();
@@ -677,28 +675,27 @@ mod tests {
 
     #[test]
     fn inputs_include_or_exclude_after_a_bang() -> TestResult {
-        let selection = PathFilter::from_input(["src/**"])?;
+        let selection = PathFilter::select(["src/**"])?;
         assert!(selection.is_selection());
         assert!(!selection.excludes("src/a", false));
         assert!(selection.excludes("b", false));
 
-        let negated = PathFilter::from_input(["!**/*.test.ts"])?;
+        let negated = PathFilter::new([exclude("**/*.test.ts")?]);
         assert!(!negated.is_selection());
         assert!(negated.excludes("a.test.ts", false));
         assert!(!negated.excludes("a.ts", false));
 
-        assert!(PathFilter::from_input(["*.log"])?.excludes(".x.log", false));
+        assert!(PathFilter::select(["*.log"])?.excludes(".x.log", false));
         assert!(negated.excludes(".x.test.ts", false));
 
-        let literal = PathFilter::from_input(["\\!name"])?;
+        let literal = PathFilter::select(["\\!name"])?;
         assert!(!literal.excludes("!name", false));
         assert!(literal.excludes("name", false));
 
-        let mixed = PathFilter::from_input([Input::from("a/**"), exclude("a/b")?.into()])?;
+        let mixed = PathFilter::select([Input::from("a/**"), exclude("a/b")?.into()])?;
         assert!(mixed.is_selection());
         assert!(mixed.excludes("a/b", false));
         assert!(!mixed.excludes("a/c", false));
-        assert!(!PathFilter::from_input([include("a")?])?.is_selection());
         Ok(())
     }
 
@@ -728,15 +725,15 @@ mod tests {
         // The filter that drops the path decides it, even through its default.
         let blocked = PathFilter::select(["a"])?.restrict(PathFilter::select(["b"])?);
         assert!(blocked.excludes("a", false));
-        assert!(matches!(blocked.matched("a", false), Match::None));
+        assert!(blocked.matched("a", false).is_none());
         let kept = PathFilter::empty().restrict(PathFilter::select(["a"])?);
         assert!(!kept.excludes("a", false));
-        assert!(matches!(kept.matched("a", false), Match::None));
+        assert!(kept.matched("a", false).is_none());
 
         // `!keep.log` gives the path back to the selection rather than selecting it.
         let sources = PathFilter::select(["**/*.ts"])?.restrict(gitignore("*.log\n!keep.log\n"));
         assert!(sources.excludes("keep.log", false));
-        assert!(matches!(sources.matched("keep.log", false), Match::None));
+        assert!(sources.matched("keep.log", false).is_none());
         let ignored = sources.restrictions()[0].rules();
         assert_eq!(decide(&sources, ignored, "x.log", false), Exclude(0));
         assert!(!sources.excludes("a/x.ts", false));

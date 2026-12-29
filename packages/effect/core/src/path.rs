@@ -15,7 +15,7 @@ pub fn normalize(path: impl AsRef<Path>) -> PathBuf {
     let mut normal = lexical(path);
     if normal.is_empty() {
         normal.push(".");
-    } else if !ends_with_separator(Path::new(&normal)) && normal.len() == drive_length(&normal) {
+    } else if is_bare_drive(Path::new(&normal)) {
         // `C:` is the current directory of its drive.
         normal.push(".");
     }
@@ -39,7 +39,11 @@ pub fn resolve(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     let joined = match components.next() {
         // `C:a` is relative to the current directory of its drive, which `join` does not know.
         Some(Component::Prefix(drive)) => {
-            std::path::absolute(drive.as_os_str())?.join(components.as_path())
+            let mut joined = std::path::absolute(drive.as_os_str())?.into_os_string();
+            // As text: `join` would let the `D:` of `C:D:\x` replace the drive.
+            joined.push(MAIN_SEPARATOR_STR);
+            joined.push(components.as_path());
+            joined.into()
         }
         _ => std::env::current_dir()?.join(path),
     };
@@ -111,6 +115,9 @@ pub fn from_file_url(url: &str) -> io::Result<PathBuf> {
     }
     let path = if has_host {
         format!("//{}/{path}", file_host(host)?)
+    } else if path.starts_with('/') {
+        // Its leading separators would read as a share, or as `\\?\`.
+        return Err(invalid("a file URL without a host must start at a drive"));
     } else if is_drive(path) {
         format!("{path}/")
     } else {
@@ -187,6 +194,10 @@ fn lexical(path: &Path) -> OsString {
                 Prefix::DeviceNS(device) => {
                     root.push(r"\\.\");
                     root.push(device);
+                    // `components` gives a bare device, such as `\\.\COM1`, a root it does not have.
+                    if prefix.as_os_str().len() == path.as_os_str().len() {
+                        return root;
+                    }
                 }
                 _ => root.push(prefix.as_os_str()),
             },
@@ -230,12 +241,13 @@ fn join_names(root: OsString, names: &[&OsStr]) -> OsString {
     path
 }
 
-/// How long the drive prefix of `path` is, such as 2 for `C:x`.
-fn drive_length(path: &OsStr) -> usize {
-    match Path::new(path).components().next() {
-        Some(Component::Prefix(prefix)) => prefix.as_os_str().len(),
-        _ => 0,
-    }
+/// Whether `path` is only a drive, such as `C:`.
+fn is_bare_drive(path: &Path) -> bool {
+    let mut components = path.components();
+    matches!(
+        components.next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+    ) && components.next().is_none()
 }
 
 fn ends_with_separator(path: &Path) -> bool {
@@ -291,7 +303,7 @@ fn file_host(server: &str) -> io::Result<String> {
     let valid = !server.starts_with('.')
         && server
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'));
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'$'));
     if valid {
         Ok(server.to_ascii_lowercase())
     } else {
@@ -460,6 +472,9 @@ mod tests {
             ("//server/share/a/../../b", r"\\server\share\b"),
             ("//server/share", r"\\server\share\"),
             ("//./pipe/a/../b", r"\\.\pipe\b"),
+            (r"\\.\COM1", r"\\.\COM1"),
+            (r"\\?\UNC\srv\share", r"\\?\UNC\srv\share"),
+            (r"\\?\Volume{1}", r"\\?\Volume{1}"),
             (r"\\?\C:\a\..\b", r"\\?\C:\b"),
             (r"\\?\C:\a\.\b\", r"\\?\C:\a\b\"),
             // Node takes `\\?\UNC` for a whole share, and its `..` would leave this one.
@@ -480,6 +495,8 @@ mod tests {
         assert_eq!(resolve(format!("{drive}a"))?, current.join("a"));
         assert_eq!(text(resolve(r"\a\b\")?), format!(r"{drive}\a\b"));
         assert_eq!(text(resolve("c:/a/..")?), r"c:\");
+        assert_eq!(resolve(format!("{drive}a:b"))?, resolve("./a:b")?);
+        assert_eq!(resolve(format!(r"{drive}D:\x"))?, resolve(r".\D:\x")?);
         Ok(())
     }
 
@@ -515,6 +532,7 @@ mod tests {
             (r"C:\", "file:///C:/"),
             (r"C:\é%#~", "file:///C:/%C3%A9%25%23%7E"),
             (r"\\srv\share\a b", "file://srv/share/a%20b"),
+            (r"\\wsl$\Ubuntu\home", "file://wsl$/Ubuntu/home"),
         ] {
             assert_eq!(to_file_url(path)?, url);
             assert_eq!(text(from_file_url(url)?), path);
@@ -539,6 +557,9 @@ mod tests {
             "file:///tmp/x",
             "file:///",
             "file://srv",
+            "file://///srv/share/x",
+            r"file:///\\srv\share\x",
+            "file://///%3F/C:/x",
             "file:///C:/a%2Fb",
             "file:///C:/a%5cb",
             "file:///C:/%",
