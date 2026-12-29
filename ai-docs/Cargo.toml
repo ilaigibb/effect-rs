@@ -79,6 +79,10 @@ name = "http-client"
 path = "src/50_http/04_client.rs"
 
 [[example]]
+name = "http-files"
+path = "src/50_http/05_files.rs"
+
+[[example]]
 name = "schema-derive"
 path = "src/11_schema/01_derive.rs"
 

@@ -50,6 +50,28 @@ pub fn resolve(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     Ok(lexical(&joined).into())
 }
 
+/// `Path.resolveWithin`: `path` resolved from `root`, or `None` when it is absolute or leaves
+/// `root`. By the text alone: a link in there may still lead out.
+///
+/// On Windows a path that starts at a drive or a separator counts as absolute. This does not refuse
+/// the other names Windows gives a file, such as `a.txt::$DATA`.
+pub fn resolve_within(
+    root: impl AsRef<Path>,
+    path: impl AsRef<Path>,
+) -> io::Result<Option<PathBuf>> {
+    let path = path.as_ref();
+    let is_rooted = matches!(
+        path.components().next(),
+        Some(Component::Prefix(_) | Component::RootDir)
+    );
+    if is_rooted {
+        return Ok(None);
+    }
+    let root = resolve(root)?;
+    let resolved = resolve(root.join(path))?;
+    Ok(resolved.starts_with(&root).then_some(resolved))
+}
+
 /// `Path.relative`: the path that leads from the directory `from` to `to`, by the text alone.
 /// Both are resolved first, and equal paths give an empty one.
 ///
@@ -368,6 +390,41 @@ mod tests {
             text(Path::new("..").join("c").join("d"))
         );
         assert_eq!(text(relative("a", "a/")?), "");
+        Ok(())
+    }
+
+    #[test]
+    fn stays_within_a_root() -> io::Result<()> {
+        let root = resolve("root")?;
+        for (path, expected) in [
+            ("a/b.txt", "a/b.txt"),
+            ("a/../b", "b"),
+            ("", ""),
+            (".", ""),
+            ("a/..", ""),
+            ("..a", "..a"),
+        ] {
+            let expected = resolve(root.join(expected))?;
+            assert_eq!(resolve_within("root", path)?, Some(expected), "{path}");
+        }
+        for path in ["..", "../", "../root-b", "a/../../x", "/", "/a", "//a/b"] {
+            assert_eq!(resolve_within("root", path)?, None, "{path}");
+        }
+        // Out and back in.
+        assert_eq!(resolve_within("root", "../root/a")?, Some(root.join("a")));
+        #[cfg(windows)]
+        for path in [
+            "C:",
+            "C:a",
+            "C:\\a",
+            "\\a",
+            "..\\a",
+            "a\\..\\..\\b",
+            r"\\?\C:\a",
+            r"\\.\NUL",
+        ] {
+            assert_eq!(resolve_within("root", path)?, None, "{path}");
+        }
         Ok(())
     }
 

@@ -9,5 +9,5 @@ on every OS. So do paths given as text, while a `&Path` is read as its OS writes
 it, so pass Windows paths as a `&Path`. A `PathFilter` takes paths relative to
 its root and panics on an absolute `&Path`: `strip_prefix` the root first.
 `rsfx::path` holds only what `std::path`
-lacks of Effect's `Path`: `normalize`, `relative`, `resolve`, `from_file_url` and
-`to_file_url`.
+lacks of Effect's `Path`: `normalize`, `relative`, `resolve`, `resolve_within`,
+`from_file_url` and `to_file_url`.

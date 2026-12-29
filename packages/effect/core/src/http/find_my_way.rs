@@ -262,21 +262,21 @@ pub fn percent_decode(input: &str) -> Option<String> {
     if !input.contains('%') {
         return Some(input.to_owned());
     }
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = bytes.get(i + 1..i + 3)?;
-            let hex = std::str::from_utf8(hex).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
+    String::from_utf8(percent_decode_bytes(input)?).ok()
+}
+
+/// [`percent_decode`] for text in any charset.
+pub(crate) fn percent_decode_bytes(input: &str) -> Option<Vec<u8>> {
+    let mut bytes = input.bytes();
+    let mut out = Vec::with_capacity(input.len());
+    let digit = |byte: Option<u8>| char::from(byte?).to_digit(16);
+    while let Some(byte) = bytes.next() {
+        out.push(match byte {
+            b'%' => (digit(bytes.next())? * 16 + digit(bytes.next())?) as u8,
+            other => other,
+        });
     }
-    String::from_utf8(out).ok()
+    Some(out)
 }
 
 /// Parses a query string the way find-my-way's `querystring` does: `+` is a space, a key
@@ -314,6 +314,14 @@ fn decode_query_component(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn percent_decoding_needs_two_hex_digits() {
+        assert_eq!(percent_decode("a%20%C3%a9").as_deref(), Some("a é"));
+        for input in ["%", "%4", "%+1", "% 1", "%zz", "%é", "%ff"] {
+            assert_eq!(percent_decode(input), None, "{input}");
+        }
+    }
 
     fn router() -> Router<&'static str> {
         let mut router = Router::new();
