@@ -5,9 +5,10 @@
 //! encoding, [`Redacted`], [`Scope`], fibers that wait for their cleanup when interrupted,
 //! [`schema`] with Effect's JSON rules, [`json`] written as JavaScript writes it, and [`tracer`]
 //! spans, [`persistence`]'s stores and [`request_resolver::persisted`], [`reactivity`]'s invalidation,
-//! [`SubscriptionRef`], which publishes its changes, [`PubSub`], and [`glob`], [`path_filter`],
-//! [`ignore_file`] and [`path`] for paths. Each subpath that needs more crates is a module behind
-//! a feature: `rpc`, `socket`, `http`, `http_api`, `process`, `sql`, `workflow`.
+//! [`SubscriptionRef`], which publishes its changes, [`PubSub`], [`cron`], and [`glob`],
+//! [`path_filter`], [`ignore_file`] and [`path`] for paths. Each subpath that needs more
+//! crates is a module behind a feature: `rpc`, `socket`, `http`, `http_api`, `process`, `sql`,
+//! `workflow`.
 
 // Macros name `::rsfx`, including inside this crate.
 extern crate self as rsfx;
@@ -30,6 +31,7 @@ mod cause;
 pub mod clock;
 #[cfg(feature = "codegen")]
 pub mod codegen;
+pub mod cron;
 mod defect;
 mod exit;
 mod fiber;
