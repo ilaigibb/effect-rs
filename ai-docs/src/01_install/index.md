@@ -28,6 +28,7 @@ or a transport:
 | `websocket`  | Websockets, and RPC over them.                                  |
 | `tls`        | `https://` clients with `http`, and `wss://` with `websocket`.  |
 | `http-api`   | `rsfx::http_api`, as `effect/http-api`.                         |
+| `process`    | `rsfx::process`, as `effect/process`: child processes.          |
 | `sql`        | `rsfx::sql`, as `effect/sql`, on sqlx.                          |
 | `sql-sqlite` | `rsfx::sql_sqlite`, as `@effect/sql-sqlite-node`.               |
 | `testing`    | A TypeScript test drives the program, through `@rsfx/vitest`.   |

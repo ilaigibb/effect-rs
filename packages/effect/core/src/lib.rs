@@ -7,7 +7,7 @@
 //! spans, [`persistence`]'s stores and [`request_resolver::persisted`], [`reactivity`]'s invalidation,
 //! [`SubscriptionRef`], which publishes its changes, [`PubSub`], and [`glob`], [`path_filter`],
 //! [`ignore_file`] and [`path`] for paths. Each subpath that needs more crates is a module behind
-//! a feature: `rpc`, `socket`, `http`, `http_api`, `sql`, `workflow`.
+//! a feature: `rpc`, `socket`, `http`, `http_api`, `process`, `sql`, `workflow`.
 
 // Macros name `::rsfx`, including inside this crate.
 extern crate self as rsfx;
@@ -61,6 +61,8 @@ pub mod http;
 #[cfg(feature = "http-api")]
 #[allow(clippy::module_inception)]
 pub mod http_api;
+#[cfg(feature = "process")]
+pub mod process;
 #[cfg(feature = "rpc")]
 #[allow(clippy::module_inception)]
 pub mod rpc;

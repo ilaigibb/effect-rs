@@ -30,6 +30,8 @@ http = [
 ]
 # `http_api`, as `effect/http-api`.
 http-api = ["http", "dep:rsfx-macros"]
+# `process`, as `effect/process`: child processes, on tokio.
+process = ["dep:windows-sys"]
 # `rpc`, as `effect/rpc`: servers and clients over any byte stream, and over HTTP with `http`.
 # The wire's headers come from the `http` module, which `rpc` compiles without hyper.
 rpc = [
@@ -120,9 +122,17 @@ rcgen = { version = "0.14", default-features = false, features = [
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# Already built for mio; only the websocket client's connect calls into it.
+# Already built for mio and tokio. The websocket client's connect and `process` call into it.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"], optional = true }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Networking_WinSock",
+  "Win32_System_Threading",
+], optional = true }
+
+# The job object a test of `process` puts itself in.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_JobObjects"] }
 
 [dev-dependencies]
 # The transports the tests talk over. They name this crate `rsfx`, as users do, with `extern crate`.
