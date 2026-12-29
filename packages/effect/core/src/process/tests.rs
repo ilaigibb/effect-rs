@@ -2,12 +2,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_core::future::BoxFuture;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 
 use super::*;
 use crate::platform_error::Reason;
 use crate::{PlatformError, Redacted, Scope, SystemErrorTag};
+
+#[cfg(windows)]
+mod windows;
 
 const SPAWNER: TokioChildProcessSpawner = TokioChildProcessSpawner;
 
@@ -51,6 +54,25 @@ async fn a_pipeline_answers_the_last_command_s_lines() {
         },
     );
     assert_eq!(SPAWNER.lines(&stderr).await.unwrap(), ["err"]);
+}
+
+#[tokio::test]
+async fn stdin_is_written_until_it_is_dropped() {
+    let scope = Scope::new();
+    let sort = Command::make("sort", [""; 0]);
+    let mut handle = SPAWNER.spawn(&sort, &scope).await.unwrap();
+    let mut stdin = handle.stdin.take().unwrap();
+    // More than a pipe holds.
+    let lines: String = (0..20_000).rev().map(|n| format!("{n:05}\n")).collect();
+    stdin.write_all(lines.as_bytes()).await.unwrap();
+    drop(stdin);
+    let mut sorted = String::new();
+    let mut stdout = handle.stdout.take().unwrap();
+    stdout.read_to_string(&mut sorted).await.unwrap();
+    let sorted: Vec<&str> = sorted.lines().collect();
+    assert_eq!(sorted.len(), 20_000);
+    assert_eq!((sorted[0], sorted[19_999]), ("00000", "19999"));
+    assert_eq!(handle.exit_code().await.unwrap(), 0);
 }
 
 #[tokio::test]
