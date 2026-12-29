@@ -32,7 +32,7 @@ use super::workflow::{
 };
 use crate::schedule::Options;
 use crate::sql::{SqlClient, SqlError};
-use crate::{Cause, Defect, Exit, Fiber, Never, Reason, SubscriptionRef, clock};
+use crate::{Cause, Defect, Exit, Fiber, Never, Reason, SubscriptionRef, clock, random};
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 type Compensation = Box<dyn FnOnce(Cause<Value>) -> BoxFuture<()> + Send>;
@@ -1110,11 +1110,16 @@ impl<W: Workflow> WorkflowInstance<W> {
     /// says, and fails with the last error once it stops. `execute` is given the attempt, from 1.
     ///
     /// Every attempt's exit is stored, and with a schedule so is when it failed, and the wait is a
-    /// [`sleep`](Self::sleep): a restart goes on with the attempt it was at, and waits only what is
-    /// left. Use it instead of [`retry`](crate::retry) inside an activity, which starts over.
+    /// [`sleep`](Self::sleep): a restart goes on with the attempt it was at, and with the wait it
+    /// was in. Use it instead of [`retry`](crate::retry) inside an activity, which starts over.
     ///
-    /// With [`SUSPEND_ON_FAILURE`], only the last error suspends the run. It is stored, so a resume
-    /// fails again unless `policy` now allows more attempts.
+    /// A replay steps `policy` from the start with the stored errors and times. So its functions
+    /// run again, such as a `tap`, and must decide the same again. A policy that now allows fewer
+    /// attempts can fail a step that succeeded.
+    ///
+    /// With [`SUSPEND_ON_FAILURE`], an attempt that fails does not suspend the run; the last error
+    /// does once the workflow fails with it. It is stored, so a resume fails again unless `policy`
+    /// now allows more attempts. A panic is stored too, and never retried.
     ///
     /// ```ignore
     /// let backoff = Schedule::exponential(Duration::from_secs(1)).jittered().up_to_times(5);
@@ -1133,7 +1138,11 @@ impl<W: Workflow> WorkflowInstance<W> {
     {
         let policy = policy.into();
         let timed = policy.has_schedule();
-        let mut step = policy.start_at();
+        // Seeded, as in Effect: a replay that drew another jitter could stop the retry early.
+        let seed = |key: &str| format!("{}/{key}", self.state.execution_id);
+        let mut step = random::seeded(&seed(&format!("Activity.retry/{name}")), || {
+            policy.start_at()
+        });
         let mut attempt = 1;
         loop {
             // Calls `execute` only once the attempt runs: a stored one must do nothing on replay.
@@ -1153,10 +1162,10 @@ impl<W: Workflow> WorkflowInstance<W> {
                 false => 0,
             };
             let failed_at = Duration::from_millis(failed_at.max(0) as u64);
-            let Some(next) = step(failed_at, &error) else {
+            let next = random::seeded(&seed(&key), || step(failed_at, &error));
+            let Some(next) = next else {
                 return Err(error);
             };
-            // A replay waits for the wake-up the first run stored, so jitter needs no seed here.
             self.sleep(&key, next.duration).await;
             attempt += 1;
         }

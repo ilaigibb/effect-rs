@@ -3,7 +3,7 @@
 
 extern crate rsfx_core as rsfx;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -476,7 +476,10 @@ async fn a_retry_schedule_continues_across_suspensions_from_its_stored_times() {
         &log,
     )
     .await;
-    let result = engine.execute(Retried { id: "r".into() }).await;
+    let result = engine.execute(Retried { id: "r".into() });
+    let result = tokio::time::timeout(Duration::from_secs(20), result)
+        .await
+        .expect("the retry ended");
 
     let failed_at: Vec<i64> = sqlx::query_scalar(
         "SELECT CAST(json_extract(exit, '$.value') AS INTEGER) FROM workflow_activities
@@ -501,6 +504,49 @@ async fn a_retry_schedule_continues_across_suspensions_from_its_stored_times() {
         let wait = pair[1] - pair[0];
         assert!(wait >= 100 << at, "wait {at} was {wait} ms");
     }
+}
+
+/// The schedule stops on its own jittered delay, so a replay that drew other numbers would stop
+/// before an attempt that ran.
+#[tokio::test]
+async fn a_replay_repeats_the_jitter_of_the_first_run() {
+    let db = TempDb::new("retry-jitter");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|steps: &Retried| steps.id.clone(), {
+            let log = log.clone();
+            move |steps: Retried, workflow| {
+                let log = log.clone();
+                async move {
+                    let policy = Schedule::exponential(Duration::from_millis(4))
+                        .jittered()
+                        .r#while(|meta| meta.duration <= Duration::from_millis(8));
+                    let last = workflow
+                        .activity_retry("step", policy, |attempt| {
+                            log.push(steps.id.clone());
+                            let failed = StepFailed {
+                                step: attempt.to_string(),
+                            };
+                            std::future::ready(Err::<String, _>(failed))
+                        })
+                        .await;
+                    // Suspends, so the attempts are decided once more.
+                    workflow.sleep("after", Duration::from_millis(1)).await;
+                    last
+                }
+            }
+        })
+        .await;
+    let mut ends = HashSet::new();
+    for id in 0..40 {
+        let id = id.to_string();
+        let result = engine.execute(Retried { id: id.clone() }).await;
+        let step = log.count(&id).to_string();
+        assert_eq!(result, Err(StepFailed { step: step.clone() }), "run {id}");
+        ends.insert(step);
+    }
+    assert!(ends.len() > 1, "each execution draws its own jitter");
 }
 
 #[tokio::test]
