@@ -461,17 +461,22 @@ async fn a_retry_schedule_continues_across_suspensions_from_its_stored_times() {
     let sql = db.client().await;
     let engine = WorkflowEngine::make(sql.clone()).await.unwrap();
     let log = Log::default();
-    // Every wait suspends the run. If a replay started the schedule again, `up_to_duration` would
-    // never end it, and the delays would not double.
+    // Every wait suspends the run. A replay that asked the clock again instead of using the stored
+    // times would see no time pass, so `up_to_duration` would never end the retry.
     let policy = || {
-        Schedule::exponential(Duration::from_millis(300))
-            .up_to_duration(Duration::from_millis(800))
+        Schedule::exponential(Duration::from_millis(100))
+            .up_to_duration(Duration::from_millis(250))
             .into()
     };
-    register_retry(&engine, |steps: &Retried| steps.id.clone(), policy, 9, &log).await;
+    register_retry(
+        &engine,
+        |steps: &Retried| steps.id.clone(),
+        policy,
+        99,
+        &log,
+    )
+    .await;
     let result = engine.execute(Retried { id: "r".into() }).await;
-    assert_eq!(result, Err(StepFailed { step: "3".into() }));
-    assert_eq!(log.entries(), ["run", "1", "run", "2", "run", "3"]);
 
     let failed_at: Vec<i64> = sqlx::query_scalar(
         "SELECT CAST(json_extract(exit, '$.value') AS INTEGER) FROM workflow_activities
@@ -480,8 +485,22 @@ async fn a_retry_schedule_continues_across_suspensions_from_its_stored_times() {
     .fetch_all(&sql)
     .await
     .unwrap();
-    let waits: Vec<i64> = failed_at.windows(2).map(|pair| pair[1] - pair[0]).collect();
-    assert!(waits[0] >= 300 && waits[1] >= 600, "waited {waits:?}");
+    // A slow machine may need fewer attempts to pass 250 ms, so the times say how many are right.
+    let attempts = 1 + failed_at
+        .iter()
+        .position(|at| at - failed_at[0] > 250)
+        .expect("the retry ended past its duration");
+    assert_eq!(failed_at.len(), attempts);
+    let step = attempts.to_string();
+    assert_eq!(result, Err(StepFailed { step }));
+    let each_once: Vec<String> = (1..=attempts)
+        .flat_map(|attempt| ["run".to_string(), attempt.to_string()])
+        .collect();
+    assert_eq!(log.entries(), each_once);
+    for (at, pair) in failed_at.windows(2).enumerate() {
+        let wait = pair[1] - pair[0];
+        assert!(wait >= 100 << at, "wait {at} was {wait} ms");
+    }
 }
 
 #[tokio::test]

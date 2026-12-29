@@ -1136,7 +1136,9 @@ impl<W: Workflow> WorkflowInstance<W> {
         let mut step = policy.start_at();
         let mut attempt = 1;
         loop {
-            let error = match self.attempt(name, attempt, false, execute(attempt)).await {
+            // Calls `execute` only once the attempt runs: a stored one must do nothing on replay.
+            let run = async { execute(attempt).await };
+            let error = match self.attempt(name, attempt, false, run).await {
                 Ok(value) => return Ok(value),
                 Err(error) => error,
             };
