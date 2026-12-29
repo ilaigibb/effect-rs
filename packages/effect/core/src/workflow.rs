@@ -7,6 +7,8 @@
 //! stored result instead of running again.
 //!
 //! - [`WorkflowInstance::activity`] is `Activity.make`: a named step whose result is stored.
+//! - [`WorkflowInstance::activity_retry`] is `Activity.retry`: attempts, and the waits between
+//!   them, that survive a restart.
 //! - [`WorkflowInstance::with_compensation`] is `Workflow.withCompensation`: undo work when the
 //!   workflow fails.
 //! - [`WorkflowInstance::sleep`] is `DurableClock.sleep`, and [`DurableDeferred`] is Effect's.

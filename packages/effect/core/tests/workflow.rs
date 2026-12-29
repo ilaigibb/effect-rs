@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
+use rsfx::schedule::{Options, Schedule};
 use rsfx::sql::SqlClient;
 use rsfx::workflow::{
     CAPTURE_DEFECTS, DurableDeferred, RunStatus, SUSPEND_ON_COMPENSATION_FAILURE,
@@ -372,6 +373,158 @@ async fn a_failure_suspends_and_resume_runs_the_failed_step_again() {
         })
     );
     assert_eq!(log.entries(), ["prepare", "fetch", "fetch"]);
+}
+
+/// Registers a workflow of one step, retried as `policy` says, that logs `run` for each run of the
+/// body and its number for each attempt. The step fails until attempt `succeeds_at`.
+async fn register_retry<W>(
+    engine: &WorkflowEngine,
+    key: fn(&W) -> String,
+    policy: fn() -> Options<StepFailed>,
+    succeeds_at: u32,
+    log: &Log,
+) where
+    W: Workflow<Success = String, Error = StepFailed>,
+{
+    let log = log.clone();
+    engine
+        .register(key, move |_: W, workflow| {
+            let log = log.clone();
+            async move {
+                log.push("run");
+                workflow
+                    .activity_retry("step", policy(), |attempt| {
+                        log.push(attempt.to_string());
+                        std::future::ready(match attempt >= succeeds_at {
+                            true => Ok("done".to_string()),
+                            false => Err(StepFailed {
+                                step: attempt.to_string(),
+                            }),
+                        })
+                    })
+                    .await
+            }
+        })
+        .await;
+}
+
+fn flaky_key(flaky: &Flaky) -> String {
+    flaky.id.clone()
+}
+
+fn failed(runs: &BTreeMap<String, WorkflowRun>, id: &str) -> bool {
+    matches!(
+        status(runs, id),
+        Some(RunStatus::Suspended { failed: true, .. })
+    )
+}
+
+#[tokio::test]
+async fn a_retried_activity_succeeds_without_suspending_on_its_failures() {
+    let db = TempDb::new("retry");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    register_retry(&engine, flaky_key, || Options::new().times(3), 3, &log).await;
+    assert_eq!(
+        engine.execute(Flaky { id: "r".into() }).await,
+        Ok("done".to_string())
+    );
+    assert_eq!(log.entries(), ["run", "1", "2", "3"]);
+}
+
+#[tokio::test]
+async fn an_exhausted_retry_suspends_and_a_resume_continues_only_if_the_policy_allows_more() {
+    let db = TempDb::new("retry-exhausted");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    register_retry(&engine, flaky_key, || Options::new().times(2), 4, &log).await;
+    let id = engine.execute_discard(Flaky { id: "r".into() }).await;
+    until(&engine, |runs| failed(runs, &id)).await;
+    assert_eq!(log.entries(), ["run", "1", "2", "3"]);
+
+    // The stored failures replay, so no attempt runs again.
+    engine.resume(&id).await;
+    until(&engine, |runs| failed(runs, &id) && log.count("run") == 2).await;
+    assert_eq!(log.entries(), ["run", "1", "2", "3", "run"]);
+
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    register_retry(&engine, flaky_key, || Options::new().times(3), 4, &log).await;
+    engine.resume(&id).await;
+    until(&engine, |runs| !runs.contains_key(&id)).await;
+    assert_eq!(log.count("4"), 1);
+    assert_eq!(log.count("1"), 1);
+}
+
+#[tokio::test]
+async fn a_retry_schedule_continues_across_suspensions_from_its_stored_times() {
+    let db = TempDb::new("retry-schedule");
+    let sql = db.client().await;
+    let engine = WorkflowEngine::make(sql.clone()).await.unwrap();
+    let log = Log::default();
+    // Every wait suspends the run. If a replay started the schedule again, `up_to_duration` would
+    // never end it, and the delays would not double.
+    let policy = || {
+        Schedule::exponential(Duration::from_millis(300))
+            .up_to_duration(Duration::from_millis(800))
+            .into()
+    };
+    register_retry(&engine, |steps: &Retried| steps.id.clone(), policy, 9, &log).await;
+    let result = engine.execute(Retried { id: "r".into() }).await;
+    assert_eq!(result, Err(StepFailed { step: "3".into() }));
+    assert_eq!(log.entries(), ["run", "1", "run", "2", "run", "3"]);
+
+    let failed_at: Vec<i64> = sqlx::query_scalar(
+        "SELECT CAST(json_extract(exit, '$.value') AS INTEGER) FROM workflow_activities
+         WHERE key LIKE 'Activity.retry/%' ORDER BY key",
+    )
+    .fetch_all(&sql)
+    .await
+    .unwrap();
+    let waits: Vec<i64> = failed_at.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    assert!(waits[0] >= 300 && waits[1] >= 600, "waited {waits:?}");
+}
+
+#[tokio::test]
+async fn a_defect_in_a_retried_activity_is_not_retried() {
+    let db = TempDb::new("retry-defect");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|steps: &Retried| steps.id.clone(), {
+            let log = log.clone();
+            move |_: Retried, workflow| {
+                let log = log.clone();
+                async move {
+                    let step = workflow.activity_retry("step", Schedule::forever(), |_| async {
+                        log.push("step");
+                        rsfx::die("broken")
+                    });
+                    step.await
+                }
+            }
+        })
+        .await;
+    let id = engine.execute_discard(Retried { id: "r".into() }).await;
+    until(&engine, |runs| !runs.contains_key(&id)).await;
+    let Some(WorkflowResult::Complete {
+        exit: Exit::Failure { cause },
+    }) = engine.poll::<Retried>(&id).await
+    else {
+        panic!("the defect ended the workflow");
+    };
+    assert!(cause.has_dies());
+    assert_eq!(log.entries(), ["step"]);
+}
+
+#[derive(Serialize, Deserialize)]
+struct Retried {
+    id: String,
+}
+
+impl Workflow for Retried {
+    const TAG: &'static str = "Retried";
+    type Success = String;
+    type Error = StepFailed;
 }
 
 #[derive(Serialize, Deserialize)]
