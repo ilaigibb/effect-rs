@@ -385,7 +385,7 @@ struct Field {
 
 impl Field {
     fn has(self, value: u32) -> bool {
-        self.values >> value & 1 == 1
+        (self.values >> value) & 1 == 1
     }
 
     /// The nearest value above `value`, or below it going `back`.
@@ -477,10 +477,12 @@ impl Unit {
     }
 
     fn field(&self, values: impl IntoIterator<Item = u32>) -> Field {
-        let mut bits = values.into_iter().fold(0, |bits, value| bits | 1 << value);
+        let mut bits = values
+            .into_iter()
+            .fold(0, |bits, value| bits | (1 << value));
         // Only a weekday goes up to 7, which is Sunday again.
         if self.max == 7 {
-            bits = bits & 0x7f | bits >> 7;
+            bits = (bits & 0x7f) | (bits >> 7);
         }
         Field {
             values: bits,
