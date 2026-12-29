@@ -317,7 +317,12 @@ async fn follow_redirects(
         if !status.is_redirection() || redirects >= max_redirects {
             return Ok(response);
         }
-        let from = http_client_response::url(&response).unwrap_or(&requested);
+        // A client below that follows redirects too may have moved on, and lost the method, the body
+        // and the secrets that `again` still has.
+        let (from, was_get) = match response.extensions().get::<Requested>() {
+            Some(answered) => (&answered.url, answered.method == Method::GET),
+            None => (&requested, method == Method::GET),
+        };
         let location = response.headers().get(LOCATION);
         let to = location
             .filter(|location| !location.is_empty())
@@ -329,9 +334,9 @@ async fn follow_redirects(
         };
         let becomes_get = match status.as_u16() {
             301 | 302 => method == Method::POST,
-            303 => method != Method::GET && method != Method::HEAD,
-            _ => false,
-        };
+            303 => method != Method::HEAD,
+            _ => was_get,
+        } && method != Method::GET;
         let mut next = match again {
             _ if becomes_get => {
                 let mut next = Request::new(Body::empty());
@@ -350,7 +355,7 @@ async fn follow_redirects(
             Some(again) => again,
             None => return Ok(response),
         };
-        if !url::same_origin(from, &to) {
+        if !url::same_origin(from, &to) || !url::same_origin(&requested, &to) {
             // A `host` the caller set names the old server.
             for name in [AUTHORIZATION, PROXY_AUTHORIZATION, COOKIE, BAGGAGE, HOST] {
                 next.headers_mut().remove(name);
@@ -823,11 +828,19 @@ mod tests {
         );
     }
 
-    /// Effect's `makeRedirectClient`: answers `status` with each location in turn, then 200, and
-    /// keeps the requests it got.
+    /// Effect's `makeRedirectClient`, following 10 redirects of one `status`.
     fn redirecting(
         status: u16,
-        locations: &'static [&'static str],
+        locations: &[&'static str],
+    ) -> (HttpClient, Arc<Mutex<Vec<Request<Body>>>>) {
+        let redirects = locations.iter().map(|location| (status, *location));
+        let (client, requests) = sending(redirects.collect());
+        (client.follow_redirects(10), requests)
+    }
+
+    /// Answers each redirect in turn, then 200, and keeps the requests it got.
+    fn sending(
+        redirects: Vec<(u16, &'static str)>,
     ) -> (HttpClient, Arc<Mutex<Vec<Request<Body>>>>) {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let client = HttpClient::make({
@@ -835,8 +848,8 @@ mod tests {
             move |request| {
                 let mut requests = requests.lock().unwrap();
                 let mut response = Response::new(Body::empty());
-                if let Some(location) = locations.get(requests.len()) {
-                    *response.status_mut() = StatusCode::from_u16(status).unwrap();
+                if let Some((status, location)) = redirects.get(requests.len()) {
+                    *response.status_mut() = StatusCode::from_u16(*status).unwrap();
                     let location = HeaderValue::from_bytes(location.as_bytes()).unwrap();
                     response.headers_mut().insert(LOCATION, location);
                 }
@@ -844,7 +857,7 @@ mod tests {
                 async move { Ok(response) }
             }
         });
-        (client.follow_redirects(10), requests)
+        (client, requests)
     }
 
     fn with_secrets(url: &str) -> Request<Body> {
@@ -946,6 +959,34 @@ mod tests {
             "https://origin.test/dest?q=caf%E9&sig=a%20b&flag"
         );
         assert_eq!(requests[2].uri(), "https://origin.test/%C3%A9");
+    }
+
+    /// The outer client starts where the inner one stopped, not from its own first request.
+    #[tokio::test]
+    async fn a_client_that_follows_redirects_twice_keeps_what_the_first_dropped() {
+        let (client, requests) = sending(vec![(303, "https://other.test/step"), (307, "/end")]);
+        let client = client.follow_redirects(1).follow_redirects(10);
+        let mut request = with_secrets("https://origin.test/");
+        *request.method_mut() = Method::POST;
+        *request.body_mut() = Body::full("payload");
+        client.execute(request).await.unwrap();
+        let sent = requests.lock().unwrap().remove(2);
+        assert_eq!(sent.uri(), "https://other.test/end");
+        assert_eq!(sent.method(), Method::GET);
+        for name in SECRETS {
+            assert!(!sent.headers().contains_key(name), "{name}");
+        }
+        assert_eq!(sent.into_body().bytes().await.unwrap(), "");
+
+        // Back at the first origin, whose secrets the inner client dropped on the way.
+        let (client, requests) = sending(vec![
+            (302, "https://other.test/step"),
+            (302, "https://origin.test/end"),
+        ]);
+        let client = client.follow_redirects(1).follow_redirects(10);
+        let request = with_secrets("https://origin.test/");
+        client.execute(request).await.unwrap();
+        assert!(!requests.lock().unwrap()[2].headers().contains_key("cookie"));
     }
 
     #[tokio::test]

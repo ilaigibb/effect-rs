@@ -12,7 +12,8 @@ use crate::http::{Body, BoxError};
 /// What every [`HttpClient`](crate::http::HttpClient) and the readers of its responses fail with.
 ///
 /// `Display` and `Debug` show the method, the URL without its secrets, and a response's status,
-/// never headers or bodies. What went wrong underneath is the [`source`](Error::source).
+/// never headers or bodies. What went wrong underneath is the [`source`](Error::source), which
+/// `Debug` shows as it is.
 pub struct HttpClientError {
     pub method: Method,
     /// As requested, secrets included: log the error itself, or

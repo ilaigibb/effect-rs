@@ -96,15 +96,18 @@ pub fn redact_url(url: &str) -> String {
     let (query, hash) = rest.split_at(rest.find('#').unwrap_or(rest.len()));
     let query: Vec<String> = query
         .split('&')
-        .map(|pair| match pair.split_once('=') {
-            Some((key, _))
-                if REDACTED_NAMES
-                    .iter()
-                    .any(|n| n.eq_ignore_ascii_case(&decode(key))) =>
-            {
-                format!("{key}=REDACTED")
+        .map(|pair| {
+            let key = pair.split_once('=').map(|(key, _)| key);
+            // A URL parser skips these, so they do not hide a name.
+            let read = |key: &str| decode(&key.replace(['\t', '\n', '\r'], ""));
+            match key.map(|key| (key, read(key))) {
+                Some((key, name))
+                    if REDACTED_NAMES.iter().any(|n| n.eq_ignore_ascii_case(&name)) =>
+                {
+                    format!("{key}=REDACTED")
+                }
+                _ => pair.to_owned(),
             }
-            _ => pair.to_owned(),
         })
         .collect();
     format!("{address}{}{hash}", query.join("&"))
@@ -278,6 +281,10 @@ mod tests {
             (
                 "https://api.test/path?sig=secret&page=1#sig=fragment",
                 "https://api.test/path?sig=REDACTED&page=1#sig=fragment",
+            ),
+            (
+                "ftp://api.test/file?si\ng=secret&page=1",
+                "ftp://api.test/file?si\ng=REDACTED&page=1",
             ),
             (
                 "/path?%73ig=a&Sig=b&sig&page=1",
