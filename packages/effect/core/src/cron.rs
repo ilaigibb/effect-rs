@@ -308,20 +308,18 @@ impl<Tz: TimeZone> Cron<Tz> {
     /// The nearest time of the same day beyond `from` that matches.
     fn next_time(&self, from: NaiveTime, back: bool) -> Option<NaiveTime> {
         let (hour, minute) = (from.hour(), from.minute());
-        let (first_minute, first_second) = (self.minutes.first(back)?, self.seconds.first(back)?);
-        let same_hour = self.hours.has(hour);
-        let same_minute = same_hour && self.minutes.has(minute);
-        let (hour, minute, second) = None
-            .or_else(|| {
-                let second = self.seconds.beyond(from.second(), back)?;
-                same_minute.then_some((hour, minute, second))
-            })
-            .or_else(|| {
-                let minute = self.minutes.beyond(minute, back)?;
-                same_hour.then_some((hour, minute, first_second))
-            })
-            .or_else(|| Some((self.hours.beyond(hour, back)?, first_minute, first_second)))?;
-        NaiveTime::from_hms_opt(hour, minute, second)
+        if self.hours.has(hour) {
+            if self.minutes.has(minute)
+                && let Some(second) = self.seconds.beyond(from.second(), back)
+            {
+                return NaiveTime::from_hms_opt(hour, minute, second);
+            }
+            if let Some(minute) = self.minutes.beyond(minute, back) {
+                return NaiveTime::from_hms_opt(hour, minute, self.seconds.first(back)?);
+            }
+        }
+        let hour = self.hours.beyond(hour, back)?;
+        NaiveTime::from_hms_opt(hour, self.minutes.first(back)?, self.seconds.first(back)?)
     }
 
     fn has_date(&self, date: NaiveDate) -> bool {
@@ -1049,17 +1047,17 @@ mod tests {
             assert_eq!(never.prev(at("2024-03-01T00:00:00")), None);
             assert_eq!(never.sequence(at("2024-03-01T00:00:00")).count(), 0);
         }
-        // 40 years apart: a leap day on a Monday, around 1900.
+        // The longest wait there is: a leap day on a Tuesday, around 1900.
         let rare = make(Fields {
             minutes: &[0],
             hours: &[0],
             days: &[29],
             months: &[2],
-            weekdays: &[1],
+            weekdays: &[2],
             and: true,
             ..Fields::default()
         });
-        assert_next(&rare, "1892-02-29T00:00:00", "1904-02-29T00:00:00");
+        assert_next(&rare, "1876-02-29T00:00:00", "1916-02-29T00:00:00");
         // The last times chrono holds.
         for policy in [DstOverlapPolicy::Earlier, DstOverlapPolicy::Both] {
             let daily = cron("0 0 * * *", chrono_tz::Europe::Berlin).on_dst_overlap(policy);
