@@ -257,6 +257,11 @@ async fn windows_errors_have_the_reason_node_gives() {
     let error = fs::rename(&folder, moved).await.unwrap_err();
     assert_eq!(error.tag(), Some(SystemErrorTag::PermissionDenied));
     assert!(!fs::exists(folder.join("a?b")).await.unwrap());
+    let force = RemoveOptions {
+        force: true,
+        ..Default::default()
+    };
+    fs::remove_with(folder.join("a?b"), force).await.unwrap();
     drop(held);
     scope.close().await;
 }
@@ -285,6 +290,10 @@ async fn a_copy_replaces_a_junction_and_leaves_what_it_points_to() {
     fs::copy_with(&other, &junction, overwrite)
         .await
         .unwrap_err();
+    fs::copy_with(&junction, folder.join("other/../junction"), overwrite)
+        .await
+        .unwrap_err();
+    assert!(fs::lstat(&junction).await.unwrap().kind == FileType::SymbolicLink);
     fs::copy_with(&file, &junction, overwrite).await.unwrap();
     assert_eq!(fs::read_file_string(&junction).await.unwrap(), "kept");
     assert_eq!(fs::read_file_string(&file).await.unwrap(), "kept");

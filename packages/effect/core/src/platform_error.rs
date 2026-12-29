@@ -148,6 +148,9 @@ impl SystemErrorTag {
             Some(32 | 33) => return Self::Busy,
             // ERROR_INVALID_NAME and ERROR_BAD_PATHNAME: no file can have that name.
             Some(123 | 161) => return Self::NotFound,
+            // ERROR_PRIVILEGE_NOT_HELD, which a symbolic link needs, ERROR_ELEVATION_REQUIRED and
+            // ERROR_CANT_ACCESS_FILE.
+            Some(1314 | 740 | 1920) => return Self::PermissionDenied,
             _ => {}
         }
         match error.kind() {

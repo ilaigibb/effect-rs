@@ -422,6 +422,19 @@ fn copy_all(from: &Path, to: &Path, options: CopyOptions) -> io::Result<()> {
     copy_tree(from, to, options)
 }
 
+/// Whether both paths are one name in one folder, links not followed.
+fn is_same_entry(a: &Path, b: &Path) -> bool {
+    let entry = |path: &Path| {
+        let path = std::path::absolute(path).ok()?;
+        let name = path.file_name()?.to_owned();
+        Some((fs::canonicalize(path.parent()?).ok()?, name))
+    };
+    let (Some((a_folder, a)), Some((b_folder, b))) = (entry(a), entry(b)) else {
+        return false;
+    };
+    a_folder == b_folder && (a == b || cfg!(windows) && a.eq_ignore_ascii_case(b))
+}
+
 fn refused(why: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, why)
 }
@@ -486,8 +499,12 @@ fn copy_tree(from: &Path, to: &Path, options: CopyOptions) -> io::Result<()> {
         if existing.is_dir() {
             return Err(refused("cannot copy a file over a directory"));
         }
-        // Replacing a link leaves what it points to alone.
-        if !existing.is_symlink() && is_same_file(from, to) {
+        // Replacing a link leaves what it points to alone, but it may be the link itself.
+        let is_itself = match existing.is_symlink() {
+            true => is_same_entry(from, to),
+            false => is_same_file(from, to),
+        };
+        if is_itself {
             return Err(refused("cannot copy a file to itself"));
         }
         if !options.overwrite {
@@ -653,6 +670,8 @@ pub async fn copy_file(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<(
         // std empties the target before it reads.
         match is_same_file(from, &to) {
             true => Ok(()),
+            // std calls this an invalid argument.
+            false if cfg!(unix) && from.is_dir() => Err(ErrorKind::IsADirectory.into()),
             false => fs::copy(from, &to).map(drop),
         }
     })
@@ -901,22 +920,21 @@ pub async fn remove(path: impl AsRef<Path>) -> Result<()> {
 pub async fn remove_with(path: impl AsRef<Path>, options: RemoveOptions) -> Result<()> {
     // `link/` would be the folder the link points to.
     let path: PathBuf = path.as_ref().components().collect();
-    on_path("remove", path, move |path| {
-        let result = fs::symlink_metadata(path).and_then(|metadata| {
-            if metadata.is_dir() && options.recursive {
-                fs::remove_dir_all(path)
-            } else if metadata.is_dir() || is_directory_link(&metadata) {
-                fs::remove_dir(path)
-            } else {
-                fs::remove_file(path)
-            }
-        });
-        match result {
-            Err(error) if options.force && error.kind() == ErrorKind::NotFound => Ok(()),
-            result => result,
+    let removed = on_path("remove", path, move |path| {
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.is_dir() && options.recursive {
+            fs::remove_dir_all(path)
+        } else if metadata.is_dir() || is_directory_link(&metadata) {
+            fs::remove_dir(path)
+        } else {
+            fs::remove_file(path)
         }
     })
-    .await
+    .await;
+    match removed {
+        Err(error) if options.force && error.tag() == Some(SystemErrorTag::NotFound) => Ok(()),
+        removed => removed,
+    }
 }
 
 /// Windows deletes a link to a directory, junctions included, as a directory.
@@ -1095,9 +1113,9 @@ impl OpenFile {
                 result => {
                     let done = result?;
                     let mut cursor = self.cursor.lock().unwrap();
-                    // A seek since then wins.
+                    // A seek to elsewhere since then wins.
                     if *cursor == start {
-                        *cursor = Cursor::At(position + done as u64);
+                        *cursor = Cursor::At(position.saturating_add(done as u64));
                     }
                     return Ok(done);
                 }
