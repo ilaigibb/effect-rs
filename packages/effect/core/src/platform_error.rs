@@ -100,7 +100,8 @@ impl PlatformError {
     /// The error of a std call `method` made, kept as the cause. Name the path it was about with
     /// [`with_path`](Self::with_path).
     pub fn from_io(module: &'static str, method: &'static str, error: io::Error) -> Self {
-        Self::system_error(error.kind().into(), module, method, error.to_string()).with_cause(error)
+        let tag = SystemErrorTag::of(&error);
+        Self::system_error(tag, module, method, error.to_string()).with_cause(error)
     }
 
     /// Does nothing to a [`BadArgument`], which has no path.
@@ -138,9 +139,18 @@ impl PlatformError {
     }
 }
 
-impl From<ErrorKind> for SystemErrorTag {
-    fn from(kind: ErrorKind) -> Self {
-        match kind {
+impl SystemErrorTag {
+    fn of(error: &io::Error) -> Self {
+        // What libuv gives a name and std has no kind for.
+        #[cfg(windows)]
+        match error.raw_os_error() {
+            // ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION: a program has the file open.
+            Some(32 | 33) => return Self::Busy,
+            // ERROR_INVALID_NAME and ERROR_BAD_PATHNAME: no file can have that name.
+            Some(123 | 161) => return Self::NotFound,
+            _ => {}
+        }
+        match error.kind() {
             ErrorKind::AlreadyExists => Self::AlreadyExists,
             ErrorKind::IsADirectory | ErrorKind::NotADirectory => Self::BadResource,
             ErrorKind::ResourceBusy => Self::Busy,

@@ -203,21 +203,24 @@ impl Default for WriteFileOptions {
     }
 }
 
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+async fn blocking<T: Send + 'static>(
+    method: &'static str,
+    f: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
     match tokio::task::spawn_blocking(f).await {
-        Ok(value) => value,
-        Err(error) => match error.try_into_panic() {
-            Ok(panic) => std::panic::resume_unwind(panic),
-            // The runtime is shutting down, which drops this future too.
-            Err(_) => std::future::pending().await,
-        },
+        Ok(result) => result,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        // The runtime is shutting down.
+        Err(error) => Err(PlatformError::from_io(MODULE, method, error.into())),
     }
 }
 
 fn failure(method: &'static str, path: &Path, error: io::Error) -> PlatformError {
     // Windows denies opening a directory as a file, where Node answers `EISDIR`.
-    let is_directory =
-        cfg!(windows) && error.kind() == ErrorKind::PermissionDenied && path.is_dir();
+    let is_directory = cfg!(windows)
+        && matches!(method, "open" | "readFile" | "writeFile" | "truncate")
+        && error.kind() == ErrorKind::PermissionDenied
+        && path.is_dir();
     let bad_resource = is_directory || is_link_loop(&error);
     let mut error = PlatformError::from_io(MODULE, method, error).with_path(path);
     if bad_resource && let Reason::SystemError(error) = &mut error.reason {
@@ -242,7 +245,10 @@ async fn on_path<T: Send + 'static>(
     f: impl FnOnce(&Path) -> io::Result<T> + Send + 'static,
 ) -> Result<T> {
     let path = path.as_ref().to_owned();
-    blocking(move || f(&path).map_err(|error| failure(method, &path, error))).await
+    blocking(method, move || {
+        f(&path).map_err(|error| failure(method, &path, error))
+    })
+    .await
 }
 
 fn file_type(kind: fs::FileType) -> FileType {
@@ -375,7 +381,7 @@ fn random_name(length: usize) -> String {
     name
 }
 
-/// Makes directories only this user can open.
+/// Makes directories that on unix only this user can open.
 fn private_directory() -> fs::DirBuilder {
     #[allow(unused_mut, reason = "only unix has a mode to set")]
     let mut builder = fs::DirBuilder::new();
@@ -404,7 +410,7 @@ fn copy_all(from: &Path, to: &Path, options: CopyOptions) -> io::Result<()> {
     let is_directory = fs::symlink_metadata(from)?.is_dir();
     let refuse_inside =
         || match is_directory && real_target(to).starts_with(fs::canonicalize(from)?) {
-            true => Err(copied_onto_itself()),
+            true => Err(refused("cannot copy a directory to itself or into itself")),
             false => Ok(()),
         };
     refuse_inside()?;
@@ -416,12 +422,22 @@ fn copy_all(from: &Path, to: &Path, options: CopyOptions) -> io::Result<()> {
     copy_tree(from, to, options)
 }
 
-/// Copying a file onto itself would delete it, and a directory into itself would never end.
-fn copied_onto_itself() -> io::Error {
-    io::Error::new(
-        ErrorKind::InvalidInput,
-        "cannot copy a path to itself or into itself",
-    )
+fn refused(why: &'static str) -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, why)
+}
+
+/// Whether both paths, links followed, are one file. On Windows a hard link does not count.
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!((fs::metadata(a), fs::metadata(b)), (Ok(a), Ok(b))
+            if (a.dev(), a.ino()) == (b.dev(), b.ino()))
+    }
+    #[cfg(windows)]
+    {
+        matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+    }
 }
 
 /// Where `path` really is, resolving the part of it that exists.
@@ -438,43 +454,49 @@ fn real_target(path: &Path) -> PathBuf {
         .unwrap_or(path)
 }
 
+/// Never goes through a link in the target, so it stays inside `to`, which is not inside `from`.
 fn copy_tree(from: &Path, to: &Path, options: CopyOptions) -> io::Result<()> {
     let metadata = fs::symlink_metadata(from)?;
     let existing = fs::symlink_metadata(to).ok();
-    // Replacing a link leaves what it points to alone; anything else may be `from` by another name.
-    if let Some(existing) = &existing
-        && (metadata.is_dir() || !existing.is_symlink())
-        && let (Ok(source), Ok(target)) = (fs::canonicalize(from), fs::canonicalize(to))
-        && (target == source || metadata.is_dir() && target.starts_with(source))
-    {
-        return Err(copied_onto_itself());
-    }
     if metadata.is_dir() {
-        let is_new = existing.is_none();
-        if is_new {
-            private_directory().create(to)?;
-        } else if !to.is_dir() {
-            return Err(ErrorKind::NotADirectory.into());
+        match &existing {
+            None => private_directory().create(to)?,
+            Some(existing) if existing.is_dir() => {}
+            Some(_) => return Err(refused("cannot copy a directory over a file or a link")),
         }
         for entry in fs::read_dir(from)? {
             let entry = entry?;
             copy_tree(&entry.path(), &to.join(entry.file_name()), options)?;
         }
         // Last, since the source may not let its owner write in it.
-        if is_new && cfg!(unix) {
+        if existing.is_none() && cfg!(unix) {
             fs::set_permissions(to, metadata.permissions())?;
         }
         return Ok(());
+    }
+    // Reading a pipe would wait for whoever writes to it.
+    if !metadata.is_file() && !metadata.is_symlink() {
+        return Err(refused("cannot copy a pipe, a socket or a device"));
     }
     let link = match metadata.is_symlink() {
         true => Some(fs::read_link(from)?),
         false => None,
     };
-    if existing.is_some() {
+    if let Some(existing) = existing {
+        if existing.is_dir() {
+            return Err(refused("cannot copy a file over a directory"));
+        }
+        // Replacing a link leaves what it points to alone.
+        if !existing.is_symlink() && is_same_file(from, to) {
+            return Err(refused("cannot copy a file to itself"));
+        }
         if !options.overwrite {
             return Ok(());
         }
-        fs::remove_file(to)?;
+        match is_directory_link(&existing) {
+            true => fs::remove_dir(to)?,
+            false => fs::remove_file(to)?,
+        }
     }
     if let Some(target) = link {
         return make_symlink(&target, to);
@@ -494,7 +516,14 @@ fn make_symlink(target: &Path, path: &Path) -> io::Result<()> {
 /// Like Node, a link to a directory is a directory link; the target is read relative to the link.
 #[cfg(windows)]
 fn make_symlink(target: &Path, path: &Path) -> io::Result<()> {
-    let resolved = path.parent().unwrap_or(Path::new("")).join(target);
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    // Windows cannot follow a relative link written with `/`.
+    let target = target.as_os_str().encode_wide().map(|unit| match unit {
+        0x2f => 0x5c,
+        unit => unit,
+    });
+    let target = OsString::from_wide(&target.collect::<Vec<_>>());
+    let resolved = path.parent().unwrap_or(Path::new("")).join(&target);
     if resolved.is_dir() {
         std::os::windows::fs::symlink_dir(target, path)
     } else {
@@ -577,7 +606,7 @@ pub async fn access_with(path: impl AsRef<Path>, options: AccessOptions) -> Resu
                 _ => Err(io::Error::last_os_error()),
             }
         }
-        // As libuv: a file is readable when it exists, and writable unless it is read-only.
+        // Windows has no such question. As libuv, a file is writable unless it is read-only.
         #[cfg(windows)]
         {
             let metadata = fs::metadata(path)?;
@@ -620,7 +649,14 @@ pub async fn copy_with(
 /// Copies one file over whatever file is at `to`.
 pub async fn copy_file(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<()> {
     let to = to.as_ref().to_owned();
-    on_path("copyFile", from, move |from| fs::copy(from, to).map(drop)).await
+    on_path("copyFile", from, move |from| {
+        // std empties the target before it reads.
+        match is_same_file(from, &to) {
+            true => Ok(()),
+            false => fs::copy(from, &to).map(drop),
+        }
+    })
+    .await
 }
 
 /// Windows only knows read-only: it is cleared when the owner may write, as libuv does.
@@ -694,7 +730,7 @@ pub async fn make_directory_with(
     .await
 }
 
-/// A new empty directory only this user can open. Whoever asks removes it.
+/// A new empty directory, which on unix only this user can open. Whoever asks removes it.
 pub async fn make_temp_directory(options: TempOptions) -> Result<PathBuf> {
     temp("makeTempDirectory", options, create_temp_directory).await
 }
@@ -774,6 +810,7 @@ pub async fn open_with(path: impl AsRef<Path>, options: OpenOptions) -> Result<F
             path: opened,
             appends: options.flag.appends(),
             cursor: Mutex::new(Cursor::At(0)),
+            turn: Mutex::new(()),
         })))
     })
     .await
@@ -862,6 +899,8 @@ pub async fn remove(path: impl AsRef<Path>) -> Result<()> {
 }
 
 pub async fn remove_with(path: impl AsRef<Path>, options: RemoveOptions) -> Result<()> {
+    // `link/` would be the folder the link points to.
+    let path: PathBuf = path.as_ref().components().collect();
     on_path("remove", path, move |path| {
         let result = fs::symlink_metadata(path).and_then(|metadata| {
             if metadata.is_dir() && options.recursive {
@@ -978,7 +1017,8 @@ pub async fn utimes(path: impl AsRef<Path>, atime: SystemTime, mtime: SystemTime
 }
 
 /// Writes `data` over the file, making it if needed. A reader, or a crash, can see it half
-/// written: write another file and [`rename`] it over this one when that matters.
+/// written. When that matters, write another file, [`sync`](File::sync) it, and [`rename`] it over
+/// this one.
 pub async fn write_file(path: impl AsRef<Path>, data: impl Into<Vec<u8>>) -> Result<()> {
     write_file_with(path, data, WriteFileOptions::default()).await
 }
@@ -1013,7 +1053,7 @@ pub async fn write_file_string_with(
 }
 
 /// Where the next read or write without a position goes.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Cursor {
     At(u64),
     /// A pipe, a socket or a terminal, which has no positions.
@@ -1025,6 +1065,8 @@ struct OpenFile {
     path: PathBuf,
     appends: bool,
     cursor: Mutex<Cursor>,
+    /// Held by whoever reads or writes at the cursor, so `cursor` itself is never held for long.
+    turn: Mutex<()>,
 }
 
 /// An open file, as Effect's `File`. It closes when its last clone is dropped; clones share one
@@ -1040,21 +1082,28 @@ impl std::fmt::Debug for File {
 
 impl OpenFile {
     /// Runs a read or write at the cursor and moves it by the bytes done. A file that turns out
-    /// to have no positions is used in order from then on.
+    /// to have no positions is used in order from then on, without a turn: a pipe's read waits
+    /// for a write.
     fn at_cursor(&self, mut f: impl FnMut(Option<u64>) -> io::Result<usize>) -> io::Result<usize> {
-        let mut cursor = self.cursor.lock().unwrap();
-        if let Cursor::At(position) = *cursor {
+        let turn = self.turn.lock().unwrap();
+        let start = *self.cursor.lock().unwrap();
+        if let Cursor::At(position) = start {
             match f(Some(position)) {
                 Err(error) if error.kind() == ErrorKind::NotSeekable => {
-                    *cursor = Cursor::Sequential;
+                    *self.cursor.lock().unwrap() = Cursor::Sequential;
                 }
                 result => {
                     let done = result?;
-                    *cursor = Cursor::At(position + done as u64);
+                    let mut cursor = self.cursor.lock().unwrap();
+                    // A seek since then wins.
+                    if *cursor == start {
+                        *cursor = Cursor::At(position + done as u64);
+                    }
                     return Ok(done);
                 }
             }
         }
+        drop(turn);
         f(None)
     }
 
@@ -1111,7 +1160,7 @@ impl File {
         f: impl FnOnce(&OpenFile) -> io::Result<T> + Send + 'static,
     ) -> Result<T> {
         let open = Arc::clone(&self.0);
-        blocking(move || {
+        blocking(method, move || {
             f(&open).map_err(|error| {
                 PlatformError::from_io(MODULE, method, error).with_path(&open.path)
             })
@@ -1154,7 +1203,8 @@ impl File {
         self.call("sync", |open| open.file.sync_all()).await
     }
 
-    /// Up to `size` bytes from the cursor; `None` at the end of the file.
+    /// Up to `size` bytes from the cursor; `None` at the end of the file. Dropped while it waits,
+    /// it still moves the cursor.
     pub async fn read_alloc(&self, size: usize) -> Result<Option<Vec<u8>>> {
         self.call("readAlloc", move |open| {
             let mut buffer = open.buffer(size)?;
@@ -1179,10 +1229,10 @@ impl File {
     /// Cuts the file, or fills it with zeros, to `length` bytes.
     pub async fn truncate(&self, length: u64) -> Result<()> {
         self.call("truncate", move |open| {
-            let mut cursor = open.cursor.lock().unwrap();
+            let _turn = open.turn.lock().unwrap();
             open.file.set_len(length)?;
             if !open.appends
-                && let Cursor::At(position) = &mut *cursor
+                && let Cursor::At(position) = &mut *open.cursor.lock().unwrap()
             {
                 *position = length.min(*position);
             }

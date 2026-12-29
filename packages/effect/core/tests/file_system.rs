@@ -72,6 +72,9 @@ async fn a_copy_never_eats_its_source() {
         .await
         .unwrap_err();
     fs::copy(&tree, tree.join("inside")).await.unwrap_err();
+    fs::copy(&file, &tree).await.unwrap_err();
+    fs::copy(&tree, &file).await.unwrap_err();
+    fs::copy_file(&file, &file).await.unwrap();
     assert_eq!(fs::read_file_string(&file).await.unwrap(), "kept");
     assert_eq!(
         fs::read_directory(&tree).await.unwrap(),
@@ -201,6 +204,89 @@ async fn a_copy_keeps_modes_and_never_follows_a_link_back_to_its_source() {
     fs::copy_with(&source, &target, overwrite)
         .await
         .unwrap_err();
+    let hard_link = folder.join("hard-link");
+    fs::link(&file, &hard_link).await.unwrap();
+    fs::copy_file(&file, &hard_link).await.unwrap();
+    fs::remove_with(target.join("sub/"), recursive)
+        .await
+        .unwrap();
+    assert!(!fs::exists(target.join("sub")).await.unwrap());
+    assert_eq!(fs::read_file_string(&file).await.unwrap(), "kept");
+    scope.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_pipe_is_not_copied_and_reads_while_it_is_written() {
+    let scope = Scope::new();
+    let folder = folder(&scope).await;
+    let pipe = folder.join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    fs::copy(&pipe, folder.join("copy")).await.unwrap_err();
+
+    let options = OpenOptions {
+        flag: OpenFlag::ReadWrite,
+        ..Default::default()
+    };
+    let file = fs::open_with(&pipe, options).await.unwrap();
+    let (read, ()) = tokio::join!(file.read_alloc(5), async {
+        file.seek(0);
+        file.write_all("hello").await.unwrap();
+    });
+    assert_eq!(read.unwrap().unwrap(), b"hello");
+    scope.close().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_errors_have_the_reason_node_gives() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let scope = Scope::new();
+    let folder = folder(&scope).await;
+    let file = folder.join("file");
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(&file)
+        .unwrap();
+    let error = fs::read_file(&file).await.unwrap_err();
+    assert_eq!(error.tag(), Some(SystemErrorTag::Busy));
+    let moved = folder.with_extension("moved");
+    let error = fs::rename(&folder, moved).await.unwrap_err();
+    assert_eq!(error.tag(), Some(SystemErrorTag::PermissionDenied));
+    assert!(!fs::exists(folder.join("a?b")).await.unwrap());
+    drop(held);
+    scope.close().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_copy_replaces_a_junction_and_leaves_what_it_points_to() {
+    let scope = Scope::new();
+    let folder = folder(&scope).await;
+    let (shared, junction) = (folder.join("shared"), folder.join("junction"));
+    let file = shared.join("file");
+    fs::make_directory(&shared).await.unwrap();
+    fs::write_file_string(&file, "kept").await.unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([&junction, &shared])
+        .output();
+    assert!(made.unwrap().status.success());
+
+    let overwrite = CopyOptions {
+        overwrite: true,
+        ..Default::default()
+    };
+    let other = folder.join("other");
+    fs::make_directory(&other).await.unwrap();
+    fs::copy_with(&other, &junction, overwrite)
+        .await
+        .unwrap_err();
+    fs::copy_with(&file, &junction, overwrite).await.unwrap();
+    assert_eq!(fs::read_file_string(&junction).await.unwrap(), "kept");
     assert_eq!(fs::read_file_string(&file).await.unwrap(), "kept");
     scope.close().await;
 }
