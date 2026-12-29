@@ -96,7 +96,7 @@ impl HttpApiClient {
             .http
             .execute(request)
             .await
-            .map_err(ClientError::Transport)?;
+            .map_err(|error| ClientError::Transport(error.into()))?;
         let status = response.status();
         if E::Success::accepts(status) {
             return E::Success::from_response(response)

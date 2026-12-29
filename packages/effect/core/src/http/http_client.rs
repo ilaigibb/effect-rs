@@ -1,13 +1,18 @@
 //! An HTTP/1.1 client on hyper with connection pooling, and the combinators of Effect's
-//! `HttpClient` that wrap one: `mapRequest`, `timeout`, `withRateLimiter` and `retryTransient`. Every request
-//! carries a child of the current trace span, as Effect's client does.
+//! `HttpClient` that wrap one: `mapRequest`, `filterStatus`, `followRedirects`, `timeout`,
+//! `withRateLimiter` and `retryTransient`. Every request carries a child of the current trace
+//! span, as Effect's client does.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use http::{HeaderMap, Request, Response, StatusCode};
+use http::header::{
+    AUTHORIZATION, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH, CONTENT_LOCATION,
+    CONTENT_TYPE, COOKIE, HOST, HeaderName, LOCATION, PROXY_AUTHORIZATION,
+};
+use http::{HeaderMap, Method, Request, Response, StatusCode};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
@@ -16,8 +21,10 @@ use rsfx::persistence::RateLimiter;
 use rsfx::schedule::{Schedule, Step};
 use rsfx::tracer::{self, Span};
 
-use crate::http::http_trace_context;
-use crate::http::{Body, BoxError};
+use crate::http::http_client_response::{self, Requested};
+use crate::http::{
+    Body, BoxError, HttpClientError, HttpClientErrorReason, http_trace_context, url,
+};
 use crate::persistence::rate_limiter::now_millis;
 
 #[cfg(not(feature = "tls"))]
@@ -27,7 +34,7 @@ type Connector = hyper_rustls::HttpsConnector<HttpConnector>;
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 type Execute =
-    Arc<dyn Fn(Request<Body>) -> BoxFuture<Result<Response<Body>, BoxError>> + Send + Sync>;
+    Arc<dyn Fn(Request<Body>) -> BoxFuture<Result<Response<Body>, HttpClientError>> + Send + Sync>;
 
 // ring builds fast but lacks post-quantum key exchange: install an aws-lc-rs default for it.
 #[cfg(feature = "tls")]
@@ -94,6 +101,13 @@ impl HttpClient {
         Self::make(move |mut request: Request<Body>| {
             let inner = inner.clone();
             async move {
+                if let Err(problem) = url::check(request.uri()) {
+                    return Err(BoxError::from(HttpClientError {
+                        method: request.method().clone(),
+                        url: request.uri().to_string(),
+                        reason: HttpClientErrorReason::InvalidUrl(problem),
+                    }));
+                }
                 let span = tracer::current_span().map_or_else(Span::root, |parent| parent.child());
                 http_trace_context::to_headers(&span, request.headers_mut());
                 let response = inner.request(request).await?;
@@ -102,21 +116,47 @@ impl HttpClient {
         })
     }
 
-    /// `HttpClient.make`: a client that answers with `execute`, such as a test's fake server.
+    /// `HttpClient.make`: a client that answers with `execute`, such as a test's fake server. An
+    /// error that is not an [`HttpClientError`] already becomes a `Transport` one.
     pub fn make<F, Fut>(execute: F) -> Self
     where
         F: Fn(Request<Body>) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response<Body>, BoxError>> + Send + 'static,
     {
         Self {
-            execute: Arc::new(move |request| Box::pin(execute(request))),
+            execute: Arc::new(move |request| {
+                let requested = Requested {
+                    method: request.method().clone(),
+                    url: request.uri().clone(),
+                };
+                let response = execute(request);
+                Box::pin(async move {
+                    match response.await {
+                        Ok(mut response) => {
+                            // The innermost client names the request that was really sent.
+                            if http_client_response::url(&response).is_none() {
+                                response.extensions_mut().insert(requested);
+                            }
+                            Ok(response)
+                        }
+                        Err(error) => Err(match error.downcast::<HttpClientError>() {
+                            Ok(error) => *error,
+                            Err(cause) => HttpClientError {
+                                method: requested.method,
+                                url: requested.url.to_string(),
+                                reason: HttpClientErrorReason::Transport(cause),
+                            },
+                        }),
+                    }
+                })
+            }),
         }
     }
 
     pub fn execute(
         &self,
         request: Request<Body>,
-    ) -> impl Future<Output = Result<Response<Body>, BoxError>> + Send + 'static {
+    ) -> impl Future<Output = Result<Response<Body>, HttpClientError>> + Send + use<> {
         (self.execute)(request)
     }
 
@@ -126,30 +166,71 @@ impl HttpClient {
         self,
         f: impl Fn(Request<Body>) -> Request<Body> + Send + Sync + 'static,
     ) -> Self {
-        Self::make(move |request| (self.execute)(f(request)))
+        Self::make(move |request| {
+            let response = self.execute(f(request));
+            async move { Ok(response.await?) }
+        })
     }
 
-    /// `HttpClient.timeout`: fails a request with a transport error, a [`TimeoutError`], when
+    /// `HttpClient.filterStatus`: fails with `StatusCode` unless `accepts` takes the status.
+    pub fn filter_status(
+        self,
+        accepts: impl Fn(StatusCode) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let accepts = Arc::new(accepts);
+        Self::make(move |request| {
+            let response = self.execute(request);
+            let accepts = accepts.clone();
+            async move {
+                let response = response.await?;
+                Ok(http_client_response::filter_status(response, |status| {
+                    accepts(status)
+                })?)
+            }
+        })
+    }
+
+    /// `HttpClient.filterStatusOk`: fails with `StatusCode` unless the status is a 2xx.
+    pub fn filter_status_ok(self) -> Self {
+        self.filter_status(|status| status.is_success())
+    }
+
+    /// `HttpClient.followRedirects`: follows up to `max_redirects` redirects (Effect's default is
+    /// 10), then answers with the last redirect itself. So does a `Location` that is not an `http`
+    /// or `https` URL, and a 307 or 308 to a request whose body is a stream, which is gone.
+    ///
+    /// A redirect to another origin loses the request's `authorization`, `proxy-authorization`,
+    /// `cookie`, `baggage` and `host` headers. A [`map_request`](Self::map_request) applied before
+    /// this runs again for every redirect, so one that adds a secret belongs after it.
+    pub fn follow_redirects(self, max_redirects: u32) -> Self {
+        Self::make(move |request| {
+            let client = self.clone();
+            async move { Ok(follow_redirects(&client, max_redirects, request).await?) }
+        })
+    }
+
+    /// `HttpClient.timeout`: fails a request with a `Transport` error, a [`TimeoutError`], when
     /// its response headers take longer than `duration`. Applied before `retry_transient`, each
     /// attempt has its own budget, and the timed out attempt is retried as a transport error.
     ///
     /// [`TimeoutError`]: crate::clock::TimeoutError
     pub fn timeout(self, duration: Duration) -> Self {
         Self::make(move |request| {
-            let response = (self.execute)(request);
-            async move { crate::clock::timeout(duration, response).await? }
+            let response = self.execute(request);
+            async move { Ok(crate::clock::timeout(duration, response).await??) }
         })
     }
 
     /// `HttpClient.retryTransient`: sends a request again after a transient response (408, 429,
-    /// 500, 502, 503 or 504) or a transport error, waiting as `schedule` says and at least as long
-    /// as a `Retry-After` header asks. A request whose body is a stream is sent once.
+    /// 500, 502, 503 or 504) or a [transient error](is_transient_error), waiting as `schedule`
+    /// says and at least as long as a `Retry-After` header asks. A request whose body is a stream
+    /// is sent once.
     pub fn retry_transient(self, options: RetryTransient) -> Self {
         let options = Arc::new(options);
         Self::make(move |request| {
             let client = self.clone();
             let options = options.clone();
-            async move { retry_transient(&client, &options, request).await }
+            async move { Ok(retry_transient(&client, &options, request).await?) }
         })
     }
 
@@ -166,7 +247,7 @@ impl HttpClient {
         Self::make(move |request| {
             let client = self.clone();
             let limiter = limiter.clone();
-            async move { limiter.execute(&client, request).await }
+            async move { Ok(limiter.execute(&client, request).await?) }
         })
     }
 }
@@ -208,6 +289,79 @@ pub fn is_transient_response(status: StatusCode) -> bool {
     matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504)
 }
 
+/// `HttpClient.isTransientError`: a transport error, or a transient status that `filter_status`
+/// refused.
+pub fn is_transient_error(error: &HttpClientError) -> bool {
+    match &error.reason {
+        HttpClientErrorReason::Transport(_) => true,
+        HttpClientErrorReason::StatusCode(response) => is_transient_response(response.status()),
+        _ => false,
+    }
+}
+
+const BAGGAGE: HeaderName = HeaderName::from_static("baggage");
+
+async fn follow_redirects(
+    client: &HttpClient,
+    max_redirects: u32,
+    request: Request<Body>,
+) -> Result<Response<Body>, HttpClientError> {
+    let mut request = request;
+    let mut redirects = 0;
+    loop {
+        let requested = request.uri().clone();
+        let (sent, again) = replayable(request);
+        let (method, headers) = (sent.method().clone(), sent.headers().clone());
+        let response = client.execute(sent).await?;
+        let status = response.status();
+        if !status.is_redirection() || redirects >= max_redirects {
+            return Ok(response);
+        }
+        let from = http_client_response::url(&response).unwrap_or(&requested);
+        let location = response.headers().get(LOCATION);
+        let to = location
+            .filter(|location| !location.is_empty())
+            .and_then(|to| {
+                url::from_string(&String::from_utf8_lossy(to.as_bytes()), Some(from)).ok()
+            });
+        let Some(to) = to else {
+            return Ok(response);
+        };
+        let becomes_get = match status.as_u16() {
+            301 | 302 => method == Method::POST,
+            303 => method != Method::GET && method != Method::HEAD,
+            _ => false,
+        };
+        let mut next = match again {
+            _ if becomes_get => {
+                let mut next = Request::new(Body::empty());
+                *next.headers_mut() = headers;
+                for name in [
+                    CONTENT_TYPE,
+                    CONTENT_LENGTH,
+                    CONTENT_ENCODING,
+                    CONTENT_LANGUAGE,
+                    CONTENT_LOCATION,
+                ] {
+                    next.headers_mut().remove(name);
+                }
+                next
+            }
+            Some(again) => again,
+            None => return Ok(response),
+        };
+        if !url::same_origin(from, &to) {
+            // A `host` the caller set names the old server.
+            for name in [AUTHORIZATION, PROXY_AUTHORIZATION, COOKIE, BAGGAGE, HOST] {
+                next.headers_mut().remove(name);
+            }
+        }
+        *next.uri_mut() = to;
+        request = next;
+        redirects += 1;
+    }
+}
+
 /// A copy of `request` to send again, if its body can be replayed.
 fn replayable(request: Request<Body>) -> (Request<Body>, Option<Request<Body>>) {
     let (parts, body) = request.into_parts();
@@ -229,15 +383,15 @@ async fn retry_transient(
     client: &HttpClient,
     options: &RetryTransient,
     mut request: Request<Body>,
-) -> Result<Response<Body>, BoxError> {
+) -> Result<Response<Body>, HttpClientError> {
     let mut step = options.schedule.to_step();
     loop {
         let (sent, again) = replayable(request);
         let outcome = client.execute(sent).await;
         let headers = match &outcome {
             Ok(response) if is_transient_response(response.status()) => Some(response.headers()),
-            Ok(_) => return outcome,
-            Err(_) => None,
+            Err(error) if is_transient_error(error) => error.response().map(Response::headers),
+            _ => return outcome,
         };
         let Some(again) = again else { return outcome };
         let Some(delay) = next_delay(options, &mut step, headers) else {
@@ -287,7 +441,7 @@ impl Limited {
         &self,
         client: &HttpClient,
         request: Request<Body>,
-    ) -> Result<Response<Body>, BoxError> {
+    ) -> Result<Response<Body>, HttpClientError> {
         let mut request = request;
         let mut retries = 0;
         loop {
@@ -325,12 +479,20 @@ impl Limited {
                 crate::clock::sleep(delay).await;
             }
             let (sent_request, again) = replayable(request);
-            let response = client.execute(sent_request).await?;
+            let result = client.execute(sent_request).await;
+            // A `429` that `filter_status` refused is still the server's answer.
+            let response = match &result {
+                Ok(response) => Some(response),
+                Err(error) => error.response(),
+            };
+            let Some(response) = response else {
+                return result;
+            };
             let headers = response.headers();
             self.inspect(headers, sent);
             let can_retry = self.options.times.is_none_or(|times| retries < times);
             let Some(again) = again.filter(|_| response.status() == 429 && can_retry) else {
-                return Ok(response);
+                return result;
             };
             if let Some(retry_after) = retry_after(headers) {
                 let delay = rate_limit_window(headers).unwrap_or(retry_after);
@@ -447,12 +609,13 @@ fn rate_limit_window(headers: &HeaderMap) -> Option<Duration> {
 /// `Retry-After` as whole seconds or an HTTP date, at least a millisecond.
 fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     let value = headers.get("retry-after")?.to_str().ok()?.trim();
-    let delay = match value.parse::<u64>() {
-        Ok(seconds) if value.bytes().all(|b| b.is_ascii_digit()) => Duration::from_secs(seconds),
-        _ => {
-            let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
-            millis(date.timestamp_millis() as f64 - now_millis())
-        }
+    let is_seconds = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    let delay = if is_seconds {
+        // Digits that do not fit ask for the longest wait.
+        value.parse().map_or(Duration::MAX, Duration::from_secs)
+    } else {
+        let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+        millis(date.timestamp_millis() as f64 - now_millis())
     };
     Some(delay.max(Duration::from_millis(1)))
 }
@@ -461,7 +624,10 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use http::HeaderValue;
+
     use super::*;
+    use crate::http::HttpServer;
 
     fn answering(
         statuses: Vec<u16>,
@@ -541,6 +707,43 @@ mod tests {
         }
     }
 
+    /// Forever by default, so an error that cannot pass must end it.
+    #[tokio::test]
+    async fn an_error_that_cannot_pass_is_not_retried() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let client = HttpClient::new()
+            .map_request({
+                let calls = calls.clone();
+                move |request| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    request
+                }
+            })
+            .retry_transient(RetryTransient::default());
+        for url in ["/no-host", "ftp://example.test/", "example.test:80"] {
+            let request = Request::get(url).body(Body::empty()).unwrap();
+            let error = client.execute(request).await.unwrap_err();
+            let reason = &error.reason;
+            assert!(
+                matches!(reason, HttpClientErrorReason::InvalidUrl(_)),
+                "{error}"
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_after_too_large_to_count_waits() {
+        let (inner, calls) = answering(vec![503], vec![("retry-after", "99999999999999999999")]);
+        let client = inner
+            .retry_transient(RetryTransient::default())
+            .map_request(user_agent);
+        let year = Duration::from_secs(365 * 24 * 60 * 60);
+        let waited = tokio::time::timeout(year, client.execute(get())).await;
+        assert!(waited.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     async fn a_timed_out_attempt_is_retried() {
         let calls = Arc::new(AtomicU32::new(0));
@@ -577,7 +780,10 @@ mod tests {
             .execute(get())
             .await
             .unwrap_err();
-        assert!(error.is::<crate::clock::TimeoutError>());
+        let HttpClientErrorReason::Transport(cause) = &error.reason else {
+            panic!("{error}");
+        };
+        assert!(cause.is::<crate::clock::TimeoutError>());
     }
 
     #[tokio::test]
@@ -617,6 +823,413 @@ mod tests {
         );
     }
 
+    /// Effect's `makeRedirectClient`: answers `status` with each location in turn, then 200, and
+    /// keeps the requests it got.
+    fn redirecting(
+        status: u16,
+        locations: &'static [&'static str],
+    ) -> (HttpClient, Arc<Mutex<Vec<Request<Body>>>>) {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let client = HttpClient::make({
+            let requests = requests.clone();
+            move |request| {
+                let mut requests = requests.lock().unwrap();
+                let mut response = Response::new(Body::empty());
+                if let Some(location) = locations.get(requests.len()) {
+                    *response.status_mut() = StatusCode::from_u16(status).unwrap();
+                    let location = HeaderValue::from_bytes(location.as_bytes()).unwrap();
+                    response.headers_mut().insert(LOCATION, location);
+                }
+                requests.push(request);
+                async move { Ok(response) }
+            }
+        });
+        (client.follow_redirects(10), requests)
+    }
+
+    fn with_secrets(url: &str) -> Request<Body> {
+        Request::get(url)
+            .header("authorization", "Bearer secret")
+            .header("baggage", "tenant=acme")
+            .header("cookie", "session=secret")
+            .header("proxy-authorization", "Basic secret")
+            .header("host", "origin.test")
+            .header("x-test", "retained")
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    const SECRETS: [&str; 5] = [
+        "authorization",
+        "baggage",
+        "cookie",
+        "proxy-authorization",
+        "host",
+    ];
+
+    #[tokio::test]
+    async fn a_redirect_keeps_secrets_only_on_its_origin() {
+        for (location, kept) in [
+            ("https://origin.test/destination", true),
+            ("https://ORIGIN.test:443/destination", true),
+            ("/destination", true),
+            ("https://redirect.test/destination", false),
+            ("https://sub.origin.test/destination", false),
+            ("https://origin.test:8443/destination", false),
+            ("http://origin.test/destination", false),
+            ("//redirect.test/destination", false),
+            ("\\\\redirect.test/destination", false),
+            ("/\\redirect.test/destination", false),
+            ("https://origin.test@redirect.test/destination", false),
+            ("https://redirect.test\\@origin.test/destination", false),
+        ] {
+            let (client, requests) = redirecting(302, vec![location].leak());
+            client
+                .execute(with_secrets("https://origin.test/start"))
+                .await
+                .unwrap();
+            let requests = requests.lock().unwrap();
+            let headers = requests[1].headers();
+            for name in SECRETS {
+                assert_eq!(headers.contains_key(name), kept, "{name} to {location}");
+            }
+            assert_eq!(headers["x-test"], "retained");
+        }
+    }
+
+    #[tokio::test]
+    async fn secrets_do_not_come_back_with_the_origin() {
+        let (client, requests) =
+            redirecting(307, &["https://other.test/", "https://origin.test/back"]);
+        client
+            .execute(with_secrets("https://origin.test/start"))
+            .await
+            .unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests[2].uri(), "https://origin.test/back");
+        assert!(
+            SECRETS
+                .iter()
+                .all(|name| !requests[2].headers().contains_key(*name))
+        );
+    }
+
+    #[tokio::test]
+    async fn locations_resolve_against_the_current_hop() {
+        let (client, requests) = redirecting(302, &["../next/step", "destination"]);
+        let response = client
+            .execute(with_secrets("https://origin.test/path/start"))
+            .await
+            .unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests[2].uri(), "https://origin.test/next/destination");
+        assert_eq!(requests[2].headers()["authorization"], "Bearer secret");
+        assert_eq!(
+            http_client_response::url(&response).unwrap(),
+            "https://origin.test/next/destination"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_location_is_followed_as_sent() {
+        let (client, requests) = redirecting(
+            302,
+            &["https://origin.test/dest?q=caf%E9&sig=a%20b&flag#new", "/é"],
+        );
+        client
+            .execute(with_secrets("https://origin.test/start?old=1"))
+            .await
+            .unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(
+            requests[1].uri(),
+            "https://origin.test/dest?q=caf%E9&sig=a%20b&flag"
+        );
+        assert_eq!(requests[2].uri(), "https://origin.test/%C3%A9");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_that_cannot_be_followed_is_the_answer() {
+        for location in [
+            "http://exa mple.com/",
+            "",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            let (client, requests) = redirecting(302, vec![location].leak());
+            let response = client
+                .execute(with_secrets("https://origin.test/"))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 302, "{location}");
+            assert_eq!(response.headers()["location"], location);
+            assert_eq!(requests.lock().unwrap().len(), 1);
+        }
+        // A status without a `Location`.
+        let answer = HttpClient::make(|_| async {
+            Ok(Response::builder().status(304).body(Body::empty())?)
+        });
+        let response = answer.follow_redirects(10).execute(get()).await.unwrap();
+        assert_eq!(response.status(), 304);
+    }
+
+    #[tokio::test]
+    async fn redirects_stop_at_the_limit() {
+        for (limit, sent) in [(0, 1), (1, 2), (10, 11)] {
+            let calls = Arc::new(AtomicU32::new(0));
+            let client = HttpClient::make({
+                let calls = calls.clone();
+                move |_| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    async {
+                        Ok(Response::builder()
+                            .status(302)
+                            .header("location", "/")
+                            .body(Body::empty())?)
+                    }
+                }
+            });
+            let response = client.follow_redirects(limit).execute(get()).await.unwrap();
+            assert_eq!(response.status(), 302);
+            assert_eq!(calls.load(Ordering::SeqCst), sent);
+        }
+    }
+
+    #[tokio::test]
+    async fn redirects_change_the_method_as_fetch_does() {
+        for (status, method, expected) in [
+            (301, "POST", "GET"),
+            (302, "POST", "GET"),
+            (303, "POST", "GET"),
+            (307, "POST", "POST"),
+            (308, "POST", "POST"),
+            (301, "PUT", "PUT"),
+            (302, "PUT", "PUT"),
+            (303, "PUT", "GET"),
+            (303, "DELETE", "GET"),
+            (303, "HEAD", "HEAD"),
+            (301, "HEAD", "HEAD"),
+            (303, "GET", "GET"),
+        ] {
+            let (client, requests) = redirecting(status, &["/destination"]);
+            let request = Request::builder()
+                .method(method)
+                .uri("https://origin.test/start")
+                .header("content-type", "text/plain")
+                .header("content-length", "7")
+                .header("content-encoding", "identity")
+                .header("content-language", "en")
+                .header("content-location", "/original")
+                .header("x-test", "retained")
+                .body(Body::full("payload"))
+                .unwrap();
+            client.execute(request).await.unwrap();
+            let redirected = requests.lock().unwrap().remove(1);
+            assert_eq!(redirected.method(), expected, "{status} {method}");
+            assert_eq!(redirected.headers()["x-test"], "retained");
+            let changed = method != expected;
+            let content = redirected
+                .headers()
+                .keys()
+                .filter(|name| name.as_str().starts_with("content-"));
+            assert_eq!(
+                content.count(),
+                if changed { 0 } else { 5 },
+                "{status} {method}"
+            );
+            let body = redirected.into_body().bytes().await.unwrap();
+            assert_eq!(body, if changed { "" } else { "payload" });
+        }
+    }
+
+    #[tokio::test]
+    async fn a_streamed_body_follows_only_a_redirect_that_drops_it() {
+        let upload = || {
+            let chunks = futures_util::stream::iter([Ok::<_, BoxError>("payload".into())]);
+            Request::post("https://origin.test/")
+                .body(Body::stream(chunks))
+                .unwrap()
+        };
+        let (client, requests) = redirecting(307, &["/destination"]);
+        assert_eq!(client.execute(upload()).await.unwrap().status(), 307);
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        let (client, requests) = redirecting(303, &["/destination"]);
+        assert_eq!(client.execute(upload()).await.unwrap().status(), 200);
+        assert_eq!(requests.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn filter_status_fails_with_the_response() {
+        let (inner, _) = answering(vec![404], vec![("x-reason", "gone")]);
+        let client = inner.map_request(user_agent).filter_status_ok();
+        let error = client.execute(get()).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "StatusCode error (404 GET http://example.test/)"
+        );
+        assert_eq!(error.status(), Some(StatusCode::NOT_FOUND));
+        assert_eq!(error.into_response().unwrap().headers()["x-reason"], "gone");
+
+        let (inner, _) = answering(vec![404, 200], Vec::new());
+        let client = inner
+            .map_request(user_agent)
+            .filter_status(|status| status == 404);
+        assert_eq!(client.execute(get()).await.unwrap().status(), 404);
+        assert_eq!(
+            client.execute(get()).await.unwrap_err().status(),
+            Some(StatusCode::OK)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_names_the_request_that_was_sent() {
+        let refusing = HttpClient::make(|_| async { Err("no route".into()) });
+        let client = refusing.map_request(|mut request| {
+            *request.uri_mut() = "https://u:p@real.test/?sig=s".parse().unwrap();
+            request
+        });
+        let error = client.execute(get()).await.unwrap_err();
+        assert_eq!(error.url, "https://u:p@real.test/?sig=s");
+        let shown = "GET https://REDACTED:REDACTED@real.test/?sig=REDACTED";
+        assert_eq!(error.to_string(), format!("Transport error ({shown})"));
+        assert!(!format!("{error:?}").contains("u:p"));
+        assert_eq!(
+            std::error::Error::source(&error).unwrap().to_string(),
+            "no route"
+        );
+    }
+
+    #[tokio::test]
+    async fn retries_a_transient_status_that_was_refused() {
+        let retry = || RetryTransient {
+            times: Some(3),
+            schedule: Schedule::spaced(Duration::from_millis(1)),
+        };
+        let (inner, calls) = answering(vec![503, 429, 200], Vec::new());
+        let client = inner
+            .map_request(user_agent)
+            .filter_status_ok()
+            .retry_transient(retry());
+        assert_eq!(client.execute(get()).await.unwrap().status(), 200);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        let (inner, calls) = answering(vec![404], Vec::new());
+        let client = inner
+            .map_request(user_agent)
+            .filter_status_ok()
+            .retry_transient(retry());
+        assert_eq!(
+            client.execute(get()).await.unwrap_err().status(),
+            Some(StatusCode::NOT_FOUND)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_status_still_asks_for_its_retry_after() {
+        let (inner, _) = answering(vec![503, 200], vec![("retry-after", "7")]);
+        let client = inner
+            .map_request(user_agent)
+            .filter_status_ok()
+            .retry_transient(RetryTransient::default());
+        let started = tokio::time::Instant::now();
+        client.execute(get()).await.unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(7));
+    }
+
+    #[tokio::test]
+    async fn the_rate_limiter_retries_a_429_that_was_refused() {
+        let (inner, calls) = answering(vec![429, 429, 200], vec![("retry-after", "0")]);
+        let limiter = |times| WithRateLimiter {
+            limiter: RateLimiter::memory(),
+            key: "test".into(),
+            limit: 100,
+            window: Duration::from_secs(60),
+            times,
+        };
+        let client = inner.map_request(user_agent).filter_status_ok();
+        let error = client
+            .clone()
+            .with_rate_limiter(limiter(Some(1)))
+            .execute(get())
+            .await;
+        assert_eq!(
+            error.unwrap_err().status(),
+            Some(StatusCode::TOO_MANY_REQUESTS)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let response = client.with_rate_limiter(limiter(None)).execute(get()).await;
+        assert_eq!(response.unwrap().status(), 200);
+    }
+
+    #[test]
+    fn classifies_transient_errors() {
+        let error = |reason| HttpClientError {
+            method: Method::GET,
+            url: "http://test/".into(),
+            reason,
+        };
+        let refused = |status: u16| {
+            let mut response = Response::new(Body::empty());
+            *response.status_mut() = StatusCode::from_u16(status).unwrap();
+            error(HttpClientErrorReason::StatusCode(Box::new(response)))
+        };
+        let transient = [200, 404, 408, 429, 500, 501, 502, 503, 504]
+            .map(|status| is_transient_error(&refused(status)));
+        assert_eq!(
+            transient,
+            [false, false, true, true, true, false, true, true, true]
+        );
+        assert!(is_transient_error(&error(
+            HttpClientErrorReason::Transport("boom".into())
+        )));
+        assert!(!is_transient_error(&error(HttpClientErrorReason::Encode(
+            "boom".into()
+        ))));
+    }
+
+    /// Over real sockets: the final server gets the request as the first one's redirect left it.
+    #[tokio::test]
+    async fn follows_a_redirect_between_two_servers() {
+        let echo = HttpServer::bind("127.0.0.1:0").await.unwrap();
+        let to = echo.local_addr().unwrap();
+        tokio::spawn(echo.serve(|request: Request<Body>| async move {
+            let seen = |name: &str| request.headers().contains_key(name);
+            let host = request.headers()["host"].to_str().unwrap().to_owned();
+            let line = format!(
+                "{} {} {host} {}",
+                request.method(),
+                request.uri(),
+                seen("cookie")
+            );
+            let body = request.into_body().bytes().await.unwrap();
+            Response::new(Body::from(format!(
+                "{line} {}",
+                String::from_utf8_lossy(&body)
+            )))
+        }));
+        let from = HttpServer::bind("127.0.0.1:0").await.unwrap();
+        let start = format!("http://{}/start", from.local_addr().unwrap());
+        tokio::spawn(from.serve(move |_: Request<Body>| async move {
+            Response::builder()
+                .status(308)
+                .header("location", format!("//{to}/end?a=1"))
+                .body(Body::full("an unread body"))
+                .unwrap()
+        }));
+        let request = Request::post(start)
+            .header("cookie", "a=b")
+            .body(Body::full("sent"))
+            .unwrap();
+        let response = HttpClient::new()
+            .follow_redirects(1)
+            .execute(request)
+            .await
+            .unwrap();
+        let text = http_client_response::text(response).await.unwrap();
+        assert_eq!(text, format!("POST /end?a=1 {to} false sent"));
+    }
+
     #[test]
     fn reads_numbers_and_resets_as_effect_does() {
         assert_eq!(number(Some("300")), Some(300.0));
@@ -627,5 +1240,14 @@ mod tests {
         assert_eq!(rate_limit_window(&headers), Some(Duration::from_secs(60)));
         headers.insert("retry-after", "2".parse().unwrap());
         assert_eq!(retry_after(&headers), Some(Duration::from_secs(2)));
+        for (value, wait) in [
+            ("18446744073709551615", Some(Duration::from_secs(u64::MAX))),
+            ("18446744073709551616", Some(Duration::MAX)),
+            ("+5", None),
+            ("", None),
+        ] {
+            headers.insert("retry-after", value.parse().unwrap());
+            assert_eq!(retry_after(&headers), wait, "{value}");
+        }
     }
 }

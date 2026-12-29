@@ -258,7 +258,7 @@ async fn exchange(
     let response = client.execute(http_request).await.map_err(|error| {
         // hyper's error names only its kind; the reason, such as a refused certificate, is below.
         let mut message = error.to_string();
-        let mut source = error.source();
+        let mut source = std::error::Error::source(&error);
         while let Some(cause) = source {
             message = format!("{message}: {cause}");
             source = cause.source();
