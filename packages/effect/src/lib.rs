@@ -3,7 +3,7 @@
 //!
 //! One crate, as `effect` is one package: the core sits at the root ([`Exit`], [`Cause`],
 //! [`Scope`], [`schema`]), and each Effect subpath is a module behind a feature of the same name:
-//! [`rpc`], `socket`, `http`, `http_api`, `sql` and `sql_sqlite`.
+//! [`rpc`], `socket`, `http`, `http_api`, `process`, `sql` and `sql_sqlite`.
 //!
 //! ```ignore
 //! use rsfx::import;

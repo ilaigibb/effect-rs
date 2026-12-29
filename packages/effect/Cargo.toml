@@ -25,6 +25,8 @@ socket = ["rsfx-core/socket"]
 http = ["rsfx-core/http"]
 # `rsfx::http_api`, as `effect/http-api`.
 http-api = ["rsfx-core/http-api"]
+# `rsfx::process`, as `effect/process`: child processes.
+process = ["rsfx-core/process"]
 # `rsfx::sql`, as `effect/sql`, on sqlx.
 sql = ["rsfx-core/sql"]
 # `rsfx::sql_sqlite`, as `@effect/sql-sqlite-node`.

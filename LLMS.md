@@ -48,6 +48,7 @@ or a transport:
 | `websocket`  | Websockets, and RPC over them.                                  |
 | `tls`        | `https://` clients with `http`, and `wss://` with `websocket`.  |
 | `http-api`   | `rsfx::http_api`, as `effect/http-api`.                         |
+| `process`    | `rsfx::process`, as `effect/process`: child processes.          |
 | `sql`        | `rsfx::sql`, as `effect/sql`, on sqlx.                          |
 | `sql-sqlite` | `rsfx::sql_sqlite`, as `@effect/sql-sqlite-node`.               |
 | `testing`    | A TypeScript test drives the program, through `@rsfx/vitest`.   |
@@ -1280,6 +1281,87 @@ its root and panics on an absolute `&Path`: `strip_prefix` the root first.
 `rsfx::path` holds only what `std::path`
 lacks of Effect's `Path`: `normalize`, `relative`, `resolve`, `from_file_url` and
 `to_file_url`.
+
+## Child processes
+
+`rsfx::process`, behind the `process` feature, is `effect/process`. A `Command`
+describes a program or a pipeline, and a `ChildProcessSpawner` runs it: take an
+`Arc<dyn ChildProcessSpawner>`, give it `TokioChildProcessSpawner`, and in a
+test give it your own. `lines`, `string` and `exit_code` run a command to its
+end. `spawn` answers a handle, and closing its `Scope` kills the process, unless
+it is `detached(true)` or was `unref`ed. Dropping the handle does not. What the
+process started ends with it, except on Windows if the process has already
+exited, and on Unix with `detached(false)`. A process the scope may not end, such
+as one that became root, is left running with a `tracing` warning. Where Effect has a `Stream` or a `Sink`, the handle has an
+`AsyncRead` or an `AsyncWrite`. As in Effect, `env` replaces the inherited
+environment unless `extend_env(true)`. `process::command_line` is `CommandLine`:
+`quote`, `join`, `display` and `parse`.
+
+### Running programs with ChildProcessSpawner
+
+A service that runs `git`. It takes the spawner as a trait object, so a test can give it one
+that starts nothing.
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+
+use rsfx::process::{ChildProcessSpawner, Command, CommandOutput, TokioChildProcessSpawner};
+use rsfx::{PlatformError, scoped};
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+struct GitService {
+    spawner: Arc<dyn ChildProcessSpawner>,
+}
+
+impl GitService {
+    /// Runs to the end and answers stdout, whatever the exit code: `spawn` when it matters. No
+    /// shell reads the arguments.
+    async fn latest_subjects(&self) -> Result<Vec<String>, PlatformError> {
+        let command = Command::make("git", ["rev-list", "--max-count=5", "HEAD"])
+            .pipe_to(Command::make(
+                "git",
+                ["log", "--no-walk", "--format=%s", "--stdin"],
+            ))
+            // `env` alone would replace the environment, `PATH` included.
+            .env([("GIT_PAGER", "cat")])
+            .extend_env(true);
+        self.spawner.lines(&command).await
+    }
+
+    /// Reads the output while the process runs.
+    async fn clone_repo(&self, url: &str) -> Result<bool, PlatformError> {
+        let command = Command::make("git", ["clone", "--progress", url])
+            // A pipe nobody reads blocks the process once it is full.
+            .stdout(CommandOutput::Ignore)
+            // SIGTERM first, then SIGKILL if it is still there.
+            .force_kill_after(Duration::from_secs(5));
+        // The process never outlives the scope, however this future ends.
+        scoped(|scope| async move {
+            let mut handle = self.spawner.spawn(&command, &scope).await?;
+            if let Some(stderr) = handle.stderr.take() {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    println!("{line}");
+                }
+            }
+            Ok(handle.exit_code().await? == 0)
+        })
+        .await
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), PlatformError> {
+    let git = GitService {
+        spawner: Arc::new(TokioChildProcessSpawner),
+    };
+    println!("{:?}", git.latest_subjects().await?);
+    git.clone_repo("https://github.com/ilaigibb/effect-rs")
+        .await?;
+    Ok(())
+}
+```
 
 ## Testing across both languages
 
