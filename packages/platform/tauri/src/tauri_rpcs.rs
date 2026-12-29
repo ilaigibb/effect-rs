@@ -3,6 +3,7 @@
 //! two halves, released as one, so it is written twice like `rsfx::rpc`'s messages rather than
 //! imported: a crate that users depend on cannot `import!`.
 
+pub use rsfx::file_system::{FileType, OpenFlag};
 use rsfx::rpc::{rpc, rpc_group};
 use rsfx::schema::{BigInt, Uint8Array};
 use serde::{Deserialize, Serialize};
@@ -42,19 +43,6 @@ pub enum PathOrDescriptor {
     Descriptor(u64),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FileType {
-    File,
-    Directory,
-    SymbolicLink,
-    BlockDevice,
-    CharacterDevice,
-    #[serde(rename = "FIFO")]
-    Fifo,
-    Socket,
-    Unknown,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FileInfo {
     #[serde(rename = "type")]
@@ -72,30 +60,6 @@ pub struct FileInfo {
     pub size: BigInt,
     pub blksize: Option<BigInt>,
     pub blocks: Option<BigInt>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OpenFlag {
-    #[serde(rename = "r")]
-    Read,
-    #[serde(rename = "r+")]
-    ReadWrite,
-    #[serde(rename = "w")]
-    Write,
-    #[serde(rename = "wx")]
-    WriteNew,
-    #[serde(rename = "w+")]
-    WriteRead,
-    #[serde(rename = "wx+")]
-    WriteReadNew,
-    #[serde(rename = "a")]
-    Append,
-    #[serde(rename = "ax")]
-    AppendNew,
-    #[serde(rename = "a+")]
-    AppendRead,
-    #[serde(rename = "ax+")]
-    AppendReadNew,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
