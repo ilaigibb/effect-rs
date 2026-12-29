@@ -13,7 +13,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 
 use rsfx::persistence::RateLimiter;
-use rsfx::schedule::Schedule;
+use rsfx::schedule::{Schedule, Step};
 use rsfx::tracer::{self, Span};
 
 use crate::http::http_trace_context;
@@ -224,49 +224,43 @@ fn replayable(request: Request<Body>) -> (Request<Body>, Option<Request<Body>>) 
     }
 }
 
-// Effect's `Effect.retry(Effect.repeat(request))`: a transport error starts the repeats on
-// transient responses again, each with a schedule of its own.
+/// One loop over both outcomes, as Effect's, so responses and errors share `times` and the schedule.
 async fn retry_transient(
     client: &HttpClient,
     options: &RetryTransient,
-    request: Request<Body>,
+    mut request: Request<Body>,
 ) -> Result<Response<Body>, BoxError> {
-    let mut request = request;
-    let mut errors = 0;
-    let mut responses = 0;
+    let mut step = options.schedule.to_step();
     loop {
         let (sent, again) = replayable(request);
-        let delay = match client.execute(sent).await {
-            Ok(response) if is_transient_response(response.status()) => {
-                match next_delay(options, responses, response.headers()) {
-                    Some(delay) if again.is_some() => {
-                        responses += 1;
-                        delay
-                    }
-                    _ => return Ok(response),
-                }
-            }
-            Ok(response) => return Ok(response),
-            Err(error) => match next_delay(options, errors, &HeaderMap::new()) {
-                Some(delay) if again.is_some() => {
-                    errors += 1;
-                    responses = 0;
-                    delay
-                }
-                _ => return Err(error),
-            },
+        let outcome = client.execute(sent).await;
+        let headers = match &outcome {
+            Ok(response) if is_transient_response(response.status()) => Some(response.headers()),
+            Ok(_) => return outcome,
+            Err(_) => None,
         };
+        let Some(again) = again else { return outcome };
+        let Some(delay) = next_delay(options, &mut step, headers) else {
+            return outcome;
+        };
+        // Gives the connection back before the wait.
+        drop(outcome);
         crate::clock::sleep(delay).await;
-        request = again.expect("checked above");
+        request = again;
     }
 }
 
-fn next_delay(options: &RetryTransient, attempt: u32, headers: &HeaderMap) -> Option<Duration> {
-    if options.times.is_some_and(|times| attempt >= times) {
+fn next_delay(
+    options: &RetryTransient,
+    step: &mut Step,
+    headers: Option<&HeaderMap>,
+) -> Option<Duration> {
+    let meta = step.next()?;
+    if options.times.is_some_and(|times| meta.attempt > times) {
         return None;
     }
-    let delay = options.schedule.delay(attempt)?;
-    Some(retry_after(headers).map_or(delay, |retry_after| delay.max(retry_after)))
+    let asked = headers.and_then(retry_after).unwrap_or_default();
+    Some(meta.duration.max(asked))
 }
 
 struct Limited {
@@ -514,6 +508,37 @@ mod tests {
         let response = client.map_request(user_agent).execute(get()).await.unwrap();
         assert_eq!(response.status(), 503);
         assert_eq!(calls.load(Ordering::SeqCst), 4);
+    }
+
+    #[tokio::test]
+    async fn responses_and_errors_share_times() {
+        for (times, errs, requests) in [
+            (1, [false, true, false, true], 2),
+            (3, [false, true, false, true], 4),
+            (3, [false, false, false, true], 4),
+        ] {
+            let calls = Arc::new(AtomicU32::new(0));
+            let inner = HttpClient::make({
+                let calls = calls.clone();
+                move |_: Request<Body>| {
+                    let at = calls.fetch_add(1, Ordering::SeqCst) as usize;
+                    std::future::ready(if errs[at % errs.len()] {
+                        Err("the connection broke".into())
+                    } else {
+                        let mut response = Response::new(Body::empty());
+                        *response.status_mut() = http::StatusCode::SERVICE_UNAVAILABLE;
+                        Ok(response)
+                    })
+                }
+            });
+            let client = inner.retry_transient(RetryTransient {
+                times: Some(times),
+                schedule: Schedule::forever(),
+            });
+            let outcome = client.execute(get()).await;
+            assert_eq!(calls.load(Ordering::SeqCst), requests);
+            assert_eq!(outcome.is_err(), errs[requests as usize - 1]);
+        }
     }
 
     #[tokio::test]

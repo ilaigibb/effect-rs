@@ -2,8 +2,8 @@
 //! native tracer makes them, and the span the current task runs in.
 
 use std::future::Future;
-use std::hash::{BuildHasher, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::random;
 
 /// A span's identity: Effect's `Tracer.Span` as far as the wire carries it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,8 +21,8 @@ impl Span {
     /// The first span of a new trace.
     pub fn root() -> Self {
         Self {
-            trace_id: random_hex(32),
-            span_id: random_hex(16),
+            trace_id: random::hex(32),
+            span_id: random::hex(16),
             sampled: true,
             parent_span_id: None,
         }
@@ -32,7 +32,7 @@ impl Span {
     pub fn child(&self) -> Self {
         Self {
             trace_id: self.trace_id.clone(),
-            span_id: random_hex(16),
+            span_id: random::hex(16),
             sampled: self.sampled,
             parent_span_id: Some(self.span_id.clone()),
         }
@@ -66,17 +66,4 @@ where
         Some(span) => runtime.spawn(with_span(span, future)),
         None => runtime.spawn(future),
     }
-}
-
-/// Random lowercase hex. Ids only need to be unlikely to collide, so std's hasher seeding is enough.
-fn random_hex(len: usize) -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let mut out = String::with_capacity(len);
-    while out.len() < len {
-        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-        hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-        out.push_str(&format!("{:016x}", hasher.finish()));
-    }
-    out.truncate(len);
-    out
 }
