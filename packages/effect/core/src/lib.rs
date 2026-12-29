@@ -34,6 +34,7 @@ mod exit;
 mod fiber;
 pub mod json;
 pub mod persistence;
+pub mod platform_error;
 mod pub_sub;
 pub mod rc_map;
 pub mod reactivity;
@@ -148,6 +149,7 @@ pub use fiber::{
     Ensuring, Fiber, FiberId, InterruptHandle, Uninterruptible, ensuring, fiber_id, interrupt,
     new_fiber_id, uninterruptible,
 };
+pub use platform_error::{PlatformError, SystemErrorTag};
 pub use pub_sub::{Capacity, PubSub, Subscription};
 pub use rc_map::RcMap;
 pub use redacted::Redacted;
