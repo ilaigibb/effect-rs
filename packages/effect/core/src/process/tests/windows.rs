@@ -152,7 +152,9 @@ fn is_reserved(pid: ProcessId) -> bool {
 #[tokio::test]
 async fn a_kill_in_progress_reserves_the_pid() {
     let scope = Scope::new();
-    let handle = SPAWNER.spawn(&daemon(30), &scope).await.unwrap();
+    // Silent, because a pipe we hold open reserves the pid of the process at its other end too.
+    let command = silent(daemon(30));
+    let handle = SPAWNER.spawn(&command, &scope).await.unwrap();
     let pid = handle.pid();
     let mut kill = std::pin::pin!(handle.kill());
     tokio::select! {
