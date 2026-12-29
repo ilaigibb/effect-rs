@@ -25,9 +25,13 @@ pub(crate) fn monotonic() -> Duration {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
     }
+    // A runtime whose time was paused and moved ahead may be the first to ask, so others can be
+    // before `START`. The base keeps them apart instead of all at zero.
+    const BASE: Duration = Duration::from_secs(1 << 40);
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let now = tokio::time::Instant::now().into_std();
-    now.saturating_duration_since(*START.get_or_init(|| now))
+    let start = *START.get_or_init(|| now);
+    (BASE + now.saturating_duration_since(start)) - start.saturating_duration_since(now)
 }
 
 /// Waits for `duration`, as `Effect.sleep`.
@@ -59,3 +63,26 @@ impl fmt::Display for TimeoutError {
 }
 
 impl std::error::Error for TimeoutError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Paused runtimes each have their own time, and any of them may be the first to ask.
+    #[test]
+    fn a_runtime_behind_the_first_to_ask_still_sees_time_pass() {
+        for ahead in [3600, 0] {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap()
+                .block_on(async {
+                    tokio::time::advance(Duration::from_secs(ahead)).await;
+                    let before = monotonic();
+                    tokio::time::advance(Duration::from_millis(100)).await;
+                    assert_eq!(monotonic() - before, Duration::from_millis(100));
+                });
+        }
+    }
+}

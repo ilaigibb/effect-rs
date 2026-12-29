@@ -140,7 +140,10 @@ impl Schedule {
     pub fn max(self, other: Schedule) -> Self {
         Self::from_step(move || {
             let (mut left, mut right) = (self.start(), other.start());
-            move |now| Some(left(now)?.max(right(now)?))
+            move |now| {
+                let (left, right) = (left(now), right(now));
+                Some(left?.max(right?))
+            }
         })
     }
 
@@ -165,7 +168,8 @@ impl Schedule {
     pub fn concat(self, other: Schedule) -> Self {
         Self::from_step(move || {
             let mut left = Some(self.start());
-            let mut right = other.start();
+            let mut right: Option<StepFn> = None;
+            let other = other.clone();
             move |now| {
                 if let Some(step) = &mut left {
                     match step(now) {
@@ -173,7 +177,7 @@ impl Schedule {
                         None => left = None,
                     }
                 }
-                right(now)
+                right.get_or_insert_with(|| other.start())(now)
             }
         })
     }
@@ -236,7 +240,7 @@ impl Schedule {
     }
 
     /// `Schedule.toStepWithMetadata`: steps the schedule by hand, for a loop [`retry`] and
-    /// [`repeat`] do not fit.
+    /// [`repeat`] do not fit. Unlike Effect's, a step does not wait: sleep its `duration`.
     pub fn to_step(&self) -> Step {
         Step {
             step: self.start(),
@@ -245,7 +249,8 @@ impl Schedule {
     }
 
     /// The delay before repetition `n` (from 0) if every run took no time, or `None` when it
-    /// stops first. For a count that outlives the process; a loop steps [`Self::to_step`].
+    /// stops first. For a count that outlives the process; a loop steps [`Self::to_step`]. It steps
+    /// through every repetition up to `n`, so a [`tap`](Self::tap) sees them all.
     pub fn delay(&self, n: u32) -> Option<Duration> {
         let mut step = self.start();
         let mut now = Duration::ZERO;
@@ -262,13 +267,15 @@ impl fmt::Debug for Schedule {
     }
 }
 
-/// `duration` times `factor`. Past what a `Duration` holds it stays at the longest.
+/// `duration` times `factor`. Past what a `Duration` holds it stays at the longest, and what is
+/// negative or no number is no delay, as in Effect.
 fn scale(duration: Duration, factor: f64) -> Duration {
-    match duration.is_zero() {
-        true => Duration::ZERO,
-        false => {
-            Duration::try_from_secs_f64(duration.as_secs_f64() * factor).unwrap_or(Duration::MAX)
-        }
+    let seconds = duration.as_secs_f64() * factor;
+    // Not `seconds <= 0.0`, which a NaN would pass.
+    if seconds > 0.0 {
+        Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
+    } else {
+        Duration::ZERO
     }
 }
 
@@ -489,11 +496,11 @@ where
     F: Future<Output = Result<A, E>>,
 {
     let mut step = schedule.to_step();
-    let mut runs = 0;
+    let mut runs: u32 = 0;
     while let Some(meta) = step.next() {
         crate::clock::sleep(meta.duration).await;
         effect().await?;
-        runs += 1;
+        runs = runs.saturating_add(1);
     }
     Ok(runs)
 }
@@ -522,6 +529,14 @@ mod tests {
     }
 
     #[test]
+    fn a_factor_that_gives_no_delay_repeats_at_once() {
+        for factor in [-2.0, f64::NAN] {
+            let schedule = Schedule::exponential_by(Duration::from_millis(100), factor);
+            assert_eq!(delays(&schedule)[..2], [100, 0]);
+        }
+    }
+
+    #[test]
     fn exponential_doubles() {
         let schedule = Schedule::exponential(Duration::from_millis(250));
         let delays: Vec<_> = (0..3).map(|n| schedule.delay(n).unwrap()).collect();
@@ -540,6 +555,17 @@ mod tests {
     fn max_recurs_while_both_do_after_the_longer_delay() {
         let schedule = Schedule::exponential(Duration::from_millis(100)).max(Schedule::recurs(3));
         assert_eq!(delays(&schedule), [100, 200, 400]);
+    }
+
+    #[test]
+    fn max_asks_both_sides_after_one_stopped() {
+        let asked = Arc::new(AtomicU32::new(0));
+        let counted = asked.clone();
+        let other = Schedule::forever().tap(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        assert_eq!(Schedule::recurs(0).max(other).delay(0), None);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 
     #[test]
