@@ -877,6 +877,89 @@ async fn a_durable_clock_and_deferred_suspend_the_run_until_they_complete() {
     assert_eq!(log.entries(), ["ask"]);
 }
 
+#[tokio::test]
+async fn steps_beside_a_suspension_run_to_their_end() {
+    let db = TempDb::new("beside");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    let decision = DurableDeferred::<String>::make("decision");
+    engine
+        .register(|approval: &Approval| approval.id.clone(), {
+            let log = log.clone();
+            let decision = decision.clone();
+            move |_: Approval, workflow| {
+                let log = log.clone();
+                let decision = decision.clone();
+                async move {
+                    let steps = async {
+                        for step in ["pack", "label", "weigh"] {
+                            let pushed = async {
+                                log.push(step);
+                                Ok::<(), Never>(())
+                            };
+                            workflow.activity(step, pushed).await?;
+                        }
+                        Ok(())
+                    };
+                    let (decided, packed) = tokio::join!(workflow.await_deferred(&decision), steps);
+                    packed?;
+                    decided
+                }
+            }
+        })
+        .await;
+
+    let id = engine.execute_discard(Approval { id: "a".into() }).await;
+    until(&engine, |runs| {
+        matches!(status(runs, &id), Some(RunStatus::Suspended { .. }))
+    })
+    .await;
+    assert_eq!(log.entries(), ["pack", "label", "weigh"]);
+    engine
+        .deferred_done(&id, &decision, Exit::succeed("approved".to_string()))
+        .await;
+    assert_eq!(
+        engine.execute(Approval { id: "a".into() }).await,
+        Ok("approved".to_string())
+    );
+    assert_eq!(log.entries(), ["pack", "label", "weigh"]);
+}
+
+/// A clock that fires as its run suspends starts a replay, which a stopped process must still
+/// find owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replay_in_progress_is_always_owed_in_storage() {
+    const RUNS: usize = 200;
+    let db = TempDb::new("owed");
+    let sql = db.client().await;
+    let engine = WorkflowEngine::make(sql.clone()).await.unwrap();
+    engine
+        .register(
+            |approval: &Approval| approval.id.clone(),
+            |_: Approval, workflow| async move {
+                workflow.sleep("cool-off", Duration::from_millis(1)).await;
+                workflow.activity("ship", std::future::pending()).await
+            },
+        )
+        .await;
+    for id in 0..RUNS {
+        engine
+            .execute_discard(Approval { id: id.to_string() })
+            .await;
+    }
+    until(&engine, |runs| {
+        let shipping = runs.values().filter(|run| run.activities == ["ship"]);
+        shipping.count() == RUNS
+    })
+    .await;
+    let forgotten: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM workflow_executions WHERE resume_pending = 0")
+            .fetch_one(&sql)
+            .await
+            .unwrap();
+    assert_eq!(forgotten, 0, "a restart would never finish these runs");
+}
+
 /// The workflow of `a_clock_and_deferred_outlive_a_restart`: it asks once, sleeps on a durable
 /// clock, then waits for a decision.
 async fn register_approval(engine: &WorkflowEngine, sql: SqlClient<Sqlite>) {
