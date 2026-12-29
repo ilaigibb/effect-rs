@@ -114,7 +114,7 @@ fn an_offer_waits_only_while_the_queue_is_open_and_full() {
 fn an_empty_offer_all_never_waits() {
     let queue = Queue::<i32>::bounded(1);
     now(queue.offer(1));
-    assert_eq!(now(queue.offer_all([])), []);
+    assert!(now(queue.offer_all([])).is_empty());
 }
 
 #[test]
@@ -284,7 +284,7 @@ fn dropping_queues_turn_new_messages_away() {
 #[test]
 fn sliding_queues_drop_the_oldest() {
     let queue = Queue::<i32>::sliding(2);
-    assert_eq!(now(queue.offer_all([1, 2, 3, 4])), []);
+    assert!(now(queue.offer_all([1, 2, 3, 4])).is_empty());
     assert!(now(queue.offer(5)));
     assert_eq!(now(queue.take_all()), Ok(Some(vec![4, 5])));
 }
@@ -296,7 +296,7 @@ fn sliding_without_capacity_only_hands_off_to_waiting_takes() {
     assert_eq!(queue.size(), 0);
     let take = waiting(queue.take());
     let dropped = waiting(queue.take());
-    assert_eq!(now(queue.offer_all([1, 2])), []);
+    assert!(now(queue.offer_all([1, 2])).is_empty());
     drop(dropped);
     assert!(now(queue.offer(3)));
     assert_eq!(now(take), Ok(Some(3)));
@@ -496,7 +496,7 @@ fn without_capacity_offers_and_takes_meet() {
     assert!(now(offer));
 
     let take = waiting(queue.take());
-    assert_eq!(now(queue.offer_all([1])), []);
+    assert!(now(queue.offer_all([1])).is_empty());
     let mut second = waiting(queue.offer(2));
     assert_eq!(now(take), Ok(Some(1)));
     assert!(poll(second.as_mut()).is_pending());
@@ -511,7 +511,7 @@ fn without_capacity_take_all_takes_handed_over_messages_before_waiting_offers() 
     let offer = waiting(queue.offer_all([1, 2]));
     assert_eq!(now(queue.take_all()), Ok(Some(vec![1])));
     assert_eq!(now(take), Ok(Some(2)));
-    assert_eq!(now(offer), []);
+    assert!(now(offer).is_empty());
 }
 
 #[test]
@@ -522,7 +522,7 @@ fn without_capacity_a_closing_offer_all_drains_in_order() {
     queue.end();
     assert_eq!(now(queue.clear()), Ok(vec![2]));
     assert_eq!(queue.poll(), Some(3));
-    assert_eq!(now(offer), []);
+    assert!(now(offer).is_empty());
     assert_eq!(now(queue.wait()), Ok(()));
 }
 
@@ -546,7 +546,7 @@ fn a_stream_ends_with_its_queue() {
     for message in 1..=3 {
         assert_eq!(next(&mut stream), Poll::Ready(Some(Ok(message))));
     }
-    assert_eq!(now(offer), []);
+    assert!(now(offer).is_empty());
     assert_eq!(next(&mut stream), Poll::Ready(None));
     assert_eq!(next(&mut stream), Poll::Ready(None));
 }
