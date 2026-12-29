@@ -116,6 +116,10 @@ rcgen = { version = "0.14", default-features = false, features = [
   "ring",
 ], optional = true }
 
+# Already built for tokio: `access`, and flags std has no name for.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # Already built for mio; only the websocket client's connect calls into it.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"], optional = true }

@@ -32,6 +32,7 @@ pub mod codegen;
 mod defect;
 mod exit;
 mod fiber;
+pub mod file_system;
 pub mod json;
 pub mod persistence;
 pub mod platform_error;
