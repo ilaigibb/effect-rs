@@ -264,7 +264,8 @@ impl Command {
     }
 
     /// `true` makes a process that outlives its handle, its scope and this program. Give it
-    /// outputs other than `Pipe`, which break when this program ends.
+    /// outputs other than `Pipe`, which break when this program ends. A Windows job object this
+    /// program is in still takes the process with it if it forbids leaving it.
     pub fn detached(self, detached: bool) -> Self {
         self.each(&mut |options| options.detached = Some(detached))
     }

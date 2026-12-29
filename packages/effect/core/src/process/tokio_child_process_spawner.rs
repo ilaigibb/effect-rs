@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::io::{self, PipeReader, PipeWriter};
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -8,13 +8,22 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_core::future::BoxFuture;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::process::{Child, Command as TokioCommand};
 use tokio::sync::watch;
+#[cfg(windows)]
+use windows_sys::Win32::{
+    Foundation::{ERROR_ACCESS_DENIED, HANDLE_FLAG_INHERIT, SetHandleInformation},
+    System::Threading::{
+        CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
+    },
+};
 
 use super::command_line::{self, Format};
 use super::{
-    ChildProcess, ChildProcessHandle, ChildProcessSpawner, Command, CommandInput, CommandOutput,
-    ExitStatus, KillOptions, PipeFrom, ProcessId, Shell, Signal, StandardCommand, Word,
+    ChildProcess, ChildProcessHandle, ChildProcessSpawner, Command, CommandInput, CommandOptions,
+    CommandOutput, ExitStatus, KillOptions, PipeFrom, ProcessId, Shell, Signal, StandardCommand,
+    Word,
 };
 use crate::{PlatformError, Scope, SystemErrorTag};
 
@@ -27,7 +36,8 @@ const GROUP_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// runtime that outlives the process: it is what sees the exit.
 ///
 /// A kill ends the whole process group on Unix and the process tree on Windows, where what
-/// outlives the process itself is left running.
+/// outlives the process itself is left running. Closing the scope warns, through `tracing`, about
+/// a process it may not end, such as one that became root.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TokioChildProcessSpawner;
 
@@ -40,8 +50,8 @@ impl ChildProcessSpawner for TokioChildProcessSpawner {
         Box::pin(async move {
             match command {
                 Command::Standard(command) => {
-                    let (child, process) = spawn_stage(command, Stage::default(), scope).await?;
-                    Ok(handle(child, process))
+                    let (pipes, process) = spawn_stage(command, Stage::default(), scope).await?;
+                    Ok(handle(pipes, process))
                 }
                 Command::Piped(_) => spawn_pipeline(command, scope).await,
             }
@@ -49,19 +59,44 @@ impl ChildProcessSpawner for TokioChildProcessSpawner {
     }
 }
 
-/// The three pipes of a spawned child, those it has.
-type Pipes = (
-    Option<tokio::process::ChildStdin>,
-    Option<tokio::process::ChildStdout>,
-    Option<tokio::process::ChildStderr>,
-);
+type Input = Option<Pin<Box<dyn AsyncWrite + Send>>>;
+type Output = Option<Pin<Box<dyn AsyncRead + Send>>>;
+/// Our ends of a child's stdin, stdout and stderr.
+type Pipes = (Input, Output, Output);
 
 fn handle((stdin, stdout, stderr): Pipes, process: impl ChildProcess) -> ChildProcessHandle {
     let mut handle = ChildProcessHandle::make(process);
-    handle.stdin = stdin.map(|stdin| Box::pin(stdin) as _);
-    handle.stdout = stdout.map(|stdout| Box::pin(stdout) as _);
-    handle.stderr = stderr.map(|stderr| Box::pin(stderr) as _);
+    handle.stdin = stdin;
+    handle.stdout = stdout;
+    handle.stderr = stderr;
     handle
+}
+
+/// tokio's own pipe, except on Windows. There tokio blocks a thread in each read and write, and
+/// the runtime cannot shut down until that ends, which for a pipe a daemon holds may be never.
+macro_rules! pipe {
+    ($pipe:expr) => {
+        match $pipe {
+            Some(pipe) => {
+                #[cfg(windows)]
+                let pipe = overlapped(pipe.into_owned_handle()?)?;
+                Some(Box::pin(pipe) as _)
+            }
+            None => None,
+        }
+    };
+}
+
+#[cfg(windows)]
+fn overlapped(
+    pipe: std::os::windows::io::OwnedHandle,
+) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
+    use std::os::windows::io::IntoRawHandle;
+    // SAFETY: it owns the handle from here, and std opens its end of a child's pipe as the server
+    // of a named pipe in overlapped mode.
+    unsafe {
+        tokio::net::windows::named_pipe::NamedPipeServer::from_raw_handle(pipe.into_raw_handle())
+    }
 }
 
 /// What a pipeline gives one of its commands in place of the pipes of its own.
@@ -143,9 +178,9 @@ async fn spawn_stage(
 
     let label = label(command);
     let mut child = build(command, stage)
-        .and_then(|mut command| command.spawn())
+        .and_then(|built| start(built, options))
         .map_err(|error| failed("spawn", &label, error))?;
-    let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let process = TokioProcess(Arc::new(Process {
         pid: child.id().expect("a process that was not waited for"),
         #[cfg(unix)]
@@ -169,6 +204,9 @@ async fn spawn_stage(
     });
     let released = Arc::clone(&process.0);
     scope.add_finalizer(async move { released.release().await });
+    // Last, so that the scope ends the process if this fails.
+    let pipes = || -> io::Result<Pipes> { Ok((pipe!(stdin), pipe!(stdout), pipe!(stderr))) };
+    let pipes = pipes().map_err(|error| failed("spawn", &process.0.label, error))?;
     Ok((pipes, process))
 }
 
@@ -231,14 +269,51 @@ fn build(command: &StandardCommand, stage: Stage) -> io::Result<TokioCommand> {
             });
         }
     }
-    #[cfg(windows)]
-    built.creation_flags(creation_flags(options));
     Ok(built)
+}
+
+#[cfg(unix)]
+fn start(mut built: TokioCommand, _: &CommandOptions) -> io::Result<Child> {
+    built.spawn()
+}
+
+#[cfg(windows)]
+fn start(mut built: TokioCommand, options: &CommandOptions) -> io::Result<Child> {
+    keep_our_stdio();
+    let flags = creation_flags(options);
+    if options.detached == Some(true) {
+        // Or it ends with the job we are in, if that one is killed on close. Not every job lets
+        // a process leave.
+        built.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB);
+        match built.spawn() {
+            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED.cast_signed()) => {}
+            result => return result,
+        }
+    }
+    built.creation_flags(flags).spawn()
+}
+
+/// A Windows child inherits every inheritable handle, whatever its own stdio is, so it would hold
+/// the outputs we were started with open. As libuv, once. `Inherit` passes on a copy.
+#[cfg(windows)]
+fn keep_our_stdio() {
+    use std::os::windows::io::AsRawHandle;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for handle in [
+            io::stdin().as_raw_handle(),
+            io::stdout().as_raw_handle(),
+            io::stderr().as_raw_handle(),
+        ] {
+            // SAFETY: it only changes a flag of the handle, and refuses one that is not open.
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+        }
+    });
 }
 
 /// The flags libuv picks for Node's `detached` and `windowsHide`.
 #[cfg(windows)]
-fn creation_flags(options: &super::CommandOptions) -> u32 {
+fn creation_flags(options: &CommandOptions) -> u32 {
     let detached = options.detached == Some(true);
     // A console of its own, though hidden, would take the place of the one it inherits.
     let inherits = matches!(options.stdin, CommandInput::Inherit)
@@ -253,13 +328,6 @@ fn creation_flags(options: &super::CommandOptions) -> u32 {
     }
     flags
 }
-
-#[cfg(windows)]
-const DETACHED_PROCESS: u32 = 0x0000_0008;
-#[cfg(windows)]
-const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// What libuv, and so Node, always passes on, because Windows programs fail without it.
 #[cfg(windows)]
@@ -457,9 +525,18 @@ impl Process {
     /// Ends the process tree. Windows has no signals to send it.
     #[cfg(windows)]
     async fn signal(&self, _signal: Signal) -> Result<(), PlatformError> {
-        if self.state().exited {
-            return Ok(());
-        }
+        // Windows cannot reuse the pid while a handle to the process is open, and the child's own
+        // closes when its exit is seen, which can be before `taskkill` looks the pid up.
+        let reserved = {
+            let state = self.state();
+            let Some(process) = state.child.raw_handle() else {
+                return Ok(());
+            };
+            // SAFETY: the child keeps it open for as long as we hold the lock.
+            unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(process) }
+                .try_clone_to_owned()
+                .map_err(|error| failed("kill", &self.label, error))?
+        };
         let taskkill = TokioCommand::new("taskkill")
             .args(["/pid", &self.pid.to_string(), "/T", "/F"])
             .creation_flags(CREATE_NO_WINDOW)
@@ -468,6 +545,7 @@ impl Process {
             .stderr(Stdio::null())
             .status()
             .await;
+        drop(reserved);
         if taskkill.is_ok_and(|status| status.success()) {
             return Ok(());
         }
@@ -522,8 +600,12 @@ impl Process {
     /// The scope closed.
     async fn release(&self) {
         let referenced = self.referenced.load(Ordering::Acquire);
-        if referenced && self.is_alive() {
-            let _ = self.terminate(&self.kill).await;
+        if referenced
+            && self.is_alive()
+            && let Err(error) = self.terminate(&self.kill).await
+            && self.is_alive()
+        {
+            tracing::warn!(pid = self.pid, %error, "a process outlives its closed scope");
         }
     }
 }

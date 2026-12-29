@@ -10,6 +10,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use super::{Command, KillOptions, Signal};
 use crate::{PlatformError, Scope, SystemErrorTag, scoped};
 
+/// A Windows code above `i32::MAX`, as a crash has, is negative: an access violation is
+/// `-1073741819`, where Node gives `3221225477`. `cast_unsigned` gives Node's.
 pub type ExitCode = i32;
 pub type ProcessId = u32;
 
@@ -280,8 +282,9 @@ impl ChildProcessHandle {
         self.kill_with(KillOptions::default())
     }
 
-    /// Ends the process with everything it started, and waits for the exit. On Unix, killing one
-    /// that has already gone fails.
+    /// Ends the process and waits for the exit. What it started ends too, except on Windows once
+    /// the process itself has exited, and on Unix with `detached(false)`. On Unix, killing one that
+    /// has already gone fails.
     pub fn kill_with(
         &self,
         options: KillOptions,

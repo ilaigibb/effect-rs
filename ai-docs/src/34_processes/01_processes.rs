@@ -14,10 +14,14 @@ struct GitService {
 }
 
 impl GitService {
-    /// Runs to the end and answers stdout. No shell reads the arguments.
-    async fn changed_files(&self) -> Result<Vec<String>, PlatformError> {
-        let command = Command::make("git", ["diff", "--name-only"])
-            .pipe_to(Command::make("sort", ["-u"]))
+    /// Runs to the end and answers stdout, whatever the exit code: `spawn` when it matters. No
+    /// shell reads the arguments.
+    async fn latest_subjects(&self) -> Result<Vec<String>, PlatformError> {
+        let command = Command::make("git", ["rev-list", "--max-count=5", "HEAD"])
+            .pipe_to(Command::make(
+                "git",
+                ["log", "--no-walk", "--format=%s", "--stdin"],
+            ))
             // `env` alone would replace the environment, `PATH` included.
             .env([("GIT_PAGER", "cat")])
             .extend_env(true);
@@ -51,7 +55,7 @@ async fn main() -> Result<(), PlatformError> {
     let git = GitService {
         spawner: Arc::new(TokioChildProcessSpawner),
     };
-    println!("{:?}", git.changed_files().await?);
+    println!("{:?}", git.latest_subjects().await?);
     git.clone_repo("https://github.com/ilaigibb/effect-rs")
         .await?;
     Ok(())

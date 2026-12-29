@@ -49,6 +49,15 @@ jobs:
       - run: node conformance/rpc/diff.ts
       - run: node conformance/http-api/probe.ts
 
+  # What talks to the OS has Windows code of its own.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: "cargo test -p rsfx-core --features process --lib -- process:: file_system:: path glob"
+      - run: cargo test -p rsfx-core --features process --test file_system
+
   # The Tauri plugin is its own Cargo workspace, so `check` never builds Tauri.
   tauri:
     runs-on: ubuntu-latest
