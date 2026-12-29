@@ -5,8 +5,9 @@
 //! encoding, [`Redacted`], [`Scope`], fibers that wait for their cleanup when interrupted,
 //! [`schema`] with Effect's JSON rules, [`json`] written as JavaScript writes it, and [`tracer`]
 //! spans, [`persistence`]'s stores and [`request_resolver::persisted`], [`reactivity`]'s invalidation,
-//! [`SubscriptionRef`], which publishes its changes, and [`PubSub`]. Each subpath that needs more
-//! crates is a module behind a feature: `rpc`, `socket`, `http`, `http_api`, `sql`, `workflow`.
+//! [`SubscriptionRef`], which publishes its changes, [`PubSub`], and [`glob`], [`path_filter`],
+//! [`ignore_file`] and [`path`] for paths. Each subpath that needs more crates is a module behind
+//! a feature: `rpc`, `socket`, `http`, `http_api`, `sql`, `workflow`.
 
 // Macros name `::rsfx`, including inside this crate.
 extern crate self as rsfx;
@@ -33,7 +34,11 @@ mod defect;
 mod exit;
 mod fiber;
 pub mod file_system;
+pub mod glob;
+pub mod ignore_file;
 pub mod json;
+pub mod path;
+pub mod path_filter;
 pub mod persistence;
 pub mod platform_error;
 mod pub_sub;
