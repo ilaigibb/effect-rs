@@ -21,6 +21,18 @@ runtime that make cancel and tests behave as they do in Effect:
   a `Subscription`, unsubscribed when dropped, with `take`, `take_all`,
   `take_up_to` and `take_between`; as a `Stream` it ends when the PubSub shuts
   down. A take on a shut down PubSub interrupts its fiber.
+- `Queue` is Effect's: `bounded` (an offer waits for room), `dropping`,
+  `sliding` and `unbounded`, with each message going to one of its takers.
+  `take`, `take_all`, `take_n` and `take_between` answer `Ok(None)` once the
+  queue `end`ed and `Err` once it `fail`ed, after the messages already offered.
+  `end_with` is `Queue.into`: it runs a producer and ends the queue however the
+  producer ends. `stream` is `Stream.fromQueue`. A take on a shut down queue
+  interrupts its fiber. For one consumer and none of this, use tokio's `mpsc`.
+- `Deferred` is Effect's: a result set once (`succeed`, `fail`, `done`) for all
+  who `wait`. `complete` runs a future and settles it even when the future
+  panics or is dropped. `exit` waits for the `Exit`, for callers outside a fiber.
+- `Latch` is Effect's: `wait` returns once it is `open`, and `release` lets
+  through only who waits now.
 - `rsfx::retry` and `rsfx::repeat` are `Effect.retry` and `Effect.repeat`,
   with `retry_or_else` and `repeat_or_else`. They take a `Schedule` or
   `schedule::Options` (`schedule`, `times`, `r#while`, `until`). Schedules are

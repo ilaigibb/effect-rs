@@ -110,3 +110,13 @@ impl<E> Cause<E> {
             .unwrap_or(Reason::Interrupt { fiber_id: None })
     }
 }
+
+/// `Effect.failCause`: ends the caller as `cause` says, by its most important reason. A failure is
+/// `Err`, a defect panics, and an interrupt interrupts the caller's fiber.
+pub(crate) async fn fail_cause<A, E>(cause: Cause<E>) -> Result<A, E> {
+    match cause.squash() {
+        Reason::Fail { error } => Err(error),
+        Reason::Die { defect } => crate::die(defect),
+        Reason::Interrupt { .. } => match crate::interrupt().await {},
+    }
+}

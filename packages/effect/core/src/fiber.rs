@@ -120,6 +120,47 @@ pub fn fiber_id() -> Option<FiberId> {
     CURRENT.try_with(|control| control.id).ok()
 }
 
+/// Who interrupted the fiber running the caller, once someone has.
+fn interruptor() -> Option<FiberId> {
+    current().and_then(|control| *control.interruptor.lock().unwrap())
+}
+
+/// Runs `work` and hands `done` how it ended, answering what it answers. A panic is a defect. When
+/// this is dropped, `done` gets an interrupt after the work's own cleanup. It may be called again
+/// after it answered.
+pub(crate) async fn on_exit<A, E>(
+    work: impl Future<Output = Result<A, E>>,
+    done: impl Fn(Exit<A, E>) -> bool + Clone + Send + 'static,
+) -> bool {
+    struct OnDrop<F: Fn()>(F);
+
+    impl<F: Fn()> Drop for OnDrop<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+
+    let interrupted = OnDrop({
+        let done = done.clone();
+        move || {
+            done(Exit::interrupt(interruptor()));
+        }
+    });
+    let work = async move {
+        let mut work = std::pin::pin!(work);
+        let exit = std::future::poll_fn(|cx| {
+            match catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx))) {
+                Ok(poll) => poll.map(Exit::from),
+                Err(payload) => Poll::Ready(Exit::die(Defect::from_panic(payload))),
+            }
+        })
+        .await;
+        done(exit)
+    };
+    // The finalizer owns the guard, so it settles even where no runtime can run the finalizer.
+    ensuring(work, async move { drop(interrupted) }).await
+}
+
 /// Interrupts the fiber running the caller, as `Effect.interrupt`: it stops here, runs its
 /// cleanup and ends with an interrupt. Outside a fiber, nothing can stop the caller, so it waits
 /// forever.

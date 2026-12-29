@@ -6,10 +6,10 @@
 //! [`FiberMap`], [`FiberSet`] and [`FiberHandle`], which own them,
 //! [`schema`] with Effect's JSON rules, [`json`] written as JavaScript writes it, and [`tracer`]
 //! spans, [`persistence`]'s stores and [`request_resolver::persisted`], [`reactivity`]'s invalidation,
-//! [`SubscriptionRef`], which publishes its changes, [`PubSub`], [`cron`], and [`glob`],
-//! [`path_filter`], [`ignore_file`] and [`path`] for paths. Each subpath that needs more
-//! crates is a module behind a feature: `rpc`, `socket`, `http`, `http_api`, `process`, `sql`,
-//! `workflow`.
+//! [`SubscriptionRef`], which publishes its changes, [`PubSub`], [`Queue`], [`Deferred`],
+//! [`Latch`], [`cron`], and [`glob`], [`path_filter`], [`ignore_file`] and [`path`] for paths.
+//! Each subpath that needs more crates is a module behind a feature: `rpc`, `socket`, `http`,
+//! `http_api`, `process`, `sql`, `workflow`.
 
 // Macros name `::rsfx`, including inside this crate.
 extern crate self as rsfx;
@@ -34,6 +34,7 @@ pub mod clock;
 pub mod codegen;
 pub mod cron;
 mod defect;
+mod deferred;
 mod exit;
 mod fiber;
 pub mod fiber_handle;
@@ -43,12 +44,14 @@ pub mod file_system;
 pub mod glob;
 pub mod ignore_file;
 pub mod json;
+mod latch;
 mod partitioned_semaphore;
 pub mod path;
 pub mod path_filter;
 pub mod persistence;
 pub mod platform_error;
 mod pub_sub;
+mod queue;
 mod random;
 pub mod rc_map;
 pub mod reactivity;
@@ -160,6 +163,7 @@ pub trait HttpApiFeature {}
 
 pub use cause::{Cause, Reason};
 pub use defect::{Defect, die};
+pub use deferred::Deferred;
 pub use exit::{Exit, Never};
 pub use fiber::{
     Ensuring, Fiber, FiberId, InterruptHandle, Uninterruptible, ensuring, fiber_id, interrupt,
@@ -168,9 +172,11 @@ pub use fiber::{
 pub use fiber_handle::FiberHandle;
 pub use fiber_map::FiberMap;
 pub use fiber_set::FiberSet;
+pub use latch::Latch;
 pub use partitioned_semaphore::{PartitionedSemaphore, TakePartitioned};
 pub use platform_error::{PlatformError, SystemErrorTag};
 pub use pub_sub::{Capacity, PubSub, Subscription};
+pub use queue::{Queue, QueueStream};
 pub use rc_map::RcMap;
 pub use redacted::Redacted;
 pub use runtime::shutdown_signal;
