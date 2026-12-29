@@ -15,7 +15,8 @@ use std::task::{Context, Poll, Waker};
 /// never overtaken for good. Dropping a wait, or [`with_permits`](Self::with_permits), gives back
 /// what it holds.
 ///
-/// A key goes to the back of the line once it is served. Effect visits keys in the order they came
+/// A key goes to the back of the line once a request of it is served, or gives up with some of its
+/// permits. Effect visits keys in the order they came
 /// instead, where keys that keep leaving and coming back can postpone an older one forever.
 ///
 /// ```ignore
@@ -111,6 +112,17 @@ impl<K: Eq + Hash + Clone> State<K> {
         Some((key, partition))
     }
 
+    /// Ends the turn of the key at `place`.
+    fn move_to_back(&mut self, place: u64) {
+        let back = self.next_id();
+        if let Some(partition) = self.line.remove(&place) {
+            if let Some(place) = self.places.get_mut(&partition.key) {
+                *place = back;
+            }
+            self.line.insert(back, partition);
+        }
+    }
+
     /// Hands `permits` to those who wait, and keeps the rest free. Answers who has them all.
     fn release(&mut self, mut permits: usize, capacity: usize) -> Vec<Left<K>> {
         let mut served = Vec::new();
@@ -125,16 +137,11 @@ impl<K: Eq + Hash + Clone> State<K> {
                 break;
             }
             let waiter = waiter.remove();
+            let place = *first.key();
             let _partition = if first.get().waiters.is_empty() {
-                let place = *first.key();
                 self.leave_line(place)
             } else {
-                let partition = first.remove();
-                let back = self.next_id();
-                if let Some(place) = self.places.get_mut(&partition.key) {
-                    *place = back;
-                }
-                self.line.insert(back, partition);
+                self.move_to_back(place);
                 None
             };
             served.push(Left { waiter, _partition });
@@ -187,7 +194,10 @@ impl<K: Eq + Hash + Clone> PartitionedSemaphore<K> {
 
     /// `PartitionedSemaphore.release`: gives back `permits`, and answers how many are free.
     pub fn release(&self, permits: usize) -> usize {
-        let mut state = self.state();
+        self.release_locked(self.state(), permits)
+    }
+
+    fn release_locked(&self, mut state: MutexGuard<'_, State<K>>, permits: usize) -> usize {
         let served = state.release(permits, self.capacity);
         let available = state.available;
         drop(state);
@@ -288,10 +298,20 @@ impl<K: Eq + Hash + Clone> Future for TakePartitioned<'_, K> {
 impl<K: Eq + Hash + Clone> Drop for TakePartitioned<'_, K> {
     fn drop(&mut self) {
         if let TakeState::Waiting(id) = self.state {
-            let left = self.semaphore.state().remove(&self.key, id);
+            let mut state = self.semaphore.state();
+            let left = state.remove(&self.key, id);
             // Served but not polled since: it has them all.
             let missing = left.as_ref().map_or(0, |left| left.waiter.missing);
-            self.semaphore.release(self.permits - missing);
+            let held = self.permits - missing;
+            // What it was given was its key's turn. If the key kept its place, large requests that
+            // keep giving up would hand their permits to each other forever.
+            if missing > 0
+                && held > 0
+                && let Some(place) = state.places.get(&self.key).copied()
+            {
+                state.move_to_back(place);
+            }
+            self.semaphore.release_locked(state, held);
         }
     }
 }
@@ -478,6 +498,25 @@ mod tests {
         drop(takes);
         assert_eq!(semaphore.available(), 2);
         assert_eq!(semaphore.release(2), 4);
+    }
+
+    #[tokio::test]
+    async fn large_requests_that_give_up_do_not_starve_a_small_one() {
+        let semaphore = PartitionedSemaphore::new(3);
+        semaphore.take("job", 1).await;
+        let mut takes = waiting(&semaphore, &[("big", 3), ("small", 1), ("big", 3)]);
+        drop(takes.remove(0));
+        assert!(poll(&mut takes[0]).is_ready());
+        assert!(poll(&mut takes[1]).is_pending());
+    }
+
+    #[tokio::test]
+    async fn giving_up_before_any_permit_keeps_the_place_of_the_key() {
+        let semaphore = PartitionedSemaphore::new(1);
+        semaphore.take("job", 1).await;
+        let mut takes = waiting(&semaphore, &[("a", 1), ("b", 1), ("a", 1)]);
+        drop(takes.remove(0));
+        assert_eq!(order(&semaphore, takes, 2), [Some(1), Some(0)]);
     }
 
     #[tokio::test]
