@@ -36,8 +36,9 @@ const GROUP_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// runtime that outlives the process: it is what sees the exit.
 ///
 /// A kill ends the whole process group on Unix and the process tree on Windows, where what
-/// outlives the process itself is left running. Closing the scope warns, through `tracing`, about
-/// a process it may not end, such as one that became root.
+/// outlives the process itself is left running, and so is a process the tree starts while the kill
+/// is under way. Closing the scope warns, through `tracing`, about a process it may not end, such
+/// as one that became root.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TokioChildProcessSpawner;
 
