@@ -309,7 +309,7 @@ fn cron_step<Tz: TimeZone>(
 /// negative or no number is no delay, as in Effect.
 fn scale(duration: Duration, factor: f64) -> Duration {
     let seconds = duration.as_secs_f64() * factor;
-    // Not `seconds <= 0.0`, which a NaN would pass.
+    // A NaN fails this too, so it gives no delay.
     if seconds > 0.0 {
         Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
     } else {
