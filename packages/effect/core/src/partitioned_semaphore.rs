@@ -3,18 +3,20 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::hash::Hash;
-use std::ops::Bound::{Excluded, Unbounded};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
-/// Permits that keys share, as Effect's `PartitionedSemaphore`. While requests wait, each key gets
-/// a turn, so a key with a long queue cannot starve the others. Within a key, the first to ask is
+/// Permits that keys share, as Effect's `PartitionedSemaphore`. While requests wait, the keys take
+/// turns, so a key with a long queue cannot starve the others. Within a key, the first to ask is
 /// first.
 ///
 /// A waiting request keeps the permits it was given until it has all of them, so a large one is
 /// never overtaken for good. Dropping a wait, or [`with_permits`](Self::with_permits), gives back
 /// what it holds.
+///
+/// A key goes to the back of the line once it is served. Effect visits keys in the order they came
+/// instead, where keys that keep leaving and coming back can postpone an older one forever.
 ///
 /// ```ignore
 /// use rsfx::PartitionedSemaphore;
@@ -41,18 +43,17 @@ impl<K> Clone for PartitionedSemaphore<K> {
 /// waits, and a release goes to whoever waits.
 struct State<K> {
     available: usize,
-    /// The keys that wait, by when they began to.
-    partitions: BTreeMap<u64, Partition<K>>,
-    keys: HashMap<K, u64>,
-    /// The partition whose turn was last.
-    last_turn: u64,
-    /// The request that has some of its permits, which is served before the next turn.
-    partial: Option<Position>,
+    /// The keys that wait, by their place in line. The first request of the first key is served
+    /// until it has all its permits.
+    line: BTreeMap<u64, Partition<K>>,
+    /// Where each key is in `line`.
+    places: HashMap<K, u64>,
     next_id: u64,
 }
 
 struct Partition<K> {
     key: K,
+    /// By when they asked; never empty.
     waiters: BTreeMap<u64, Waiter>,
 }
 
@@ -62,10 +63,11 @@ struct Waiter {
     waker: Waker,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Position {
-    partition: u64,
-    waiter: u64,
+/// What left the queue. Dropped, and woken, only after the lock is released: a key or a waker may
+/// run code that uses the semaphore.
+struct Left<K> {
+    waiter: Waiter,
+    _partition: Option<(K, Partition<K>)>,
 }
 
 impl<K: Eq + Hash + Clone> State<K> {
@@ -74,80 +76,71 @@ impl<K: Eq + Hash + Clone> State<K> {
         self.next_id
     }
 
-    fn waiter(&mut self, at: Position) -> Option<&mut Waiter> {
-        let partition = self.partitions.get_mut(&at.partition)?;
-        partition.waiters.get_mut(&at.waiter)
-    }
-
-    fn enqueue(&mut self, key: K, waiter: Waiter) -> Position {
+    fn enqueue(&mut self, key: &K, waiter: Waiter) -> u64 {
         let id = self.next_id();
-        let partition = match self.keys.get(&key) {
-            Some(partition) => *partition,
-            None => {
-                self.keys.insert(key.clone(), id);
-                let waiters = BTreeMap::new();
-                self.partitions.insert(id, Partition { key, waiters });
-                id
-            }
-        };
-        let waiters = self.partitions.get_mut(&partition).map(|p| &mut p.waiters);
-        waiters.expect("a key's partition").insert(id, waiter);
-        Position {
-            partition,
-            waiter: id,
-        }
+        // Clones the key only to keep it: dropping a clone here would run its code under the lock.
+        let place = self.places.get(key).copied().unwrap_or_else(|| {
+            self.places.insert(key.clone(), id);
+            id
+        });
+        let partition = self.line.entry(place).or_insert_with(|| Partition {
+            key: key.clone(),
+            waiters: BTreeMap::new(),
+        });
+        partition.waiters.insert(id, waiter);
+        id
     }
 
-    fn remove(&mut self, at: Position) -> Option<Waiter> {
-        let partition = self.partitions.get_mut(&at.partition)?;
-        let waiter = partition.waiters.remove(&at.waiter)?;
-        if partition.waiters.is_empty()
-            && let Some(partition) = self.partitions.remove(&at.partition)
-        {
-            self.keys.remove(&partition.key);
-        }
-        if self.partial == Some(at) {
-            self.partial = None;
-        }
-        Some(waiter)
+    fn waiter(&mut self, key: &K, id: u64) -> Option<&mut Waiter> {
+        let place = self.places.get(key)?;
+        self.line.get_mut(place)?.waiters.get_mut(&id)
     }
 
-    /// The request to serve: the one already begun, or the first of the next partition.
-    fn next_turn(&mut self) -> Option<Position> {
-        if self.partial.is_some() {
-            return self.partial;
-        }
-        let after = (Excluded(self.last_turn), Unbounded);
-        let (id, partition) = self
-            .partitions
-            .range(after)
-            .next()
-            .or_else(|| self.partitions.first_key_value())?;
-        self.last_turn = *id;
-        Some(Position {
-            partition: *id,
-            waiter: *partition.waiters.first_key_value()?.0,
-        })
+    fn remove(&mut self, key: &K, id: u64) -> Option<Left<K>> {
+        let place = *self.places.get(key)?;
+        let partition = self.line.get_mut(&place)?;
+        let waiter = partition.waiters.remove(&id)?;
+        let emptied = partition.waiters.is_empty();
+        let _partition = emptied.then(|| self.leave_line(place)).flatten();
+        Some(Left { waiter, _partition })
     }
 
-    /// Hands `permits` to those who wait, and keeps the rest free. Answers whom to wake.
-    fn release(&mut self, mut permits: usize, capacity: usize) -> Vec<Waker> {
-        let mut woken = Vec::new();
+    fn leave_line(&mut self, place: u64) -> Option<(K, Partition<K>)> {
+        let partition = self.line.remove(&place)?;
+        let (key, _) = self.places.remove_entry(&partition.key)?;
+        Some((key, partition))
+    }
+
+    /// Hands `permits` to those who wait, and keeps the rest free. Answers who has them all.
+    fn release(&mut self, mut permits: usize, capacity: usize) -> Vec<Left<K>> {
+        let mut served = Vec::new();
         while permits > 0
-            && let Some(at) = self.next_turn()
-            && let Some(waiter) = self.waiter(at)
+            && let Some(mut first) = self.line.first_entry()
+            && let Some(mut waiter) = first.get_mut().waiters.first_entry()
         {
-            let granted = waiter.missing.min(permits);
-            waiter.missing -= granted;
+            let granted = waiter.get().missing.min(permits);
+            waiter.get_mut().missing -= granted;
             permits -= granted;
-            if waiter.missing > 0 {
-                self.partial = Some(at);
-            } else if let Some(waiter) = self.remove(at) {
-                woken.push(waiter.waker);
+            if waiter.get().missing > 0 {
+                break;
             }
+            let waiter = waiter.remove();
+            let _partition = if first.get().waiters.is_empty() {
+                let place = *first.key();
+                self.leave_line(place)
+            } else {
+                let partition = first.remove();
+                let back = self.next_id();
+                if let Some(place) = self.places.get_mut(&partition.key) {
+                    *place = back;
+                }
+                self.line.insert(back, partition);
+                None
+            };
+            served.push(Left { waiter, _partition });
         }
         self.available = self.available.saturating_add(permits).min(capacity);
-        woken
+        served
     }
 }
 
@@ -158,10 +151,8 @@ impl<K: Eq + Hash + Clone> PartitionedSemaphore<K> {
             capacity: permits,
             state: Arc::new(Mutex::new(State {
                 available: permits,
-                partitions: BTreeMap::new(),
-                keys: HashMap::new(),
-                last_turn: 0,
-                partial: None,
+                line: BTreeMap::new(),
+                places: HashMap::new(),
                 next_id: 0,
             })),
         }
@@ -188,19 +179,21 @@ impl<K: Eq + Hash + Clone> PartitionedSemaphore<K> {
     pub fn take(&self, key: K, permits: usize) -> TakePartitioned<'_, K> {
         TakePartitioned {
             semaphore: self,
+            key,
             permits,
-            state: TakeState::Asking(key),
+            state: TakeState::Asking,
         }
     }
 
     /// `PartitionedSemaphore.release`: gives back `permits`, and answers how many are free.
     pub fn release(&self, permits: usize) -> usize {
         let mut state = self.state();
-        let woken = state.release(permits, self.capacity);
+        let served = state.release(permits, self.capacity);
         let available = state.available;
-        // A waker may run code that asks this semaphore again.
         drop(state);
-        woken.into_iter().for_each(Waker::wake);
+        for left in served {
+            left.waiter.waker.wake();
+        }
         available
     }
 
@@ -243,13 +236,16 @@ impl<K: Eq + Hash + Clone> Drop for Held<'_, K> {
 /// The future of [`PartitionedSemaphore::take`].
 pub struct TakePartitioned<'a, K: Eq + Hash + Clone> {
     semaphore: &'a PartitionedSemaphore<K>,
+    key: K,
     permits: usize,
-    state: TakeState<K>,
+    state: TakeState,
 }
 
-enum TakeState<K> {
-    Asking(K),
-    Waiting(Position),
+#[derive(Clone, Copy)]
+enum TakeState {
+    Asking,
+    /// In the queue under this id, until it has every permit.
+    Waiting(u64),
     Done,
 }
 
@@ -260,47 +256,42 @@ impl<K: Eq + Hash + Clone> Future for TakePartitioned<'_, K> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let (semaphore, permits) = (self.semaphore, self.permits);
-        match std::mem::replace(&mut self.state, TakeState::Done) {
-            TakeState::Asking(key) if permits > semaphore.capacity => {
-                self.state = TakeState::Asking(key);
-                Poll::Pending
-            }
-            TakeState::Asking(key) => {
-                let mut state = semaphore.state();
-                let taken = state.available.min(permits);
+        let this = &mut *self;
+        // Declared before the lock, so what it replaces is dropped after it.
+        let mut waker = cx.waker().clone();
+        let mut state = this.semaphore.state();
+        match this.state {
+            TakeState::Asking if this.permits > this.semaphore.capacity => return Poll::Pending,
+            TakeState::Asking => {
+                let taken = state.available.min(this.permits);
                 state.available -= taken;
-                if taken == permits {
-                    return Poll::Ready(());
-                }
-                let waiter = Waiter {
-                    missing: permits - taken,
-                    waker: cx.waker().clone(),
-                };
-                let at = state.enqueue(key, waiter);
-                drop(state);
-                self.state = TakeState::Waiting(at);
-                Poll::Pending
-            }
-            TakeState::Waiting(at) => {
-                // A request leaves the queue once it has every permit.
-                if let Some(waiter) = semaphore.state().waiter(at) {
-                    waiter.waker.clone_from(cx.waker());
-                    self.state = TakeState::Waiting(at);
+                let missing = this.permits - taken;
+                if missing > 0 {
+                    let id = state.enqueue(&this.key, Waiter { missing, waker });
+                    this.state = TakeState::Waiting(id);
                     return Poll::Pending;
                 }
-                Poll::Ready(())
+            }
+            TakeState::Waiting(id) => {
+                if let Some(waiter) = state.waiter(&this.key, id) {
+                    std::mem::swap(&mut waiter.waker, &mut waker);
+                    return Poll::Pending;
+                }
             }
             TakeState::Done => panic!("`take` polled after it completed"),
         }
+        this.state = TakeState::Done;
+        Poll::Ready(())
     }
 }
 
 impl<K: Eq + Hash + Clone> Drop for TakePartitioned<'_, K> {
     fn drop(&mut self) {
-        if let TakeState::Waiting(at) = self.state {
-            let missing = self.semaphore.state().remove(at).map(|w| w.missing);
-            self.semaphore.release(self.permits - missing.unwrap_or(0));
+        if let TakeState::Waiting(id) = self.state {
+            let left = self.semaphore.state().remove(&self.key, id);
+            // Served but not polled since: it has them all.
+            let missing = left.as_ref().map_or(0, |left| left.waiter.missing);
+            self.semaphore.release(self.permits - missing);
         }
     }
 }
@@ -366,8 +357,87 @@ mod tests {
         assert!(poll(&mut takes[0]).is_ready());
         takes.extend(waiting(&semaphore, &[("c", 1)]));
         takes.remove(0);
-        // `b` and `c` go before the second turn of `a`.
-        assert_eq!(order(&semaphore, takes, 3), [Some(1), Some(2), Some(0)]);
+        // `a` was served, so it is behind `b`, but not behind `c`, which came after.
+        assert_eq!(order(&semaphore, takes, 3), [Some(1), Some(0), Some(2)]);
+    }
+
+    #[tokio::test]
+    async fn keys_that_keep_coming_back_do_not_starve_an_older_one() {
+        let semaphore = PartitionedSemaphore::new(1);
+        semaphore.take("holder", 1).await;
+        let mut old = waiting(&semaphore, &[("old", 1), ("old", 1)]);
+        let mut others = waiting(&semaphore, &[("x", 1), ("y", 1)]);
+        semaphore.release(1);
+        assert!(poll(&mut old.remove(0)).is_ready());
+        let mut turns = 0;
+        while poll(&mut old[0]).is_pending() {
+            turns += 1;
+            assert!(turns < 5, "`old` never got its second turn");
+            semaphore.release(1);
+            for (at, key) in ["x", "y"].into_iter().enumerate() {
+                if poll(&mut others[at]).is_ready() {
+                    others[at] = semaphore.take(key, 1);
+                    assert!(poll(&mut others[at]).is_pending());
+                }
+            }
+        }
+        assert_eq!(turns, 3);
+    }
+
+    #[tokio::test]
+    async fn keys_and_wakers_are_dropped_and_woken_outside_the_lock() {
+        type Shared = PartitionedSemaphore<Key>;
+        /// Uses the semaphore as it goes, which would deadlock under its lock.
+        #[derive(Clone)]
+        struct Key(&'static str, std::sync::Weak<Mutex<Option<Shared>>>);
+        impl Key {
+            fn touch(&self) {
+                if let Some(shared) = self.1.upgrade()
+                    && let Ok(shared) = shared.try_lock()
+                    && let Some(semaphore) = &*shared
+                {
+                    semaphore.available();
+                }
+            }
+        }
+        impl PartialEq for Key {
+            fn eq(&self, other: &Self) -> bool {
+                self.0 == other.0
+            }
+        }
+        impl Eq for Key {}
+        impl Hash for Key {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.0.hash(state);
+            }
+        }
+        impl Drop for Key {
+            fn drop(&mut self) {
+                self.touch();
+            }
+        }
+        impl std::task::Wake for Key {
+            fn wake(self: Arc<Self>) {
+                self.touch();
+            }
+        }
+
+        let semaphore = Shared::new(1);
+        let shared = Arc::new(Mutex::new(Some(semaphore.clone())));
+        let key = |name| Key(name, Arc::downgrade(&shared));
+        let mut takes: Vec<_> = ["held", "a", "a", "b"]
+            .map(|name| semaphore.take(key(name), 1))
+            .into();
+        for round in ["first", "second"] {
+            for take in takes.iter_mut().skip(usize::from(round == "second")) {
+                let waker = Waker::from(Arc::new(key(round)));
+                let _ = Pin::new(take).poll(&mut Context::from_waker(&waker));
+            }
+        }
+        semaphore.release(1);
+        drop(takes);
+        assert_eq!(semaphore.available(), 1);
+        shared.lock().unwrap().take();
     }
 
     #[tokio::test]
@@ -500,7 +570,7 @@ mod tests {
             task.await.unwrap();
         }
         let state = semaphore.state();
-        assert_eq!((state.available, state.keys.len()), (3, 0));
-        assert!(state.partitions.is_empty() && state.partial.is_none());
+        assert_eq!((state.available, state.places.len()), (3, 0));
+        assert!(state.line.is_empty());
     }
 }
