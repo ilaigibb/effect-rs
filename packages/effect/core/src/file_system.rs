@@ -349,7 +349,14 @@ fn open_file(path: &Path, options: OpenOptions) -> io::Result<fs::File> {
         if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_symlink()) {
             return Err(io::Error::from_raw_os_error(ERROR_STOPPED_ON_SYMLINK));
         }
-        std_options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        let file = std_options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        // A link that took the path's place since is open itself, not what it points to.
+        return match file.metadata()?.is_symlink() {
+            true => Err(io::Error::from_raw_os_error(ERROR_STOPPED_ON_SYMLINK)),
+            false => Ok(file),
+        };
     }
     std_options.open(path)
 }
@@ -368,15 +375,21 @@ fn random_name(length: usize) -> String {
     name
 }
 
+/// Makes directories only this user can open.
+fn private_directory() -> fs::DirBuilder {
+    #[allow(unused_mut, reason = "only unix has a mode to set")]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+}
+
 fn create_temp_directory(options: &TempOptions) -> io::Result<PathBuf> {
     let directory = match &options.directory {
         Some(directory) => directory.clone(),
         None => std::env::temp_dir(),
     };
-    #[allow(unused_mut, reason = "only unix has a mode to set")]
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let builder = private_directory();
     loop {
         let path = directory.join(format!("{}{}", options.prefix, random_name(6)));
         match builder.create(&path) {
@@ -388,18 +401,27 @@ fn create_temp_directory(options: &TempOptions) -> io::Result<PathBuf> {
 
 /// `fs.cp` with `recursive`, `verbatimSymlinks`, and `force` as `overwrite`.
 fn copy_all(from: &Path, to: &Path, options: CopyOptions) -> io::Result<()> {
-    // Copying onto itself would delete the source, and into itself would never end.
-    let source = fs::canonicalize(from);
-    if !fs::symlink_metadata(from)?.is_symlink() && real_target(to).starts_with(source?) {
-        return Err(io::Error::new(
-            ErrorKind::InvalidInput,
-            "cannot copy a path to itself or into itself",
-        ));
-    }
+    let is_directory = fs::symlink_metadata(from)?.is_dir();
+    let refuse_inside =
+        || match is_directory && real_target(to).starts_with(fs::canonicalize(from)?) {
+            true => Err(copied_onto_itself()),
+            false => Ok(()),
+        };
+    refuse_inside()?;
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
+        // `missing/../folder` only resolves once `missing` is there.
+        refuse_inside()?;
     }
     copy_tree(from, to, options)
+}
+
+/// Copying a file onto itself would delete it, and a directory into itself would never end.
+fn copied_onto_itself() -> io::Error {
+    io::Error::new(
+        ErrorKind::InvalidInput,
+        "cannot copy a path to itself or into itself",
+    )
 }
 
 /// Where `path` really is, resolving the part of it that exists.
@@ -418,14 +440,29 @@ fn real_target(path: &Path) -> PathBuf {
 
 fn copy_tree(from: &Path, to: &Path, options: CopyOptions) -> io::Result<()> {
     let metadata = fs::symlink_metadata(from)?;
+    let existing = fs::symlink_metadata(to).ok();
+    // Replacing a link leaves what it points to alone; anything else may be `from` by another name.
+    if let Some(existing) = &existing
+        && (metadata.is_dir() || !existing.is_symlink())
+        && let (Ok(source), Ok(target)) = (fs::canonicalize(from), fs::canonicalize(to))
+        && (target == source || metadata.is_dir() && target.starts_with(source))
+    {
+        return Err(copied_onto_itself());
+    }
     if metadata.is_dir() {
-        match fs::create_dir(to) {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists && to.is_dir() => {}
-            result => result?,
+        let is_new = existing.is_none();
+        if is_new {
+            private_directory().create(to)?;
+        } else if !to.is_dir() {
+            return Err(ErrorKind::NotADirectory.into());
         }
         for entry in fs::read_dir(from)? {
             let entry = entry?;
             copy_tree(&entry.path(), &to.join(entry.file_name()), options)?;
+        }
+        // Last, since the source may not let its owner write in it.
+        if is_new && cfg!(unix) {
+            fs::set_permissions(to, metadata.permissions())?;
         }
         return Ok(());
     }
@@ -433,7 +470,7 @@ fn copy_tree(from: &Path, to: &Path, options: CopyOptions) -> io::Result<()> {
         true => Some(fs::read_link(from)?),
         false => None,
     };
-    if fs::symlink_metadata(to).is_ok() {
+    if existing.is_some() {
         if !options.overwrite {
             return Ok(());
         }
@@ -444,10 +481,7 @@ fn copy_tree(from: &Path, to: &Path, options: CopyOptions) -> io::Result<()> {
     }
     fs::copy(from, to)?;
     if options.preserve_timestamps {
-        let times = fs::FileTimes::new()
-            .set_accessed(metadata.accessed()?)
-            .set_modified(metadata.modified()?);
-        set_file_times(to, times)?;
+        set_file_times(to, metadata.accessed()?, metadata.modified()?)?;
     }
     Ok(())
 }
@@ -468,17 +502,60 @@ fn make_symlink(target: &Path, path: &Path) -> io::Result<()> {
     }
 }
 
-fn set_file_times(path: &Path, times: fs::FileTimes) -> io::Result<()> {
-    let mut options = StdOpenOptions::new();
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS so directories open too.
-        options.access_mode(0x100).custom_flags(0x0200_0000);
+/// By path, since the owner of a file may change its times without being allowed to open it.
+#[cfg(unix)]
+fn set_file_times(path: &Path, atime: SystemTime, mtime: SystemTime) -> io::Result<()> {
+    let path = c_path(path)?;
+    let times = [timespec(atime)?, timespec(mtime)?];
+    // SAFETY: `path` is a C string and `times` two timespecs, and both outlive the call.
+    match unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), 0) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
-    #[cfg(not(windows))]
-    options.read(true);
-    options.open(path)?.set_times(times)
+}
+
+#[cfg(unix)]
+fn timespec(time: SystemTime) -> io::Result<libc::timespec> {
+    let (seconds, nanoseconds) = match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => (i64::try_from(after.as_secs()), after.subsec_nanos()),
+        // Nanoseconds count forward, so the seconds go one further back.
+        Err(before) => {
+            let before = before.duration();
+            let seconds = i64::try_from(before.as_secs()).map(|seconds| -seconds);
+            match before.subsec_nanos() {
+                0 => (seconds, 0),
+                nanoseconds => (
+                    seconds.map(|seconds| seconds - 1),
+                    1_000_000_000 - nanoseconds,
+                ),
+            }
+        }
+    };
+    let out_of_range = |_| io::Error::new(ErrorKind::InvalidInput, "the time is out of range");
+    // SAFETY: a timespec is plain numbers, and some targets give it private padding.
+    let mut timespec: libc::timespec = unsafe { std::mem::zeroed() };
+    timespec.tv_sec = seconds.map_err(out_of_range)? as _;
+    timespec.tv_nsec = nanoseconds as _;
+    Ok(timespec)
+}
+
+#[cfg(unix)]
+fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    Ok(std::ffi::CString::new(path.as_os_str().as_bytes())?)
+}
+
+#[cfg(windows)]
+fn set_file_times(path: &Path, atime: SystemTime, mtime: SystemTime) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+    /// Lets a directory open too.
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    StdOpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?
+        .set_times(fs::FileTimes::new().set_accessed(atime).set_modified(mtime))
 }
 
 /// Whether the caller may use `path`, or only whether it exists with [`access`].
@@ -486,8 +563,7 @@ pub async fn access_with(path: impl AsRef<Path>, options: AccessOptions) -> Resu
     on_path("access", path, move |path| {
         #[cfg(unix)]
         {
-            use std::os::unix::ffi::OsStrExt;
-            let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+            let path = c_path(path)?;
             let mut mode = libc::F_OK;
             if options.readable {
                 mode |= libc::R_OK;
@@ -620,46 +696,59 @@ pub async fn make_directory_with(
 
 /// A new empty directory only this user can open. Whoever asks removes it.
 pub async fn make_temp_directory(options: TempOptions) -> Result<PathBuf> {
-    temp_directory("makeTempDirectory", options).await
+    temp("makeTempDirectory", options, create_temp_directory).await
 }
 
 /// [`make_temp_directory`], removed when `scope` closes.
 pub async fn make_temp_directory_scoped(scope: &Scope, options: TempOptions) -> Result<PathBuf> {
-    let path = temp_directory("makeTempDirectoryScoped", options).await?;
-    remove_with_scope(scope, path.clone());
-    Ok(path)
-}
-
-/// A new empty file, in a temporary directory of its own. Whoever asks removes both.
-pub async fn make_temp_file(options: TempOptions) -> Result<PathBuf> {
-    temp_file("makeTempFile", options).await
-}
-
-/// [`make_temp_file`], removed with its directory when `scope` closes.
-pub async fn make_temp_file_scoped(scope: &Scope, options: TempOptions) -> Result<PathBuf> {
-    let path = temp_file("makeTempFileScoped", options).await?;
-    if let Some(directory) = path.parent() {
-        remove_with_scope(scope, directory.to_owned());
-    }
-    Ok(path)
-}
-
-async fn temp_directory(method: &'static str, options: TempOptions) -> Result<PathBuf> {
-    let directory = options.directory.clone().unwrap_or_default();
-    on_path(method, directory, move |_| create_temp_directory(&options)).await
-}
-
-async fn temp_file(method: &'static str, options: TempOptions) -> Result<PathBuf> {
-    let directory = options.directory.clone().unwrap_or_default();
-    on_path(method, directory, move |_| {
-        let name = format!("{}{}", random_name(12), options.suffix);
-        let path = create_temp_directory(&options)?.join(name);
-        fs::File::create(&path)?;
+    let scope = scope.clone();
+    temp("makeTempDirectoryScoped", options, move |options| {
+        let path = create_temp_directory(options)?;
+        remove_with_scope(&scope, path.clone());
         Ok(path)
     })
     .await
 }
 
+/// A new empty file, in a temporary directory of its own. Whoever asks removes both.
+pub async fn make_temp_file(options: TempOptions) -> Result<PathBuf> {
+    temp("makeTempFile", options, |options| {
+        let directory = create_temp_directory(options)?;
+        create_temp_file(&directory, options).inspect_err(|_| {
+            // The error that matters is why there is no file.
+            let _ = fs::remove_dir(&directory);
+        })
+    })
+    .await
+}
+
+/// [`make_temp_file`], removed with its directory when `scope` closes.
+pub async fn make_temp_file_scoped(scope: &Scope, options: TempOptions) -> Result<PathBuf> {
+    let scope = scope.clone();
+    temp("makeTempFileScoped", options, move |options| {
+        let directory = create_temp_directory(options)?;
+        remove_with_scope(&scope, directory.clone());
+        create_temp_file(&directory, options)
+    })
+    .await
+}
+
+fn create_temp_file(directory: &Path, options: &TempOptions) -> io::Result<PathBuf> {
+    let path = directory.join(format!("{}{}", random_name(12), options.suffix));
+    fs::File::create(&path)?;
+    Ok(path)
+}
+
+async fn temp(
+    method: &'static str,
+    options: TempOptions,
+    create: impl FnOnce(&TempOptions) -> io::Result<PathBuf> + Send + 'static,
+) -> Result<PathBuf> {
+    let directory = options.directory.clone().unwrap_or_default();
+    on_path(method, directory, move |_| create(&options)).await
+}
+
+/// Called where the directory is made, so a caller that stops waiting still leaves nothing behind.
 fn remove_with_scope(scope: &Scope, path: PathBuf) {
     scope.add_finalizer(async move {
         let options = RemoveOptions {
@@ -883,8 +972,7 @@ pub async fn truncate(path: impl AsRef<Path>, length: u64) -> Result<()> {
 pub async fn utimes(path: impl AsRef<Path>, atime: SystemTime, mtime: SystemTime) -> Result<()> {
     // Node's method name.
     on_path("utime", path, move |path| {
-        let times = fs::FileTimes::new().set_accessed(atime).set_modified(mtime);
-        set_file_times(path, times)
+        set_file_times(path, atime, mtime)
     })
     .await
 }
@@ -997,12 +1085,13 @@ impl OpenFile {
         }
     }
 
-    /// A buffer for a read of `size`, never longer than a file is.
+    /// A buffer for a read of `size`, not much longer than a file is. A length of 0 can be a lie,
+    /// as `/proc`'s is.
     fn buffer(&self, size: usize) -> io::Result<Vec<u8>> {
+        const AT_LEAST: u64 = 64 * 1024;
         let size = match self.file.metadata() {
-            // `/proc` files say 0.
-            Ok(metadata) if metadata.is_file() && metadata.len() > 0 => {
-                size.min(usize::try_from(metadata.len()).unwrap_or(usize::MAX))
+            Ok(metadata) if metadata.is_file() => {
+                size.min(usize::try_from(metadata.len().max(AT_LEAST)).unwrap_or(usize::MAX))
             }
             _ => size,
         };
@@ -1090,9 +1179,10 @@ impl File {
     /// Cuts the file, or fills it with zeros, to `length` bytes.
     pub async fn truncate(&self, length: u64) -> Result<()> {
         self.call("truncate", move |open| {
+            let mut cursor = open.cursor.lock().unwrap();
             open.file.set_len(length)?;
             if !open.appends
-                && let Cursor::At(position) = &mut *open.cursor.lock().unwrap()
+                && let Cursor::At(position) = &mut *cursor
             {
                 *position = length.min(*position);
             }

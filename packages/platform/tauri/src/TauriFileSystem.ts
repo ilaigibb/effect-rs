@@ -20,9 +20,14 @@ const toPlatformError = (failure: PlatformFailure): PlatformError.PlatformError 
         pathOrDescriptor: failure.pathOrDescriptor ?? undefined,
       });
 
+/** `method` names the call the app made, where one RPC serves two. */
 const native = <A, R>(
   effect: Effect.Effect<A, PlatformFailure | RpcClientError.RpcClientError, R>,
-) => Effect.mapError(dieOnTransport(effect), toPlatformError);
+  method?: "readAlloc" | "read" | "write" | "writeAll",
+) =>
+  Effect.mapError(dieOnTransport(effect), (failure) =>
+    toPlatformError(method === undefined ? failure : { ...failure, method }),
+  );
 
 const toInfo = (info: typeof FileInfo.Type): FileSystem.File.Info => ({
   type: info.type,
@@ -60,7 +65,7 @@ const makeFile = (
         }),
       );
     const at = explicit ?? position;
-    return native(client["FileSystem.read"]({ fd, position: at, size })).pipe(
+    return native(client["FileSystem.read"]({ fd, position: at, size }), method).pipe(
       Effect.tap((bytes) =>
         Effect.sync(() => {
           if (explicit === undefined) position = at + BigInt(bytes.length);
@@ -68,10 +73,10 @@ const makeFile = (
       ),
     );
   };
-  const writeOnce = (buffer: Uint8Array) =>
+  const writeOnce = (method: "write" | "writeAll", buffer: Uint8Array) =>
     Effect.suspend(() => {
       const at = append ? null : position;
-      return native(client["FileSystem.write"]({ fd, position: at, data: buffer })).pipe(
+      return native(client["FileSystem.write"]({ fd, position: at, data: buffer }), method).pipe(
         Effect.tap((written) =>
           Effect.sync(() => {
             if (at !== null) position = at + BigInt(written);
@@ -82,7 +87,7 @@ const makeFile = (
   const writeAll = (buffer: Uint8Array): Effect.Effect<void, PlatformError.PlatformError> =>
     buffer.length === 0
       ? Effect.void
-      : Effect.flatMap(writeOnce(buffer), (written) =>
+      : Effect.flatMap(writeOnce("writeAll", buffer), (written) =>
           written === 0
             ? Effect.fail(
                 PlatformError.systemError({
@@ -131,7 +136,7 @@ const makeFile = (
         const end = BigInt(length ?? 0);
         if (!append && position > end) position = end;
       }),
-    write: (buffer) => writeOnce(buffer),
+    write: (buffer) => writeOnce("write", buffer),
     writeAll,
   };
 };

@@ -3,7 +3,7 @@
 // Tauri app, and must see the same results and the same errors. The window's services must be
 // what Node's are, so code written for Node runs in the window unchanged.
 import { NodeFileSystem } from "@effect/platform-node";
-import { Cause, Effect, Exit, FileSystem, Layer, Option, type Scope, Stream } from "effect";
+import { Cause, Effect, Exit, FileSystem, Layer, Option, type PlatformError, type Scope, Stream } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -252,6 +252,16 @@ describe("FileSystem", () => {
         ];
         const appended = yield* fs.open(path, { flag: "a" });
         steps.push(yield* step(appended.write(new TextEncoder().encode("!"))));
+        // Not the whole error: each side numbers its own descriptors.
+        const method = (effect: Effect.Effect<unknown, PlatformError.PlatformError>) =>
+          step(Effect.map(Effect.flip(effect), (error) => error.reason.method));
+        const readable = yield* fs.open(path, { flag: "r" });
+        steps.push(
+          yield* method(appended.read(new Uint8Array(1))),
+          yield* method(appended.readAlloc(1)),
+          yield* method(readable.write(new Uint8Array(1))),
+          yield* method(readable.writeAll(new Uint8Array(1))),
+        );
         steps.push(yield* step(fs.readFileString(path)));
         steps.push(
           yield* step(

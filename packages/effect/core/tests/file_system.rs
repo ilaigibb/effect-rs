@@ -68,6 +68,9 @@ async fn a_copy_never_eats_its_source() {
         ..Default::default()
     };
     fs::copy_with(&file, &file, overwrite).await.unwrap_err();
+    fs::copy_with(&file, folder.join("missing/../tree/file"), overwrite)
+        .await
+        .unwrap_err();
     fs::copy(&tree, tree.join("inside")).await.unwrap_err();
     assert_eq!(fs::read_file_string(&file).await.unwrap(), "kept");
     assert_eq!(
@@ -142,6 +145,79 @@ async fn text_reads_as_a_text_decoder_reads_it() {
     let path = folder(&scope).await.join("file");
     fs::write_file(&path, *b"\xef\xbb\xbfa\xff").await.unwrap();
     assert_eq!(fs::read_file_string(&path).await.unwrap(), "a\u{fffd}");
+    scope.close().await;
+}
+
+#[tokio::test]
+async fn a_temporary_file_that_cannot_be_made_leaves_no_directory() {
+    let scope = Scope::new();
+    let folder = folder(&scope).await;
+    let options = TempOptions {
+        directory: Some(folder.clone()),
+        suffix: "x".repeat(300),
+        ..Default::default()
+    };
+    fs::make_temp_file(options).await.unwrap_err();
+    assert_eq!(
+        fs::read_directory(&folder).await.unwrap(),
+        [] as [PathBuf; 0]
+    );
+    scope.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_copy_keeps_modes_and_never_follows_a_link_back_to_its_source() {
+    let scope = Scope::new();
+    let folder = folder(&scope).await;
+    let (source, target) = (folder.join("source"), folder.join("target"));
+    fs::make_directory(&source).await.unwrap();
+    fs::make_directory(source.join("sub")).await.unwrap();
+    let file = source.join("sub/file");
+    fs::write_file_string(&file, "kept").await.unwrap();
+    fs::chmod(source.join("sub"), 0o500).await.unwrap();
+    fs::copy(&source, &target).await.unwrap();
+    assert_eq!(
+        fs::stat(target.join("sub")).await.unwrap().mode & 0o777,
+        0o500
+    );
+    fs::chmod(source.join("sub"), 0o700).await.unwrap();
+    fs::chmod(target.join("sub"), 0o700).await.unwrap();
+
+    let recursive = RemoveOptions {
+        recursive: true,
+        force: false,
+    };
+    fs::remove_with(target.join("sub"), recursive)
+        .await
+        .unwrap();
+    fs::symlink(source.join("sub"), target.join("sub"))
+        .await
+        .unwrap();
+    let overwrite = CopyOptions {
+        overwrite: true,
+        ..Default::default()
+    };
+    fs::copy_with(&source, &target, overwrite)
+        .await
+        .unwrap_err();
+    assert_eq!(fs::read_file_string(&file).await.unwrap(), "kept");
+    scope.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn times_can_be_set_on_a_file_its_owner_cannot_read() {
+    use std::time::{Duration, SystemTime};
+    let scope = Scope::new();
+    let path = folder(&scope).await.join("file");
+    fs::write_file_string(&path, "").await.unwrap();
+    fs::chmod(&path, 0o200).await.unwrap();
+    let before_1970 = SystemTime::UNIX_EPOCH - Duration::from_millis(1500);
+    fs::utimes(&path, SystemTime::UNIX_EPOCH, before_1970)
+        .await
+        .unwrap();
+    assert_eq!(fs::stat(&path).await.unwrap().mtime, Some(before_1970));
     scope.close().await;
 }
 
