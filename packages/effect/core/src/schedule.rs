@@ -21,6 +21,10 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, TimeZone, Utc};
+
+use crate::cron::Cron;
+
 type StepFn = Box<dyn FnMut(Duration) -> Option<Duration> + Send>;
 
 /// When to go again, and when to stop. Every `retry`, `repeat` or [`Step`] that uses one starts
@@ -134,6 +138,22 @@ impl Schedule {
     /// `Schedule.during`: repeats at once, until `duration` has passed.
     pub fn during(duration: Duration) -> Self {
         Self::forever().up_to_duration(duration)
+    }
+
+    /// `Schedule.cron`: waits until the next time that matches `cron`, by the wall clock. It stops
+    /// when none comes, where Effect dies.
+    ///
+    /// Matches that pass while a run goes on are skipped. [`Self::delay`] answers the wait from now
+    /// to the next match for every `n`.
+    pub fn cron<Tz>(cron: Cron<Tz>) -> Self
+    where
+        Tz: TimeZone + Send + Sync + 'static,
+    {
+        Self::from_step(move || {
+            let mut step = cron_step(cron.clone());
+            // Not the time a step is given: `delay` makes that one up.
+            move |_| step(crate::clock::monotonic(), crate::clock::now().into())
+        })
     }
 
     /// `Schedule.max`: repeats while both do, after the longer delay.
@@ -264,6 +284,24 @@ impl Schedule {
 impl fmt::Debug for Schedule {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Schedule(..)")
+    }
+}
+
+/// [`Schedule::cron`]'s step, given the monotonic and the wall clock.
+fn cron_step<Tz: TimeZone>(
+    cron: Cron<Tz>,
+) -> impl FnMut(Duration, DateTime<Utc>) -> Option<Duration> {
+    // The match last waited for, and when that wait ends.
+    let mut last: Option<(DateTime<Utc>, Duration)> = None;
+    move |monotonic, now| {
+        let mut next = cron.next(now)?;
+        // The clocks drift apart, so a long wait can end just before its match. It had its run.
+        if last.is_some_and(|(at, end)| at == next && monotonic >= end) {
+            next = cron.next(next)?;
+        }
+        let delay = (next - now).to_std().ok()?;
+        last = Some((next, monotonic.saturating_add(delay)));
+        Some(delay)
     }
 }
 
@@ -698,6 +736,113 @@ mod tests {
         assert!(delays.iter().all(|d| (ms(800)..=ms(1200)).contains(d)));
         assert!(delays.iter().any(|d| *d < ms(900)) && delays.iter().any(|d| *d > ms(1100)));
         assert_eq!(schedule.delay(200), None);
+    }
+
+    /// The first `n` times `cron` recurs from `from`, when runs take no time.
+    fn cron_times<Tz: TimeZone>(cron: &Cron<Tz>, from: &str, n: usize) -> Vec<String> {
+        let mut step = cron_step(cron.clone());
+        let start: DateTime<Utc> = from.parse().unwrap();
+        let mut elapsed = Duration::ZERO;
+        std::iter::from_fn(|| {
+            elapsed += step(elapsed, start + elapsed)?;
+            Some((start + elapsed).format("%F %T").to_string())
+        })
+        .take(n)
+        .collect()
+    }
+
+    #[test]
+    fn cron_recurs_on_its_matches() {
+        let times = |expression, n| {
+            let cron = Cron::parse(expression, Utc).unwrap();
+            cron_times(&cron, "2024-01-01T00:00:35Z", n)
+        };
+        assert_eq!(
+            times("*/2 * * * *", 3),
+            [
+                "2024-01-01 00:02:00",
+                "2024-01-01 00:04:00",
+                "2024-01-01 00:06:00"
+            ]
+        );
+        assert_eq!(
+            times("*/3 * * * * *", 3),
+            [
+                "2024-01-01 00:00:36",
+                "2024-01-01 00:00:39",
+                "2024-01-01 00:00:42"
+            ]
+        );
+        assert_eq!(
+            times("30 4 5,15 * WED", 6),
+            [
+                "2024-01-03 04:30:00",
+                "2024-01-05 04:30:00",
+                "2024-01-10 04:30:00",
+                "2024-01-15 04:30:00",
+                "2024-01-17 04:30:00",
+                "2024-01-24 04:30:00"
+            ]
+        );
+    }
+
+    #[test]
+    fn cron_honors_on_dst_overlap_across_a_fold() {
+        let cron = Cron::parse("*/5 * * * *", chrono_tz::Europe::Berlin).unwrap();
+        assert_eq!(
+            cron_times(&cron, "2026-10-25T00:55:00Z", 2),
+            ["2026-10-25 02:00:00", "2026-10-25 02:05:00"]
+        );
+        let both = cron.on_dst_overlap(crate::cron::DstOverlapPolicy::Both);
+        assert_eq!(
+            cron_times(&both, "2026-10-25T00:55:00Z", 2),
+            ["2026-10-25 01:00:00", "2026-10-25 01:05:00"]
+        );
+    }
+
+    #[test]
+    fn cron_runs_once_for_a_match_its_wait_ends_just_before() {
+        let mut step = cron_step(Cron::parse("0 4 * * *", Utc).unwrap());
+        let at = |time: &str| time.parse::<DateTime<Utc>>().unwrap();
+        let day = Duration::from_secs(24 * 3600);
+        assert_eq!(step(ms(0), at("2024-01-01T04:00:00Z")), Some(day));
+        // Asked before the wait is over, as beside a shorter schedule in `min`.
+        let early = step(ms(1000), at("2024-01-01T04:00:01Z"));
+        assert_eq!(early, Some(day - ms(1000)));
+        // The wall clock went a second slower than the monotonic one that day.
+        let after = step(day, at("2024-01-02T03:59:59Z"));
+        assert_eq!(after, Some(day + ms(1000)));
+        // A wall clock set back to before other matches does not stall it.
+        let back = step(day * 2 + ms(1000), at("2024-01-01T03:00:00Z"));
+        assert_eq!(back, Some(ms(3_600_000)));
+    }
+
+    #[test]
+    fn cron_stops_when_nothing_matches() {
+        let cron = Schedule::cron(Cron::parse("0 0 30 2 *", Utc).unwrap());
+        assert_eq!(cron.delay(0), None);
+        assert!(cron.to_step().next().is_none());
+    }
+
+    #[test]
+    fn delay_of_cron_is_the_wait_to_the_next_match() {
+        let schedule = Schedule::cron(Cron::parse("* * * * * *", Utc).unwrap()).up_to_times(3);
+        for n in 0..3 {
+            assert!(schedule.delay(n).unwrap() <= ms(1000));
+        }
+        assert_eq!(schedule.delay(3), None);
+    }
+
+    #[tokio::test]
+    async fn cron_waits_for_the_match_by_the_wall_clock() {
+        let every_second = Cron::parse("* * * * * *", Utc).unwrap();
+        let due = every_second.next(crate::clock::now()).unwrap();
+        let run = || std::future::ready(Ok::<_, ()>(()));
+        schedule(run, Schedule::cron(every_second).up_to_times(1))
+            .await
+            .unwrap();
+        // A little less for the two clocks' own rounding.
+        assert!(DateTime::<Utc>::from(crate::clock::now()) > due - ms(20));
     }
 
     #[tokio::test(start_paused = true)]

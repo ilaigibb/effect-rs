@@ -1181,6 +1181,12 @@ runtime that make cancel and tests behave as they do in Effect:
   programs share `jittered`, so they do not all come back at once. `rsfx::schedule` is `Effect.schedule`,
   which waits before the first run too and answers how many times it ran, and
   `rsfx::delay` is `Effect.delay`.
+- `rsfx::cron::Cron` is Effect's, in any `chrono::TimeZone`:
+  `Cron::parse("0 9 * * MON-FRI", chrono_tz::Europe::Berlin)?`, or `Cron::make`
+  from `Fields`. `next`, `prev` and `sequence` answer UTC times, and `next` is
+  `None` for a date that never comes. `on_dst_overlap` picks which run counts
+  when clocks move back and an hour comes twice. `Schedule::cron(cron)` waits
+  for each match: use it with `rsfx::schedule`, as `repeat` runs once at the start.
 - `Semaphore` is Effect's: `take`, `release`, `with_permits`. A dropped wait or
   `with_permits` gives back what it took.
 - `PartitionedSemaphore` is Effect's: permits that keys share, such as downloads
