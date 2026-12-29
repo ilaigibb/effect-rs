@@ -5,6 +5,12 @@ runtime that make cancel and tests behave as they do in Effect:
 
 - `Fiber::spawn` is `Effect.forkChild`: `interrupt` stops the fiber and waits
   for its cleanup, and `join` returns its `Exit`.
+- `FiberMap` is Effect's: background jobs by key. `run` replaces and interrupts
+  the key's fiber, or keeps it with `run_with` and `only_if_missing`; `remove`,
+  `clear` and `close` wait for cleanup. `FiberSet` has no keys and `FiberHandle`
+  holds one fiber. Dropping the last clone interrupts every fiber without
+  waiting. A fiber that holds a clone of its own map keeps the map alive, so end
+  that one with `close()` or tie it to a scope with `make(&scope)`.
 - `rsfx::clock` (`sleep`, `timeout`, `now`) is `Clock`. Outside a test it is
   tokio's; under `@rsfx/vitest` it follows the test's `TestClock`.
 - `SubscriptionRef` is Effect's: a value with `get`, `set`, `update` and
