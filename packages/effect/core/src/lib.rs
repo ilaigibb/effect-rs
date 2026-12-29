@@ -37,6 +37,7 @@ pub mod file_system;
 pub mod glob;
 pub mod ignore_file;
 pub mod json;
+mod partitioned_semaphore;
 pub mod path;
 pub mod path_filter;
 pub mod persistence;
@@ -155,6 +156,7 @@ pub use fiber::{
     Ensuring, Fiber, FiberId, InterruptHandle, Uninterruptible, ensuring, fiber_id, interrupt,
     new_fiber_id, uninterruptible,
 };
+pub use partitioned_semaphore::{PartitionedSemaphore, TakePartitioned};
 pub use platform_error::{PlatformError, SystemErrorTag};
 pub use pub_sub::{Capacity, PubSub, Subscription};
 pub use rc_map::RcMap;

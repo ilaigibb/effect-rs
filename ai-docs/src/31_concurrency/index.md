@@ -24,6 +24,8 @@ runtime that make cancel and tests behave as they do in Effect:
   `rsfx::delay` is `Effect.delay`.
 - `Semaphore` is Effect's: `take`, `release`, `with_permits`. A dropped wait or
   `with_permits` gives back what it took.
+- `PartitionedSemaphore` is Effect's: permits that keys share, such as downloads
+  by host. Waiting keys take turns, so a long queue on one cannot starve another.
 - `RcMap` is Effect's: `get` looks a key up once and shares the resource until
   the last scope holding it closes, then keeps it for its `idle_time_to_live`.
   `rsfx::scoped` is `Effect.scoped`, closing a new `Scope` however its work ends.
