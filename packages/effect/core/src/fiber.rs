@@ -37,6 +37,8 @@ struct Control {
     /// Set while the fiber drops its future after an interrupt or panic, so `ensuring` leaves its
     /// finalizer for the fiber to run instead of detaching it.
     interrupting: AtomicBool,
+    /// Set on a fiber that never runs, so `ensuring` drops its finalizer with the rest.
+    skipped: AtomicBool,
     uninterruptible: AtomicUsize,
     waker: Mutex<Option<Waker>>,
     finalizers: Mutex<Vec<Option<SpannedFinalizer>>>,
@@ -49,6 +51,7 @@ impl Control {
             interrupt_requested: AtomicBool::new(false),
             interruptor: Mutex::new(None),
             interrupting: AtomicBool::new(false),
+            skipped: AtomicBool::new(false),
             uninterruptible: AtomicUsize::new(0),
             waker: Mutex::new(None),
             finalizers: Mutex::new(Vec::new()),
@@ -56,9 +59,12 @@ impl Control {
     }
 
     fn request_interrupt(&self, by: Option<FiberId>) {
+        // Locked before the flag is set: a fiber that sees the flag reads who asked.
+        let mut interruptor = self.interruptor.lock().unwrap();
         if !self.interrupt_requested.swap(true, Ordering::AcqRel) {
-            *self.interruptor.lock().unwrap() = by;
+            *interruptor = by;
         }
+        drop(interruptor);
         self.wake();
     }
 
@@ -137,6 +143,19 @@ pub struct InterruptHandle {
 }
 
 impl InterruptHandle {
+    /// The handle of a fiber [`Fiber::spawn_as`] has yet to start.
+    pub(crate) fn new() -> Self {
+        Self {
+            control: Control::new(),
+        }
+    }
+
+    /// Makes a fiber yet to start end interrupted by `by`, running nothing, not even finalizers.
+    pub(crate) fn skip(&self, by: FiberId) {
+        self.control.skipped.store(true, Ordering::Release);
+        self.control.request_interrupt(Some(by));
+    }
+
     pub fn id(&self) -> FiberId {
         self.control.id
     }
@@ -163,8 +182,21 @@ where
     where
         F: Future<Output = Result<A, E>> + Send + 'static,
     {
-        let control = Control::new();
-        let run = run(Arc::clone(&control), future);
+        Self::spawn_as(InterruptHandle::new(), future, |_| {})
+    }
+
+    /// Starts the fiber of `handle`. `on_exit` sees its exit after the finalizers and before `join`
+    /// does; a runtime shutting down drops it uncalled.
+    pub(crate) fn spawn_as<F>(
+        handle: InterruptHandle,
+        future: F,
+        on_exit: impl FnOnce(&Exit<A, E>) + Send + 'static,
+    ) -> Self
+    where
+        F: Future<Output = Result<A, E>> + Send + 'static,
+    {
+        let control = handle.control;
+        let run = run(Arc::clone(&control), future, on_exit);
         #[cfg(feature = "testing")]
         let run = crate::testing::track(run);
         let task = crate::tracer::spawn(&tokio::runtime::Handle::current(), run);
@@ -204,7 +236,11 @@ enum Outcome<T> {
     Interrupted,
 }
 
-async fn run<A, E, F>(control: Arc<Control>, future: F) -> Exit<A, E>
+async fn run<A, E, F>(
+    control: Arc<Control>,
+    future: F,
+    on_exit: impl FnOnce(&Exit<A, E>),
+) -> Exit<A, E>
 where
     F: Future<Output = Result<A, E>> + Send + 'static,
 {
@@ -239,6 +275,7 @@ where
             };
         }
     }
+    on_exit(&exit);
     exit
 }
 
@@ -383,7 +420,15 @@ pin_project_lite::pin_project! {
         fn drop(this: Pin<&mut Self>) {
             let this = this.project();
             let leftover = match std::mem::replace(this.finalizer, Finalizer::Done) {
-                Finalizer::Pending(finalizer) => Some(finalizer),
+                Finalizer::Pending(finalizer) => match current() {
+                    Some(control) if control.skipped.load(Ordering::Acquire) => None,
+                    // Interrupted before it was first polled: the fiber still waits for it.
+                    Some(control) if control.interrupting.load(Ordering::Acquire) => {
+                        control.push_finalizer(finalizer);
+                        None
+                    }
+                    _ => Some(finalizer),
+                },
                 Finalizer::Registered(control, _) if control.interrupting.load(Ordering::Acquire) => None,
                 Finalizer::Registered(control, slot) => control.take_finalizer(slot),
                 Finalizer::Done => None,
@@ -440,5 +485,32 @@ impl<F: Future> Future for Ensuring<F> {
             }
         }
         Poll::Ready(this.output.take().expect("polled after completion"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn an_interrupt_shows_only_once_its_interruptor_is_known() {
+        let control = Control::new();
+        let interruptor = control.interruptor.lock().unwrap();
+        let interrupting = std::thread::spawn({
+            let control = Arc::clone(&control);
+            move || control.request_interrupt(Some(7))
+        });
+        // The interrupter cannot name itself while the lock is held here.
+        let deadline = Instant::now() + Duration::from_millis(100);
+        while Instant::now() < deadline {
+            assert!(!control.should_stop(), "stopped by nobody");
+            std::thread::yield_now();
+        }
+        drop(interruptor);
+        interrupting.join().unwrap();
+        assert!(control.should_stop());
+        assert_eq!(*control.interruptor.lock().unwrap(), Some(7));
     }
 }

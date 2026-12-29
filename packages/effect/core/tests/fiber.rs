@@ -53,6 +53,21 @@ async fn interrupt_waits_for_the_ensuring_finalizer() {
 }
 
 #[tokio::test]
+async fn interrupting_a_fiber_that_has_not_started_waits_for_its_finalizers() {
+    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let push = |entry: &'static str| {
+        let order = order.clone();
+        async move {
+            tokio::task::yield_now().await;
+            order.lock().unwrap().push(entry)
+        }
+    };
+    let fiber = Fiber::spawn(ensuring(ensuring(never(), push("inner")), push("outer")));
+    fiber.interrupt().await;
+    assert_eq!(*order.lock().unwrap(), ["inner", "outer"]);
+}
+
+#[tokio::test]
 async fn finalizers_run_last_first_and_once_on_success() {
     let order = Arc::new(std::sync::Mutex::new(Vec::new()));
     let push = |entry: &'static str| {

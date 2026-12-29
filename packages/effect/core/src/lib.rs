@@ -3,6 +3,7 @@
 //!
 //! Mirrors the `effect` package. The root holds [`Exit`] and [`Cause`] with Effect's wire
 //! encoding, [`Redacted`], [`Scope`], fibers that wait for their cleanup when interrupted,
+//! [`FiberMap`], [`FiberSet`] and [`FiberHandle`], which own them,
 //! [`schema`] with Effect's JSON rules, [`json`] written as JavaScript writes it, and [`tracer`]
 //! spans, [`persistence`]'s stores and [`request_resolver::persisted`], [`reactivity`]'s invalidation,
 //! [`SubscriptionRef`], which publishes its changes, [`PubSub`], and [`glob`], [`path_filter`],
@@ -33,6 +34,9 @@ pub mod codegen;
 mod defect;
 mod exit;
 mod fiber;
+pub mod fiber_handle;
+pub mod fiber_map;
+pub mod fiber_set;
 pub mod file_system;
 pub mod glob;
 pub mod ignore_file;
@@ -159,6 +163,9 @@ pub use fiber::{
     Ensuring, Fiber, FiberId, InterruptHandle, Uninterruptible, ensuring, fiber_id, interrupt,
     new_fiber_id, uninterruptible,
 };
+pub use fiber_handle::FiberHandle;
+pub use fiber_map::FiberMap;
+pub use fiber_set::FiberSet;
 pub use partitioned_semaphore::{PartitionedSemaphore, TakePartitioned};
 pub use platform_error::{PlatformError, SystemErrorTag};
 pub use pub_sub::{Capacity, PubSub, Subscription};
