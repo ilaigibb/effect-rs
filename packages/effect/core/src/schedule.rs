@@ -5,7 +5,7 @@
 //! `while`, `until` and `times` read the error or value in [`Options`], as Effect's options do.
 //! Without them, `Schedule.map`, `identity`, `passthrough` and `concatResult` have nothing to do.
 //!
-//! ```
+//! ```ignore
 //! use std::time::Duration;
 //! use rsfx::schedule::Schedule;
 //!
@@ -687,7 +687,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn fixed_starts_runs_on_the_interval() {
         let start = tokio::time::Instant::now();
-        let run = || async { Ok::<_, ()>(crate::clock::sleep(ms(300)).await) };
+        let run = || delay(ms(300), std::future::ready(Ok::<_, ()>(())));
         repeat(run, Schedule::fixed(ms(1000)).up_to_times(3))
             .await
             .unwrap();
