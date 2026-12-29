@@ -13,7 +13,7 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 
 use rsfx::persistence::RateLimiter;
-use rsfx::schedule::Schedule;
+use rsfx::schedule::{Schedule, Step};
 use rsfx::tracer::{self, Span};
 
 use crate::http::http_trace_context;
@@ -232,25 +232,21 @@ async fn retry_transient(
     request: Request<Body>,
 ) -> Result<Response<Body>, BoxError> {
     let mut request = request;
-    let mut errors = 0;
-    let mut responses = 0;
+    let mut errors = options.schedule.to_step();
+    let mut responses = options.schedule.to_step();
     loop {
         let (sent, again) = replayable(request);
         let delay = match client.execute(sent).await {
             Ok(response) if is_transient_response(response.status()) => {
-                match next_delay(options, responses, response.headers()) {
-                    Some(delay) if again.is_some() => {
-                        responses += 1;
-                        delay
-                    }
+                match next_delay(options, &mut responses, response.headers()) {
+                    Some(delay) if again.is_some() => delay,
                     _ => return Ok(response),
                 }
             }
             Ok(response) => return Ok(response),
-            Err(error) => match next_delay(options, errors, &HeaderMap::new()) {
+            Err(error) => match next_delay(options, &mut errors, &HeaderMap::new()) {
                 Some(delay) if again.is_some() => {
-                    errors += 1;
-                    responses = 0;
+                    responses = options.schedule.to_step();
                     delay
                 }
                 _ => return Err(error),
@@ -261,11 +257,12 @@ async fn retry_transient(
     }
 }
 
-fn next_delay(options: &RetryTransient, attempt: u32, headers: &HeaderMap) -> Option<Duration> {
-    if options.times.is_some_and(|times| attempt >= times) {
+fn next_delay(options: &RetryTransient, step: &mut Step, headers: &HeaderMap) -> Option<Duration> {
+    let meta = step.next()?;
+    if options.times.is_some_and(|times| meta.attempt > times) {
         return None;
     }
-    let delay = options.schedule.delay(attempt)?;
+    let delay = meta.duration;
     Some(retry_after(headers).map_or(delay, |retry_after| delay.max(retry_after)))
 }
 

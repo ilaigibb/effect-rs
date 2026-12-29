@@ -17,7 +17,6 @@ use std::fs::{self, OpenOptions as StdOpenOptions};
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::SystemTime;
@@ -27,7 +26,7 @@ use futures_core::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
 use crate::platform_error::Reason;
-use crate::{PlatformError, Scope, SystemErrorTag};
+use crate::{PlatformError, Scope, SystemErrorTag, random};
 
 pub type Result<A> = std::result::Result<A, PlatformError>;
 
@@ -367,20 +366,6 @@ fn open_file(path: &Path, options: OpenOptions) -> io::Result<fs::File> {
     std_options.open(path)
 }
 
-/// A name no other temporary file has, as Node's `mkdtemp` makes six characters.
-fn random_name(length: usize) -> String {
-    use std::hash::{BuildHasher, Hasher};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let mut name = String::with_capacity(length);
-    while name.len() < length {
-        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-        hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-        name.push_str(&format!("{:016x}", hasher.finish()));
-    }
-    name.truncate(length);
-    name
-}
-
 /// Makes directories that on unix only this user can open.
 fn private_directory() -> fs::DirBuilder {
     #[allow(unused_mut, reason = "only unix has a mode to set")]
@@ -397,7 +382,7 @@ fn create_temp_directory(options: &TempOptions) -> io::Result<PathBuf> {
     };
     let builder = private_directory();
     loop {
-        let path = directory.join(format!("{}{}", options.prefix, random_name(6)));
+        let path = directory.join(format!("{}{}", options.prefix, random::hex(6)));
         match builder.create(&path) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             result => return result.map(|()| path),
@@ -789,7 +774,7 @@ pub async fn make_temp_file_scoped(scope: &Scope, options: TempOptions) -> Resul
 }
 
 fn create_temp_file(directory: &Path, options: &TempOptions) -> io::Result<PathBuf> {
-    let path = directory.join(format!("{}{}", random_name(12), options.suffix));
+    let path = directory.join(format!("{}{}", random::hex(12), options.suffix));
     fs::File::create(&path)?;
     Ok(path)
 }

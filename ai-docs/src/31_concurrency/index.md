@@ -16,10 +16,15 @@ runtime that make cancel and tests behave as they do in Effect:
   `take_up_to` and `take_between`; as a `Stream` it ends when the PubSub shuts
   down. A take on a shut down PubSub interrupts its fiber.
 - `rsfx::retry` and `rsfx::repeat` are `Effect.retry` and `Effect.repeat`,
-  with `retry_or_else` and `repeat_or_else`. They take a `Schedule` (`spaced`,
-  `exponential`, `recurs`, combined with `min` and `max`) or `schedule::Options`
-  (`schedule`, `times`, `r#while`, `until`). A schedule here has no input or
-  output: `repeat` answers the last value. `rsfx::schedule` is `Effect.schedule`,
+  with `retry_or_else` and `repeat_or_else`. They take a `Schedule` or
+  `schedule::Options` (`schedule`, `times`, `r#while`, `until`). Schedules are
+  Effect's: `spaced`, `fixed`, `windowed`, `exponential`, `fibonacci`, `recurs`
+  and `during`, combined with `min`, `max` and `concat`, and changed with
+  `jittered`, `up_to_times`, `up_to_duration`, `modify_delay` and `r#while`. A
+  schedule here has no input or output: `repeat` answers the last value.
+  `Schedule::to_step` steps one by hand. `Schedule::delay(n)` answers one delay
+  by its count, for a retry whose count is stored. Give backoff that many
+  programs share `jittered`, so they do not all come back at once. `rsfx::schedule` is `Effect.schedule`,
   which waits before the first run too and answers how many times it ran, and
   `rsfx::delay` is `Effect.delay`.
 - `Semaphore` is Effect's: `take`, `release`, `with_permits`. A dropped wait or
