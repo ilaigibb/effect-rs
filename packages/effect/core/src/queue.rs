@@ -28,8 +28,9 @@ use crate::{Cause, Exit, Never};
 /// there it waits forever.
 ///
 /// Clones share one queue, for producers and consumers alike. Dropping a wait is always safe: a
-/// take has taken nothing, and an offer withdraws the messages not yet let in. A take woken for messages holds them back from
-/// later takes until it is polled or dropped; a [`stream`](Self::stream) holds back none.
+/// take has taken nothing, and an offer withdraws the messages not yet let in. A take woken for
+/// messages holds them back from later takes until it is polled or dropped; a
+/// [`stream`](Self::stream) holds back none.
 ///
 /// ```ignore
 /// use rsfx::{Fiber, Never, Queue};

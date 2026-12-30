@@ -61,9 +61,13 @@ impl Latch {
     /// or released since this first ran.
     pub async fn wait(&self) {
         let mut state = self.0.subscribe();
-        let since = state.borrow().releases;
+        // tokio may answer `Pending` before it looks, and the latch may close until it does.
+        let (was_open, since) = {
+            let state = state.borrow();
+            (state.open, state.releases)
+        };
         let _ = state
-            .wait_for(|state| state.open || state.releases != since)
+            .wait_for(|state| was_open || state.open || state.releases != since)
             .await;
     }
 
@@ -124,6 +128,20 @@ mod tests {
         assert!(poll(after.as_mut()).is_pending());
         assert!(poll(before).is_ready());
         assert!(poll(after).is_pending());
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_first_ran_on_an_open_latch_ends_once_it_closed() {
+        let latch = Latch::new(true);
+        while tokio::task::coop::has_budget_remaining() {
+            assert!(poll(pin!(latch.wait())).is_ready());
+        }
+        let mut wait = pin!(latch.wait());
+        assert!(poll(wait.as_mut()).is_pending());
+        latch.close();
+        tokio::time::timeout(Duration::from_secs(5), wait)
+            .await
+            .expect("the latch was open");
     }
 
     #[test]

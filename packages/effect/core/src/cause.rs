@@ -117,6 +117,6 @@ pub(crate) async fn fail_cause<A, E>(cause: Cause<E>) -> Result<A, E> {
     match cause.squash() {
         Reason::Fail { error } => Err(error),
         Reason::Die { defect } => crate::die(defect),
-        Reason::Interrupt { .. } => match crate::interrupt().await {},
+        Reason::Interrupt { fiber_id } => match crate::fiber::interrupt_as(fiber_id).await {},
     }
 }

@@ -212,7 +212,7 @@ mod tests {
         assert!(!deferred.interrupt());
         assert_eq!(deferred.exit().await, Exit::interrupt(Some(7)));
         for waiter in waiters {
-            assert!(interrupted(&waiter.join().await));
+            assert_eq!(waiter.join().await, Exit::interrupt(Some(7)));
         }
     }
 

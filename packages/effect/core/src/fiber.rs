@@ -165,8 +165,13 @@ pub(crate) async fn on_exit<A, E>(
 /// cleanup and ends with an interrupt. Outside a fiber, nothing can stop the caller, so it waits
 /// forever.
 pub async fn interrupt() -> crate::Never {
+    interrupt_as(fiber_id()).await
+}
+
+/// [`interrupt`], naming the fiber that asked.
+pub(crate) async fn interrupt_as(by: Option<FiberId>) -> crate::Never {
     if let Some(control) = current() {
-        control.request_interrupt(Some(control.id));
+        control.request_interrupt(by);
     }
     std::future::pending().await
 }
