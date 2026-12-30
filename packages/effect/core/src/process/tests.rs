@@ -21,7 +21,7 @@ fn script(unix: &str, windows: &str) -> Command {
 
 /// A shell whose own child holds its stdout, for longer than any test waits.
 fn long_running() -> Command {
-    script("sleep 60; true", "ping -n 60 127.0.0.1")
+    script("echo started; sleep 60; true", "ping -n 60 127.0.0.1")
 }
 
 /// Waits until nothing holds the pipe, which shows the whole tree is gone.
@@ -156,6 +156,9 @@ async fn spawn_errors_are_typed_and_hide_secrets() {
 async fn closing_the_scope_kills_the_process_and_what_it_started() {
     let scope = Scope::new();
     let mut handle = SPAWNER.spawn(&long_running(), &scope).await.unwrap();
+    // On Windows its child runs once it says something. `taskkill` misses one that starts while it
+    // kills.
+    handle.stdout.as_mut().unwrap().read_u8().await.unwrap();
     assert!(handle.is_running().await.unwrap());
 
     scope.close().await;
@@ -172,10 +175,11 @@ async fn closing_the_scope_kills_the_process_and_what_it_started() {
 
 #[tokio::test]
 async fn detached_and_unrefed_processes_outlive_their_scope() {
-    for (command, unref) in [
-        (long_running().detached(true), false),
-        (long_running(), true),
-    ] {
+    let process = match cfg!(windows) {
+        true => Command::make("ping", ["-n", "60", "127.0.0.1"]),
+        false => Command::make("sleep", ["60"]),
+    };
+    for (command, unref) in [(process.clone().detached(true), false), (process, true)] {
         let scope = Scope::new();
         let mut handle = SPAWNER.spawn(&command, &scope).await.unwrap();
         if unref {
