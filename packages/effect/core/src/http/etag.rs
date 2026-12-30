@@ -2,7 +2,8 @@
 //! in.
 
 use std::fmt;
-use std::time::UNIX_EPOCH;
+
+use chrono::{DateTime, Utc};
 
 use crate::file_system::FileInfo;
 
@@ -70,14 +71,9 @@ impl Etag {
 }
 
 fn of_file(file: &FileInfo) -> String {
-    let modified = file
-        .mtime
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok());
-    format!(
-        "{:x}-{:x}",
-        file.size,
-        modified.map_or(0, |time| time.as_millis())
-    )
+    let modified = file.mtime.map(DateTime::<Utc>::from);
+    let modified = modified.map_or(0, |time| time.timestamp_millis());
+    format!("{:x}-{modified:x}", file.size)
 }
 
 /// The tags of a header's list, and whether each is weak. Tags may hold commas, so it is read
@@ -104,7 +100,41 @@ fn tags(header: &str) -> Option<Vec<(bool, &str)>> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, SystemTime};
+
     use super::*;
+    use crate::file_system::FileType;
+
+    #[test]
+    fn a_new_time_is_a_new_version_before_1970_too() {
+        let at = |mtime| {
+            Etag::weak(&FileInfo {
+                kind: FileType::File,
+                mtime,
+                atime: None,
+                birthtime: None,
+                dev: 0,
+                ino: None,
+                mode: 0,
+                nlink: None,
+                uid: None,
+                gid: None,
+                rdev: None,
+                size: 26,
+                blksize: None,
+                blocks: None,
+            })
+        };
+        let epoch = SystemTime::UNIX_EPOCH;
+        let before = |seconds| at(Some(epoch - Duration::from_secs(seconds)));
+        assert_eq!(at(None).to_string(), "W/\"1a-0\"");
+        assert_eq!(
+            at(Some(epoch + Duration::from_millis(255))).to_string(),
+            "W/\"1a-ff\""
+        );
+        assert_ne!(before(1), before(2));
+        assert_ne!(before(1), at(None));
+    }
 
     #[test]
     fn compares_as_the_rfc_says() {

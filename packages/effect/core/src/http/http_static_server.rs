@@ -14,7 +14,7 @@ use std::task::{Context, Poll, ready};
 use std::time::SystemTime;
 
 use bytes::Bytes;
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, Utc};
 use futures_core::Stream;
 use futures_core::future::BoxFuture;
 use http::header::{
@@ -28,6 +28,7 @@ use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use crate::file_system::{self as fs, File, FileInfo, FileType};
 use crate::http::etag::Etag;
 use crate::http::find_my_way::percent_decode;
+use crate::http::headers::parse_http_date;
 use crate::http::{Body, Handler, empty_response, mime};
 use crate::path::resolve_within;
 use crate::{PlatformError, SystemErrorTag};
@@ -38,7 +39,9 @@ const CHUNK_SIZE: u64 = 64 * 1024;
 /// Serves what is inside a directory to `GET` and `HEAD`, and 404 for everything else.
 ///
 /// Nothing outside is served: not by a `..`, a drive, a share or another name Windows gives a
-/// file, nor through a link that leads out. Everything inside is, dot files too.
+/// file, nor through a link that leads out. Everything inside is, dot files too. A route in front
+/// does not guard a folder inside, since `/x/../private/a` is a way around it: give private files
+/// a folder of their own.
 ///
 /// A file goes out with a weak [`Etag`], `Last-Modified` and `Accept-Ranges`, and a request may
 /// ask for one range of it. A directory answers with its index, or with a redirect to itself when
@@ -80,7 +83,7 @@ impl HttpStaticServer {
 
     /// The path of the root's own URL, such as `/files` when the route is `/files/*`.
     pub fn prefix(mut self, prefix: &str) -> Self {
-        self.prefix = prefix.trim_end_matches('/').to_owned();
+        self.prefix = prefix.to_owned();
         self
     }
 
@@ -96,24 +99,32 @@ impl HttpStaticServer {
             return not_found();
         }
         let url_path = request.uri.path();
-        let Some(path) = url_path
-            .strip_prefix(self.prefix.as_str())
-            .filter(|path| path.is_empty() || path.starts_with('/'))
-            .and_then(|path| self.file_path(path))
-        else {
+        let Some(name) = self.below_prefix(url_path).and_then(percent_decode) else {
             return not_found();
         };
-        let info = match self.inside(&path).await {
-            Ok(Some((_, info))) => info,
-            Ok(None) => return not_found(),
-            Err(error) if is_missing(&error) => {
-                let page = self.spa && path.extension().is_none() && accepts_html(&request.headers);
-                return match &self.index {
-                    Some(index) if page => self.serve(request, &self.root.join(index)).await,
-                    _ => not_found(),
-                };
+        // Every leading separator belongs to the URL: `//host/x` is not a share.
+        let name = name.trim_start_matches(std::path::is_separator);
+        let found = if has_alias(name) {
+            None
+        } else {
+            let Some(path) = self.file_path(name) else {
+                return not_found();
+            };
+            match self.inside(&path).await {
+                Ok(Some((_, info))) => Some((path, info)),
+                Ok(None) => return not_found(),
+                Err(error) if is_missing(&error) => None,
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
+        };
+        let Some((path, info)) = found else {
+            let is_page = self.spa && Path::new(name).extension().is_none();
+            return match &self.index {
+                Some(index) if is_page && accepts_html(&request.headers) => {
+                    self.serve(request, &self.root.join(index)).await
+                }
+                _ => not_found(),
+            };
         };
         match (info.kind, &self.index) {
             (FileType::File, _) => self.serve(request, &path).await,
@@ -125,18 +136,28 @@ impl HttpStaticServer {
         }
     }
 
-    /// The path a URL names below the root, by its text alone.
-    fn file_path(&self, url_path: &str) -> Option<PathBuf> {
-        let path = percent_decode(url_path)?;
-        let is_separator = |c: char| std::path::is_separator(c);
-        let names_itself = path
-            .split(is_separator)
-            .all(|name| name.is_empty() || name == "." || name == ".." || !is_alias(name));
-        if path.contains('\0') || !names_itself {
+    /// What is left of a URL's path without the prefix, which is compared as `HttpRouter` does:
+    /// segment by segment, decoded and without case.
+    fn below_prefix<'a>(&self, url_path: &'a str) -> Option<&'a str> {
+        let read = |segment: &str| Some(percent_decode(segment)?.to_lowercase());
+        let mut rest = url_path;
+        for expected in self.prefix.split('/').filter(|segment| !segment.is_empty()) {
+            let path = rest.trim_start_matches('/');
+            let (segment, after) = path.split_at(path.find('/').unwrap_or(path.len()));
+            if read(segment)? != read(expected)? {
+                return None;
+            }
+            rest = after;
+        }
+        Some(rest)
+    }
+
+    /// The path a decoded name has below the root, by its text alone.
+    fn file_path(&self, name: &str) -> Option<PathBuf> {
+        if name.contains('\0') {
             return None;
         }
-        // Every leading separator belongs to the URL: `//host/x` is not a share.
-        resolve_within(&self.root, path.trim_start_matches(is_separator)).ok()?
+        resolve_within(&self.root, name).ok()?
     }
 
     /// Where `path` really is and what it is, unless a link leads it out of the root.
@@ -245,6 +266,12 @@ fn is_missing(error: &PlatformError) -> bool {
     )
 }
 
+/// Whether a part of a path is a name that [`is_alias`], so that no file has it.
+fn has_alias(path: &str) -> bool {
+    path.split(std::path::is_separator)
+        .any(|name| !matches!(name, "" | "." | "..") && is_alias(name))
+}
+
 /// Whether Windows would open something else than a file of this name: a stream of a file
 /// (`a.txt::$DATA`), a device (`NUL.txt`), or the file without its last dots and spaces, which
 /// makes `.. ` the parent.
@@ -341,18 +368,6 @@ fn refused(headers: &HeaderMap, etag: &Etag, modified: Option<SystemTime>) -> Op
 fn http_date(time: SystemTime) -> String {
     let time = DateTime::<Utc>::from(time);
     time.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
-}
-
-/// `Headers.parseHttpDate`: the three forms of RFC 9110 §5.6.7, all in UTC.
-fn parse_http_date(text: &str) -> Option<DateTime<Utc>> {
-    [
-        "%a, %d %b %Y %H:%M:%S GMT",
-        "%A, %d-%b-%y %H:%M:%S GMT",
-        "%a %b %e %H:%M:%S %Y",
-    ]
-    .iter()
-    .find_map(|format| NaiveDateTime::parse_from_str(text.trim(), format).ok())
-    .map(|date| date.and_utc())
 }
 
 /// What a `Range` header asks of a body.
@@ -729,7 +744,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_app_answers_its_pages_with_the_index() {
-        let Site { server, .. } = &site().await;
+        let site = site().await;
+        let server = &site.server;
         let app = server.clone().spa(true);
         let page = [("accept", "text/HTML,*/*;q=0.8")];
         let (status, headers, body) = ask(&app, "GET", "/users/1", &page).await;
@@ -738,11 +754,31 @@ mod tests {
         for (path, accept) in [
             ("/users/1", "application/json"),
             ("/missing.js", "text/html"),
+            ("//assets/missing.js", "text/html"),
         ] {
             let (status, _, _) = ask(&app, "GET", path, &[("accept", accept)]).await;
             assert_eq!(status, 404, "{path}");
         }
         assert_eq!(ask(server, "GET", "/users/1", &page).await.0, 404);
+        // Names no file on Windows can have are pages too, and never opened.
+        std::fs::write(site.folder.join("root/users"), "a file").unwrap();
+        for path in [
+            "/worlds/minecraft:overworld",
+            "/worlds/minecraft%3Aoverworld",
+            "/a:b",
+            "/users/con",
+            "/con",
+            "/users/a%20",
+        ] {
+            assert_eq!(
+                ask(&app, "GET", path, &page).await.2,
+                "<h1>home</h1>",
+                "{path}"
+            );
+        }
+        for path in ["/con.txt", "/file.txt::$DATA", "/../secret", "/%00"] {
+            assert_eq!(ask(&app, "GET", path, &page).await.0, 404, "{path}");
+        }
     }
 
     #[tokio::test]
@@ -757,6 +793,35 @@ mod tests {
         for (path, location) in [("/files", "/files/"), ("/files/docs", "/files/docs/")] {
             let (_, headers, _) = ask(server, "GET", path, &[]).await;
             assert_eq!(headers["location"], location);
+        }
+    }
+
+    /// Every way a router reads the prefix, and no way out of the root through one.
+    #[tokio::test]
+    async fn a_prefix_is_read_as_the_router_reads_it() {
+        let Site { server, .. } = &site().await;
+        let files = server.clone().prefix("/My Files/v1");
+        let route = "/My Files/v1/*";
+        let router = HttpRouter::new().add(Method::GET, route, files).unwrap();
+        for prefix in [
+            "/My%20Files/v1",
+            "/my%20files/V1",
+            "//My%20Files//v1",
+            "/M%79%20Files/%761",
+        ] {
+            for (path, expected) in [
+                ("/file.txt", served("0123456789")),
+                ("//docs/index.html", served("docs")),
+                ("/../secret.txt", missing()),
+                ("/..%2Fsecret.txt", missing()),
+                ("/../../../secret.txt", missing()),
+                ("/%5C..%5C..%5Csecret.txt", missing()),
+            ] {
+                let request = Request::get(format!("{prefix}{path}")).body(Body::empty());
+                let (parts, body) = router.call(request.unwrap()).await.into_parts();
+                let body = String::from_utf8(body.bytes().await.unwrap().into()).unwrap();
+                assert_eq!((parts.status.as_u16(), body), expected, "{prefix}{path}");
+            }
         }
     }
 

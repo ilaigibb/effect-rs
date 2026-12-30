@@ -32,6 +32,8 @@ use crate::{PlatformError, Scope};
 /// The headers of one part, at most.
 const MAX_HEADERS_SIZE: usize = 16 * 1024;
 const MAX_HEADERS: usize = 100;
+/// RFC 2046 allows no longer boundary, and looking for one costs as much as it is long.
+const MAX_BOUNDARY_SIZE: usize = 70;
 /// The name of a file [`Multipart::persisted`] writes, at most, without its number.
 const MAX_FILE_NAME_SIZE: usize = 100;
 
@@ -229,8 +231,10 @@ impl Multipart {
             .get(CONTENT_TYPE)
             .and_then(parse_content_type)
             .and_then(|(_, boundary)| boundary)
-            .filter(|boundary| !boundary.is_empty())
-            .ok_or(MultipartError::Parse("the Content-Type has no boundary"))?;
+            .filter(|boundary| (1..=MAX_BOUNDARY_SIZE).contains(&boundary.len()))
+            .ok_or(MultipartError::Parse(
+                "the Content-Type has no boundary of 1 to 70 bytes",
+            ))?;
         Ok(Self {
             body,
             limits,
@@ -265,6 +269,9 @@ impl Multipart {
 
     /// `Multipart.toPersisted`: reads every part, and writes the files to a new temporary
     /// directory that is removed when `scope` closes.
+    ///
+    /// In a handler, take the scope from [`scoped`](crate::scoped). A client that leaves drops the
+    /// handler where it waits, and a `Scope::new()` to close at its end is then never closed.
     ///
     /// Unlike Effect's, every file name starts with a number, so two of them never meet on a disk
     /// that ignores case, and none is a device on Windows.
@@ -1163,6 +1170,12 @@ mod tests {
             let delimiter = form.map(|form| form.delimiter).ok();
             let expected = expected.map(|boundary| format!("\r\n--{boundary}").into_bytes());
             assert_eq!(delimiter, expected, "{content_type}");
+        }
+        for (length, is_read) in [(70, true), (71, false), (100_000, false)] {
+            let content_type = format!("multipart/form-data; boundary={}", "b".repeat(length));
+            let headers = HeaderMap::from_iter([(CONTENT_TYPE, content_type.parse().unwrap())]);
+            let form = Multipart::new(&headers, Body::empty(), MultipartLimits::default());
+            assert_eq!(form.is_ok(), is_read, "{length}");
         }
         let missing = Multipart::new(&HeaderMap::new(), Body::empty(), MultipartLimits::default());
         assert_eq!(missing.unwrap_err().status(), 400);

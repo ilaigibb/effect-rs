@@ -1934,8 +1934,10 @@ use rsfx::http::{
     MultipartLimits, empty_response,
 };
 
-/// Reads each part as it comes. `form.persisted(&scope)` is the short way: it writes the files to a
-/// temporary folder that goes when the scope closes.
+/// Reads each part as it comes. The short way is
+/// `rsfx::scoped(|scope| async move { form.persisted(&scope).await })`: it writes the files to a
+/// temporary folder that goes when the scope closes. A handler needs `scoped` for that, since a
+/// client that leaves ends the handler before it could close a `Scope::new()` of its own.
 async fn read_upload(request: Request<Body>) -> Result<u64, MultipartError> {
     let (parts, body) = request.into_parts();
     // Only fields have a limit by default. A server that strangers reach sets the rest.

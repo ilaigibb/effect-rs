@@ -1,8 +1,11 @@
 extern crate rsfx_core as rsfx;
 
 use std::future::poll_fn;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::{Arc, Barrier};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use futures_core::Stream;
 use rsfx::file_system::{self as fs, *};
@@ -53,6 +56,41 @@ async fn errors_carry_the_reason_method_and_path() {
     fs::remove_with(&missing, force).await.unwrap();
     scope.close().await;
     assert!(!folder.exists());
+}
+
+/// As file calls that go on after their futures are dropped. One removal loses most of these.
+#[tokio::test]
+async fn a_temporary_directory_goes_though_files_are_still_made_in_it() {
+    for _ in 0..20 {
+        let scope = Scope::new();
+        let folder = folder(&scope).await;
+        let makers = make_files_for_a_while(&folder);
+        scope.close().await;
+        makers.into_iter().for_each(|maker| maker.join().unwrap());
+        assert!(!folder.exists());
+    }
+}
+
+/// Returns once every thread has made its first file.
+fn make_files_for_a_while(folder: &Path) -> Vec<JoinHandle<()>> {
+    let started = Arc::new(Barrier::new(5));
+    let makers = (0..4).map(|maker| {
+        let (folder, started) = (folder.to_owned(), Arc::clone(&started));
+        std::thread::spawn(move || {
+            std::fs::write(folder.join(format!("{maker}")), "a").unwrap();
+            started.wait();
+            let start = Instant::now();
+            for file in 0.. {
+                if start.elapsed() > Duration::from_millis(5) {
+                    break;
+                }
+                let _ = std::fs::write(folder.join(format!("{maker}-{file}")), "a");
+            }
+        })
+    });
+    let makers = makers.collect();
+    started.wait();
+    makers
 }
 
 #[tokio::test]
@@ -303,7 +341,7 @@ async fn a_copy_replaces_a_junction_and_leaves_what_it_points_to() {
 #[cfg(unix)]
 #[tokio::test]
 async fn times_can_be_set_on_a_file_its_owner_cannot_read() {
-    use std::time::{Duration, SystemTime};
+    use std::time::SystemTime;
     let scope = Scope::new();
     let path = folder(&scope).await.join("file");
     fs::write_file_string(&path, "").await.unwrap();

@@ -19,14 +19,15 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
 use futures_core::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
 use crate::platform_error::Reason;
-use crate::{PlatformError, Scope, SystemErrorTag, random};
+use crate::schedule::{self, Schedule};
+use crate::{PlatformError, Scope, SystemErrorTag, random, retry};
 
 pub type Result<A> = std::result::Result<A, PlatformError>;
 
@@ -795,7 +796,13 @@ fn remove_with_scope(scope: &Scope, path: PathBuf) {
             recursive: true,
             force: true,
         };
-        if let Err(error) = remove_with(path, options).await {
+        // A call goes on when its future is dropped, and what it makes keeps the directory.
+        let policy = schedule::Options::new()
+            .schedule(Schedule::exponential(Duration::from_millis(10)).up_to_times(8))
+            .r#while(|error: &PlatformError| {
+                error.tag() == Some(SystemErrorTag::DirectoryNotEmpty)
+            });
+        if let Err(error) = retry(|| remove_with(&path, options), policy).await {
             tracing::warn!(%error, "a temporary directory was left behind");
         }
     });
