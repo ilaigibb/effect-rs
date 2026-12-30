@@ -1,6 +1,5 @@
 //! Effect's watch tests, from `NodeFileSystem.test.ts`, and our own.
 
-use std::path::Path;
 use std::time::Duration;
 
 use rsfx::file_system::WatchEvent::{Create, Remove, Rescan, Update};

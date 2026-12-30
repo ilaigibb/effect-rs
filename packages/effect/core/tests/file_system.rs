@@ -27,6 +27,21 @@ async fn folder(scope: &Scope) -> PathBuf {
         .unwrap()
 }
 
+/// A link to a folder. On Windows a junction, which needs no privilege.
+fn link_folder(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
 async fn collect(mut stream: FileStream) -> Vec<Vec<u8>> {
     let mut chunks = Vec::new();
     while let Some(chunk) = poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await {
