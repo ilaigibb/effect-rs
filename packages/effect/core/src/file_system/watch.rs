@@ -143,11 +143,9 @@ impl Watching {
         };
         let mut folders: Vec<_> = watching.targets.iter().map(|it| &it.folder).collect();
         folders.dedup();
-        for folder in folders {
-            match watching.shared.subscribe(folder, &watching.notices) {
-                Ok(subscription) => watching.subscriptions.push(subscription),
-                Err(error) => return Err(watching.error(&Arc::new(error))),
-            }
+        match watching.shared.subscribe(&folders, &watching.notices) {
+            Ok(subscriptions) => watching.subscriptions = subscriptions,
+            Err(error) => return Err(watching.error(&Arc::new(error))),
         }
         Ok(watching)
     }
@@ -382,27 +380,38 @@ impl Shared {
         Ok(shared)
     }
 
-    /// Tells `notices` what happens in `folder` until the [`Subscription`] is dropped.
+    /// Tells `notices`, which are new, what happens in `folders` from when this returns until the
+    /// [`Subscription`]s are dropped.
     fn subscribe(
         self: &Arc<Self>,
-        folder: &Path,
+        folders: &[&PathBuf],
         notices: &Arc<Notices>,
-    ) -> notify::Result<Subscription> {
+    ) -> notify::Result<Vec<Subscription>> {
+        // Before they are watched, since notify tells of a folder below that it cannot watch
+        // while it starts.
+        let subscriptions = folders
+            .iter()
+            .map(|folder| {
+                self.readers.add(folder, notices);
+                Subscription {
+                    shared: Arc::clone(self),
+                    folder: folder.to_path_buf(),
+                    notices: Arc::clone(notices),
+                }
+            })
+            .collect();
         loop {
-            // Watching again what is watched already loses changes on Windows. On Linux it does
-            // not, and it reads what happened before, which `notices` must not be told.
-            if INOTIFY || !self.is_watched(folder) {
-                self.watch(folder)?;
+            for folder in folders {
+                // Watching again what is watched already loses changes on Windows. On Linux it
+                // does not, and it first tells what happened before.
+                if INOTIFY || !self.is_watched(folder) {
+                    self.watch(folder)?;
+                }
             }
-            self.readers.add(folder, notices);
-            let subscription = Subscription {
-                shared: Arc::clone(self),
-                folder: folder.to_owned(),
-                notices: Arc::clone(notices),
-            };
-            // Else the folder was deleted before `notices` could be told.
-            if self.is_watched(folder) {
-                return Ok(subscription);
+            lock(&notices.waiting).retain(|notice| notice.is_err());
+            // Else one was deleted just now, and the event is among those dropped.
+            if folders.iter().all(|folder| self.is_watched(folder)) {
+                return Ok(subscriptions);
             }
         }
     }
