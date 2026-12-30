@@ -8,9 +8,10 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
+use rsfx::cron::Cron;
 use rsfx::schedule::{Options, Schedule};
 use rsfx::sql::SqlClient;
 use rsfx::workflow::{
@@ -547,6 +548,88 @@ async fn a_replay_repeats_the_jitter_of_the_first_run() {
         ends.insert(step);
     }
     assert!(ends.len() > 1, "each execution draws its own jitter");
+}
+
+/// The first attempt fails 400 ms before a match, a short enough wait, and the second 800 ms before
+/// one. A replay that asked the clock would find the first wait too long.
+#[tokio::test]
+async fn a_replay_of_a_cron_retry_sees_the_time_of_the_first_run() {
+    let db = TempDb::new("retry-cron");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|steps: &Retried| steps.id.clone(), {
+            let log = log.clone();
+            move |_: Retried, workflow| {
+                let log = log.clone();
+                async move {
+                    let every_second = Cron::parse("* * * * * *", chrono_tz::UTC).unwrap();
+                    let policy = Schedule::cron(every_second)
+                        .r#while(|meta| meta.duration <= Duration::from_millis(500));
+                    let last = workflow
+                        .activity_retry("step", policy, |attempt| {
+                            log.push("step");
+                            async move {
+                                until_millisecond(if attempt == 1 { 600 } else { 200 }).await;
+                                let step = attempt.to_string();
+                                Err::<String, _>(StepFailed { step })
+                            }
+                        })
+                        .await;
+                    // Suspends, so the attempts are decided once more.
+                    workflow.sleep("after", Duration::from_millis(1)).await;
+                    last
+                }
+            }
+        })
+        .await;
+    let result = engine.execute(Retried { id: "r".into() }).await;
+    let step = log.count("step").to_string();
+    assert_eq!(result, Err(StepFailed { step }));
+}
+
+/// Waits until the clock is `millisecond` into a second.
+async fn until_millisecond(millisecond: u32) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let wait = (1000 + millisecond - now.subsec_millis()) % 1000;
+    tokio::time::sleep(Duration::from_millis(wait.into())).await;
+}
+
+#[tokio::test]
+async fn a_retry_policy_sees_an_error_as_it_is_stored() {
+    #[derive(Serialize, Deserialize)]
+    struct Offline {
+        #[serde(skip)]
+        retryable: bool,
+    }
+    let db = TempDb::new("retry-stored-error");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|steps: &Retried| steps.id.clone(), {
+            let log = log.clone();
+            move |_: Retried, workflow| {
+                let log = log.clone();
+                async move {
+                    let policy = Options::new()
+                        .schedule(Schedule::recurs(3))
+                        .r#while(|offline: &Offline| offline.retryable);
+                    let step = workflow.activity_retry("step", policy, |attempt| {
+                        log.push(attempt.to_string());
+                        std::future::ready(Err::<String, _>(Offline { retryable: true }))
+                    });
+                    step.await.map_err(|offline| StepFailed {
+                        step: offline.retryable.to_string(),
+                    })
+                }
+            }
+        })
+        .await;
+    let result = engine.execute(Retried { id: "r".into() }).await;
+    let step = "false".to_owned();
+    assert_eq!(result, Err(StepFailed { step }));
+    // A replay reads the stored error, which would stop after the first attempt.
+    assert_eq!(log.entries(), ["1"]);
 }
 
 #[tokio::test]

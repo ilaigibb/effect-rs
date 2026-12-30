@@ -4,12 +4,33 @@
 //! mode](crate::testing::is_enabled), they follow the clock of the TypeScript test driving the
 //! program instead, so `TestClock.adjust` there wakes sleeps here, in timestamp order.
 
+use std::cell::Cell;
 use std::fmt;
 use std::future::Future;
 use std::time::{Duration, SystemTime};
 
+thread_local! {
+    static STOPPED: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// Runs `f` with [`now`] and [`monotonic`] stopped at `now`, which is since the Unix epoch.
+#[cfg(feature = "workflow")]
+pub(crate) fn stopped_at<T>(now: Duration, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Duration>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STOPPED.set(self.0);
+        }
+    }
+    let _restore = Restore(STOPPED.replace(Some(now)));
+    f()
+}
+
 /// The current time, as `Clock.currentTimeMillis`.
 pub fn now() -> SystemTime {
+    if let Some(now) = STOPPED.get() {
+        return SystemTime::UNIX_EPOCH + now;
+    }
     #[cfg(feature = "testing")]
     if crate::testing::is_enabled() {
         return crate::testing::test_clock::now();
@@ -19,6 +40,9 @@ pub fn now() -> SystemTime {
 
 /// Time on a clock that only moves forward, for deadlines: tokio's, or the test's in test mode.
 pub(crate) fn monotonic() -> Duration {
+    if let Some(now) = STOPPED.get() {
+        return now;
+    }
     #[cfg(feature = "testing")]
     if crate::testing::is_enabled() {
         return now()

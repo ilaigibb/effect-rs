@@ -1113,8 +1113,9 @@ impl<W: Workflow> WorkflowInstance<W> {
     /// [`sleep`](Self::sleep): a restart goes on with the attempt it was at, and with the wait it
     /// was in. Use it instead of [`retry`](crate::retry) inside an activity, which starts over.
     ///
-    /// A replay steps `policy` from the start with the stored errors and times. So its functions
-    /// run again, such as a `tap`, and must decide the same again. A policy that now allows fewer
+    /// A replay steps `policy` from the start with the stored errors and times, and the first run
+    /// sees an error as it is stored too. So its functions run again, such as a `tap`, and must
+    /// decide the same again. A policy that now allows fewer
     /// attempts can fail a step that succeeded.
     ///
     /// With [`SUSPEND_ON_FAILURE`], an attempt that fails does not suspend the run; the last error
@@ -1162,7 +1163,10 @@ impl<W: Workflow> WorkflowInstance<W> {
                 false => 0,
             };
             let failed_at = Duration::from_millis(failed_at.max(0) as u64);
-            let next = random::seeded(&seed(&key), || step(failed_at, &error));
+            // `Schedule::cron` reads the clocks itself, so they stop too.
+            let next = random::seeded(&seed(&key), || {
+                clock::stopped_at(failed_at, || step(failed_at, &error))
+            });
             let Some(next) = next else {
                 return Err(error);
             };
@@ -1226,7 +1230,8 @@ impl<W: Workflow> WorkflowInstance<W> {
         let saved = storage::save_activity(&engine.sql, &state.execution_id, &key, &text).await;
         state.stored(saved).await;
         drop(entered);
-        into_result(exit)
+        // What a replay gets, also where the stored form leaves something out.
+        into_result(decode_stored(&text))
     }
 
     /// `Activity.idempotencyKey(name)`: a key for an outside call made in an activity, the same
