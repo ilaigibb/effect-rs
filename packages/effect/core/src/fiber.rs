@@ -120,12 +120,58 @@ pub fn fiber_id() -> Option<FiberId> {
     CURRENT.try_with(|control| control.id).ok()
 }
 
+/// Who interrupted the fiber running the caller, once someone has.
+fn interruptor() -> Option<FiberId> {
+    current().and_then(|control| *control.interruptor.lock().unwrap())
+}
+
+/// Runs `work` and hands `done` how it ended, answering what it answers. A panic is a defect. When
+/// this is dropped, `done` gets an interrupt after the work's own cleanup. It may be called again
+/// after it answered.
+pub(crate) async fn on_exit<A, E>(
+    work: impl Future<Output = Result<A, E>>,
+    done: impl Fn(Exit<A, E>) -> bool + Clone + Send + 'static,
+) -> bool {
+    struct OnDrop<F: Fn()>(F);
+
+    impl<F: Fn()> Drop for OnDrop<F> {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+
+    let interrupted = OnDrop({
+        let done = done.clone();
+        move || {
+            done(Exit::interrupt(interruptor()));
+        }
+    });
+    let work = async move {
+        let mut work = std::pin::pin!(work);
+        let exit = std::future::poll_fn(|cx| {
+            match catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx))) {
+                Ok(poll) => poll.map(Exit::from),
+                Err(payload) => Poll::Ready(Exit::die(Defect::from_panic(payload))),
+            }
+        })
+        .await;
+        done(exit)
+    };
+    // The finalizer owns the guard, so it settles even where no runtime can run the finalizer.
+    ensuring(work, async move { drop(interrupted) }).await
+}
+
 /// Interrupts the fiber running the caller, as `Effect.interrupt`: it stops here, runs its
 /// cleanup and ends with an interrupt. Outside a fiber, nothing can stop the caller, so it waits
 /// forever.
 pub async fn interrupt() -> crate::Never {
+    interrupt_as(fiber_id()).await
+}
+
+/// [`interrupt`], naming the fiber that asked.
+pub(crate) async fn interrupt_as(by: Option<FiberId>) -> crate::Never {
     if let Some(control) = current() {
-        control.request_interrupt(Some(control.id));
+        control.request_interrupt(by);
     }
     std::future::pending().await
 }
@@ -393,7 +439,7 @@ where
     G: Future<Output = ()> + Send + 'static,
 {
     Ensuring {
-        future,
+        future: Some(future),
         finalizer: Finalizer::Pending(Box::pin(finalizer)),
         running: None,
         output: None,
@@ -410,7 +456,7 @@ pin_project_lite::pin_project! {
     /// Future returned by [`ensuring`].
     pub struct Ensuring<F: Future> {
         #[pin]
-        future: F,
+        future: Option<F>,
         finalizer: Finalizer,
         running: Option<Pin<Box<Uninterruptible<BoxFuture>>>>,
         output: Option<F::Output>,
@@ -418,17 +464,25 @@ pin_project_lite::pin_project! {
 
     impl<F: Future> PinnedDrop for Ensuring<F> {
         fn drop(this: Pin<&mut Self>) {
-            let this = this.project();
+            let mut this = this.project();
+            *this.finalizer = match (std::mem::replace(this.finalizer, Finalizer::Done), current()) {
+                (Finalizer::Pending(_), Some(control)) if control.skipped.load(Ordering::Acquire) => {
+                    Finalizer::Done
+                }
+                // Interrupted before it was first polled: the fiber still waits for it. Finalizers
+                // run last first, so it goes in before those the future leaves as it drops.
+                (Finalizer::Pending(finalizer), Some(control))
+                    if control.interrupting.load(Ordering::Acquire) =>
+                {
+                    control.push_finalizer(finalizer);
+                    Finalizer::Done
+                }
+                (finalizer, _) => finalizer,
+            };
+            // The future's own cleanup comes before the finalizer, which runs even if it panics.
+            let dropped = catch_unwind(AssertUnwindSafe(|| this.future.set(None)));
             let leftover = match std::mem::replace(this.finalizer, Finalizer::Done) {
-                Finalizer::Pending(finalizer) => match current() {
-                    Some(control) if control.skipped.load(Ordering::Acquire) => None,
-                    // Interrupted before it was first polled: the fiber still waits for it.
-                    Some(control) if control.interrupting.load(Ordering::Acquire) => {
-                        control.push_finalizer(finalizer);
-                        None
-                    }
-                    _ => Some(finalizer),
-                },
+                Finalizer::Pending(finalizer) => Some(finalizer),
                 Finalizer::Registered(control, _) if control.interrupting.load(Ordering::Acquire) => None,
                 Finalizer::Registered(control, slot) => control.take_finalizer(slot),
                 Finalizer::Done => None,
@@ -440,6 +494,9 @@ pin_project_lite::pin_project! {
             };
             if let (Some(finalizer), Ok(runtime)) = (leftover, tokio::runtime::Handle::try_current()) {
                 crate::tracer::spawn(&runtime, finalizer);
+            }
+            if let Err(payload) = dropped {
+                std::panic::resume_unwind(payload);
             }
         }
     }
@@ -462,7 +519,8 @@ impl<F: Future> Future for Ensuring<F> {
                 let slot = control.push_finalizer(finalizer);
                 *this.finalizer = Finalizer::Registered(control, slot);
             }
-            let Poll::Ready(output) = this.future.poll(cx) else {
+            let future = this.future.as_pin_mut().expect("set until dropped");
+            let Poll::Ready(output) = future.poll(cx) else {
                 return Poll::Pending;
             };
             *this.output = Some(output);

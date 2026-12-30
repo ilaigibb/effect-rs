@@ -223,6 +223,26 @@ async fn ensuring_outside_a_fiber_still_finalizes_when_dropped() {
     assert_eq!(done.await.unwrap(), Some(span));
 }
 
+#[test]
+fn a_dropped_ensuring_drops_its_work_before_its_finalizer() {
+    struct Leaves(&'static str, Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+    impl Drop for Leaves {
+        fn drop(&mut self) {
+            self.1.lock().unwrap().push(self.0);
+        }
+    }
+
+    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let work = Leaves("work", order.clone());
+    let finalizer = Leaves("finalizer", order.clone());
+    // No runtime here, so the finalizer is dropped too, on the spot.
+    drop(ensuring(async move { drop(work) }, async move {
+        drop(finalizer)
+    }));
+    assert_eq!(*order.lock().unwrap(), ["work", "finalizer"]);
+}
+
 #[tokio::test]
 async fn scope_closes_last_first_and_only_once() {
     let order = Arc::new(std::sync::Mutex::new(Vec::new()));
