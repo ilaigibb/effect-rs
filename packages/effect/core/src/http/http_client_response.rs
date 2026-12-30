@@ -169,6 +169,12 @@ fn undecodable(response: Response<Body>, cause: BoxError) -> HttpClientError {
     })
 }
 
+/// The error of the request that `parts` answered, whose body did not get through.
+pub(crate) fn cut_off(parts: Parts, cause: BoxError) -> HttpClientError {
+    let response = Response::from_parts(parts, Body::empty());
+    failed(response, |_| HttpClientErrorReason::Transport(cause))
+}
+
 fn failed(
     response: Response<Body>,
     reason: impl FnOnce(Box<Response<Body>>) -> HttpClientErrorReason,

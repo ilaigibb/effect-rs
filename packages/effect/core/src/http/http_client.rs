@@ -8,6 +8,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bytes::BytesMut;
 use http::header::{
     AUTHORIZATION, CONTENT_ENCODING, CONTENT_LANGUAGE, CONTENT_LENGTH, CONTENT_LOCATION,
     CONTENT_TYPE, COOKIE, HOST, HeaderName, LOCATION, PROXY_AUTHORIZATION,
@@ -220,6 +221,34 @@ impl HttpClient {
         Self::make(move |request| {
             let response = self.execute(request);
             async move { Ok(crate::clock::timeout(duration, response).await??) }
+        })
+    }
+
+    /// Reads the whole body before it answers, so an answer that breaks off is a `Transport` error
+    /// of the request, and so is one that sends nothing for `idle`, a [`TimeoutError`]. Applied
+    /// before `retry_transient`, both are retried. In Effect this is a `tap` that reads
+    /// `arrayBuffer`, which its response keeps.
+    ///
+    /// [`TimeoutError`]: crate::clock::TimeoutError
+    pub fn read_body(self, idle: Duration) -> Self {
+        Self::make(move |request| {
+            let response = self.execute(request);
+            async move {
+                let (parts, mut body) = response.await?.into_parts();
+                let mut read = BytesMut::new();
+                loop {
+                    let cause = match crate::clock::timeout(idle, body.chunk()).await {
+                        Ok(Some(Ok(chunk))) => {
+                            read.extend_from_slice(&chunk);
+                            continue;
+                        }
+                        Ok(None) => return Ok(Response::from_parts(parts, Body::full(read))),
+                        Ok(Some(Err(cause))) => cause,
+                        Err(silent) => silent.into(),
+                    };
+                    return Err(http_client_response::cut_off(parts, cause).into());
+                }
+            }
         })
     }
 
@@ -635,6 +664,8 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use bytes::Bytes;
+    use futures_util::StreamExt;
     use http::HeaderValue;
 
     use super::*;
@@ -779,6 +810,47 @@ mod tests {
         let response = client.execute(get()).await.unwrap();
         assert_eq!(response.status(), 200);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_that_breaks_off_or_goes_silent_is_retried() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let inner = HttpClient::make({
+            let calls = calls.clone();
+            move |_| {
+                let call = calls.fetch_add(1, Ordering::SeqCst);
+                let body = futures_util::stream::iter(["a", "b"]).then(move |part| async move {
+                    match (call, part) {
+                        (0, "b") => return Err(BoxError::from("the connection broke")),
+                        (1, "b") => std::future::pending().await,
+                        // Slow, but never silent for as long as `idle`.
+                        _ => crate::clock::sleep(Duration::from_secs(20)).await,
+                    }
+                    Ok(Bytes::from(part))
+                });
+                std::future::ready(Ok(Response::new(Body::stream(body))))
+            }
+        });
+        let client = inner
+            .clone()
+            .read_body(Duration::from_secs(30))
+            .retry_transient(RetryTransient {
+                times: Some(2),
+                schedule: Schedule::spaced(Duration::from_millis(1)),
+            });
+        let response = client.execute(get()).await.unwrap();
+        assert_eq!(response.into_body().bytes().await.unwrap(), "ab");
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        calls.store(0, Ordering::SeqCst);
+        let client = inner
+            .map_request(|mut request| {
+                *request.uri_mut() = "http://sent.test/".parse().unwrap();
+                request
+            })
+            .read_body(Duration::from_secs(30));
+        let error = client.execute(get()).await.unwrap_err();
+        assert_eq!(error.to_string(), "Transport error (GET http://sent.test/)");
     }
 
     #[tokio::test]
