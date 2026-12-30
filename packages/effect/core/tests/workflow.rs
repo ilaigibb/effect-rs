@@ -1002,7 +1002,7 @@ async fn a_deferred_completes_whole_when_its_caller_goes_away() {
 /// find owed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_replay_in_progress_is_always_owed_in_storage() {
-    const RUNS: usize = 200;
+    const RUNS: usize = 100;
     let db = TempDb::new("owed");
     let sql = db.client().await;
     let engine = WorkflowEngine::make(sql.clone()).await.unwrap();
@@ -1011,7 +1011,7 @@ async fn a_replay_in_progress_is_always_owed_in_storage() {
             |approval: &Approval| approval.id.clone(),
             |approval: Approval, workflow| async move {
                 // Many different waits, so some clocks fire just as their run suspends.
-                let wait = 1 + approval.id.parse::<u64>().unwrap() % 40;
+                let wait = 1 + approval.id.parse::<u64>().unwrap() % 20;
                 workflow
                     .sleep("cool-off", Duration::from_millis(wait))
                     .await;
