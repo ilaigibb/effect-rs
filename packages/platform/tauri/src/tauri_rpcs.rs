@@ -300,6 +300,13 @@ pub struct AppEvents;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileUrlBase;
 
+/// Why the app's stores failed: Effect's `PersistenceError`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "_tag")]
+pub struct PersistenceFailure {
+    pub message: String,
+}
+
 /// One entry the page sets: `expires` in milliseconds on the page's clock, `None` for never.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistenceEntry {
@@ -309,7 +316,7 @@ pub struct PersistenceEntry {
 }
 
 /// The values of `keys` in a store, as of `now` on the page's clock; a missing one is `None`.
-#[rpc(tag = "Persistence.getMany", success = Vec<Option<serde_json::Value>>)]
+#[rpc(tag = "Persistence.getMany", success = Vec<Option<serde_json::Value>>, error = PersistenceFailure)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistenceGetMany {
@@ -318,7 +325,7 @@ pub struct PersistenceGetMany {
     pub now: f64,
 }
 
-#[rpc(tag = "Persistence.setMany")]
+#[rpc(tag = "Persistence.setMany", error = PersistenceFailure)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistenceSetMany {
@@ -326,7 +333,7 @@ pub struct PersistenceSetMany {
     pub entries: Vec<PersistenceEntry>,
 }
 
-#[rpc(tag = "Persistence.remove")]
+#[rpc(tag = "Persistence.remove", error = PersistenceFailure)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistenceRemove {
@@ -334,7 +341,7 @@ pub struct PersistenceRemove {
     pub key: String,
 }
 
-#[rpc(tag = "Persistence.clear")]
+#[rpc(tag = "Persistence.clear", error = PersistenceFailure)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersistenceClear {

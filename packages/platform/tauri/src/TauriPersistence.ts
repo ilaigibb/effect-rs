@@ -1,10 +1,20 @@
-// Effect's `Persistence` in the Tauri window, with its stores in the app's Rust memory rather than
-// the page's: a cache outlives the webview, and the app's Rust reads and writes the same entries
-// through `rsfx::persistence::BackingPersistence`. Memory only; nothing reaches the disk.
+// Effect's `Persistence` in the Tauri window, with its stores in the app's Rust rather than the
+// page: a cache outlives the webview, and the app's Rust reads and writes the same entries through
+// the `rsfx::persistence::BackingPersistence` it gives `Builder::persistence`, in memory unless
+// that is a `BackingPersistence::sql`.
 import { Array as Arr, type Duration, Effect, Layer } from "effect";
 import { Persistence } from "effect/persistence";
 import type { RpcClientError } from "effect/rpc";
 import * as PlatformClient from "./internal/platformClient.ts";
+
+/** Maps the store's failures to Effect's error; losing the app's Rust is a defect. */
+const call = <A>(
+  effect: Effect.Effect<A, { readonly message: string } | RpcClientError.RpcClientError>,
+) =>
+  Effect.mapError(
+    PlatformClient.dieOnTransport(effect),
+    ({ message }) => new Persistence.PersistenceError({ message }),
+  );
 
 /** A stored value: any JSON object or array. A missing entry arrives as null. */
 const asStored = (value: unknown) =>
@@ -21,13 +31,13 @@ export const make = Effect.gen(function* () {
           Effect.suspend(() =>
             client["Persistence.getMany"]({ storeId, keys, now: clock.currentTimeMillisUnsafe() }),
           ).pipe(
-            PlatformClient.dieOnTransport,
+            call,
             Effect.map((values) => Arr.map(keys, (_, i) => asStored(values[i]))),
           );
         const setMany = (
           entries: ReadonlyArray<readonly [string, object, Duration.Duration | undefined]>,
         ) =>
-          PlatformClient.dieOnTransport(
+          call(
             Effect.suspend(() =>
               client["Persistence.setMany"]({
                 storeId,
@@ -44,9 +54,8 @@ export const make = Effect.gen(function* () {
           getMany,
           set: (key, value, ttl) => setMany([[key, value, ttl]]),
           setMany,
-          remove: (key) =>
-            PlatformClient.dieOnTransport(client["Persistence.remove"]({ storeId, key })),
-          clear: PlatformClient.dieOnTransport(client["Persistence.clear"]({ storeId })),
+          remove: (key) => call(client["Persistence.remove"]({ storeId, key })),
+          clear: call(client["Persistence.clear"]({ storeId })),
         });
       }),
   });

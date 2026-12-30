@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures_util::{Stream, StreamExt, stream};
-use rsfx::persistence::{BackingPersistence, KeyValueStore, KeyValueStoreError};
+use rsfx::persistence::{BackingPersistence, KeyValueStore, KeyValueStoreError, PersistenceError};
 use rsfx::rpc::{Failure, RpcContext, RpcServer, RpcServerBuilder};
 use rsfx::schema::Uint8Array;
 use tauri::ipc::Invoke;
@@ -235,6 +235,57 @@ fn kv<T>(result: Result<T, KeyValueStoreError>) -> Result<T, Failure<KeyValueSto
             key: error.key,
         })
     })
+}
+
+fn persisted<T>(result: Result<T, PersistenceError>) -> Result<T, Failure<PersistenceFailure>> {
+    result.map_err(|error| {
+        Failure::Fail(PersistenceFailure {
+            message: match error.cause {
+                Some(cause) => format!("{}: {cause}", error.message),
+                None => error.message,
+            },
+        })
+    })
+}
+
+/// The page's `TauriPersistence`, answered by `persistence`.
+fn persistence_handlers(
+    builder: RpcServerBuilder<TauriRpcs>,
+    persistence: BackingPersistence,
+) -> RpcServerBuilder<TauriRpcs> {
+    let (get, set, remove) = (
+        persistence.clone(),
+        persistence.clone(),
+        persistence.clone(),
+    );
+    builder
+        .handle(
+            move |PersistenceGetMany {
+                      store_id,
+                      keys,
+                      now,
+                  },
+                  _| {
+                let store = get.make(&store_id);
+                async move { persisted(store.get_many_at(&keys, now).await) }
+            },
+        )
+        .handle(move |PersistenceSetMany { store_id, entries }, _| {
+            let store = set.make(&store_id);
+            let entries = entries
+                .into_iter()
+                .map(|entry| (entry.key, entry.value, entry.expires))
+                .collect();
+            async move { persisted(store.set_many_until(entries).await) }
+        })
+        .handle(move |PersistenceRemove { store_id, key }, _| {
+            let store = remove.make(&store_id);
+            async move { persisted(store.remove(&key).await) }
+        })
+        .handle(move |PersistenceClear { store_id }, _| {
+            let store = persistence.make(&store_id);
+            async move { persisted(store.clear().await) }
+        })
 }
 
 /// The page's `TauriKeyValueStore`, answered by `store`.
@@ -677,39 +728,7 @@ pub(crate) fn platform_server<R: Runtime>(
             .handle(move |_: FileUrlBase, context| {
                 std::future::ready(Ok(file_url_base(&files_app, &urls, &context)))
             })
-            .handle({
-                let persistence = persistence.clone();
-                move |get: PersistenceGetMany, _| {
-                    let store = persistence.make(&get.store_id);
-                    let values = get
-                        .keys
-                        .iter()
-                        .map(|key| store.get_at(key, get.now))
-                        .collect();
-                    std::future::ready(Ok(values))
-                }
-            })
-            .handle({
-                let persistence = persistence.clone();
-                move |set: PersistenceSetMany, _| {
-                    let store = persistence.make(&set.store_id);
-                    for entry in set.entries {
-                        store.set_until(entry.key, entry.value, entry.expires);
-                    }
-                    std::future::ready(Ok(()))
-                }
-            })
-            .handle({
-                let persistence = persistence.clone();
-                move |PersistenceRemove { store_id, key }, _| {
-                    persistence.make(&store_id).remove(&key);
-                    std::future::ready(Ok(()))
-                }
-            })
-            .handle(move |PersistenceClear { store_id }, _| {
-                persistence.make(&store_id).clear();
-                std::future::ready(Ok(()))
-            })
+            .include(|builder| persistence_handlers(builder, persistence))
             .include(|builder| key_value_store_handlers(builder, store));
     builder
         .build()

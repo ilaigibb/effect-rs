@@ -318,6 +318,10 @@ const AppRpcs = RpcGroup.make(
 	Rpc.make("App.fileUrlBase", { success: Schema.String }),
 );
 
+export const PersistenceFailure = Schema.TaggedStruct("PersistenceFailure", {
+	message: Schema.String,
+});
+
 const Store = { storeId: Schema.String };
 
 // Times are milliseconds on the page's `Clock`, which decides expiry, as Effect's stores do.
@@ -325,6 +329,7 @@ const PersistenceRpcs = RpcGroup.make(
 	Rpc.make("Persistence.getMany", {
 		payload: { ...Store, keys: Schema.Array(Schema.String), now: Schema.Number },
 		success: Schema.Array(Schema.Unknown),
+		error: PersistenceFailure,
 	}),
 	Rpc.make("Persistence.setMany", {
 		payload: {
@@ -337,9 +342,13 @@ const PersistenceRpcs = RpcGroup.make(
 				}),
 			),
 		},
+		error: PersistenceFailure,
 	}),
-	Rpc.make("Persistence.remove", { payload: { ...Store, key: Schema.String } }),
-	Rpc.make("Persistence.clear", { payload: Store }),
+	Rpc.make("Persistence.remove", {
+		payload: { ...Store, key: Schema.String },
+		error: PersistenceFailure,
+	}),
+	Rpc.make("Persistence.clear", { payload: Store, error: PersistenceFailure }),
 );
 
 export const KeyValueStoreFailure = Schema.TaggedStruct("KeyValueStoreFailure", {
