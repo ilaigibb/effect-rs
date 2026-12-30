@@ -302,14 +302,16 @@ impl WorkflowEngine {
 
     /// Replays a suspended execution, as `Workflow.resume`, including one a failure suspended.
     pub async fn resume(&self, execution_id: &str) {
-        self.inner.wake(execution_id, WakeMode::Explicit).await;
+        let (inner, execution_id) = (Arc::clone(&self.inner), execution_id.to_owned());
+        let resume = async move { inner.wake(&execution_id, WakeMode::Explicit).await };
+        self.inner.to_its_end(resume).await;
     }
 
     /// Interrupts an execution, as `Workflow.interrupt`: it starts no new activity, its
     /// compensations run, and it completes with an interrupt. An activity already running
     /// finishes first, so a run in progress stops at its next activity.
     pub async fn interrupt(&self, execution_id: &str) {
-        self.inner.interrupt(execution_id, false).await;
+        self.interrupt_with(execution_id, false).await;
     }
 
     /// `Workflow.interruptUnsafe`: as [`interrupt`](Self::interrupt), but a run in progress ends
@@ -318,7 +320,13 @@ impl WorkflowEngine {
     /// Only the interrupt that stores the signal cuts, and only the run in progress then: a
     /// repeat never cuts the replay that compensates.
     pub async fn interrupt_unsafe(&self, execution_id: &str) {
-        self.inner.interrupt(execution_id, true).await;
+        self.interrupt_with(execution_id, true).await;
+    }
+
+    async fn interrupt_with(&self, execution_id: &str, cut: bool) {
+        let (inner, execution_id) = (Arc::clone(&self.inner), execution_id.to_owned());
+        let interrupt = async move { inner.interrupt(&execution_id, cut).await };
+        self.inner.to_its_end(interrupt).await;
     }
 
     /// The payload `execution_id` started with, or none when it is no execution of `W`.
@@ -344,18 +352,15 @@ impl WorkflowEngine {
         exit: Exit<A, E>,
     ) {
         let exit = serde_json::to_string(&exit).unwrap_or_else(schema_defect);
-        or_die(
-            self.inner
-                .complete_deferred(
-                    execution_id,
-                    &deferred.name,
-                    &exit,
-                    WakeMode::Automatic,
-                    None,
-                    false,
-                )
-                .await,
-        );
+        let inner = Arc::clone(&self.inner);
+        let (execution_id, name) = (execution_id.to_owned(), deferred.name.clone());
+        let complete = async move {
+            let mode = WakeMode::Automatic;
+            inner
+                .complete_deferred(&execution_id, &name, &exit, mode, None, false)
+                .await
+        };
+        or_die(self.inner.to_its_end(complete).await);
     }
 
     /// Every execution of a registered workflow that has not completed: running ones, and those
@@ -375,6 +380,25 @@ pub enum PayloadError {
 }
 
 impl Inner {
+    /// Runs `change` to its end also when the caller stops waiting for it: stopped halfway, it
+    /// would leave storage and memory apart, and the execution waiting for a wake that came.
+    async fn to_its_end<T: Send + 'static>(
+        &self,
+        change: impl Future<Output = T> + Send + 'static,
+    ) -> T {
+        // The fiber cannot tell that the caller has a transaction open, and would wait for it.
+        self.sql.assert_outside_transaction();
+        let change = Fiber::<T, Never>::spawn(async move { Ok(change.await) });
+        match change.join().await {
+            Exit::Success { value } => value,
+            Exit::Failure { cause } => match cause.squash() {
+                Reason::Fail { error } => match error {},
+                Reason::Die { defect } => crate::die(defect),
+                Reason::Interrupt { .. } => match crate::interrupt().await {},
+            },
+        }
+    }
+
     async fn interrupt(self: &Arc<Self>, execution_id: &str, cut: bool) {
         let row = or_die(storage::load_execution(&self.sql, execution_id).await);
         if row.is_none_or(|row| is_complete(&row.result)) {
@@ -422,13 +446,17 @@ impl Inner {
     async fn start<W: Workflow>(self: &Arc<Self>, payload: &W) -> String {
         let execution_id = workflow::execution_id::<W>(&self.idempotency_key::<W>()(payload));
         let text = serde_json::to_string(payload).unwrap_or_else(schema_defect);
-        or_die(storage::create_execution(&self.sql, W::TAG, &execution_id, &text).await);
-        let row = or_die(storage::load_execution(&self.sql, &execution_id).await)
-            .expect("the execution was just saved");
-        let inflight = self.execution(&execution_id).inflight;
-        if row.result.is_none() && !inflight {
-            self.wake(&execution_id, WakeMode::Automatic).await;
-        }
+        let (inner, id) = (Arc::clone(self), execution_id.clone());
+        let start = async move {
+            or_die(storage::create_execution(&inner.sql, W::TAG, &id, &text).await);
+            let row = or_die(storage::load_execution(&inner.sql, &id).await)
+                .expect("the execution was just saved");
+            let inflight = inner.execution(&id).inflight;
+            if row.result.is_none() && !inflight {
+                inner.wake(&id, WakeMode::Automatic).await;
+            }
+        };
+        self.to_its_end(start).await;
         execution_id
     }
 
@@ -884,6 +912,8 @@ pub(crate) struct InstanceState {
     activities: Mutex<Vec<String>>,
     /// The steps under way, each from its first read until what it did is stored.
     busy: watch::Sender<usize>,
+    /// Something in the run waits for a wake.
+    waiting: AtomicBool,
     /// Set once the run has suspended, which ends it.
     suspended: watch::Sender<bool>,
     /// `interrupt_unsafe` ended the run.
@@ -908,6 +938,7 @@ impl InstanceState {
             cause: Mutex::new(None),
             activities: Mutex::default(),
             busy: watch::Sender::new(0),
+            waiting: AtomicBool::new(false),
             suspended: watch::Sender::new(false),
             cut,
             compensations: Mutex::new(Vec::new()),
@@ -917,6 +948,7 @@ impl InstanceState {
     /// `Workflow.suspend`: ends the run as suspended once every step beside this one has stored
     /// what it did, so a replay finds it.
     async fn suspend(&self, step: Busy<'_>) -> Never {
+        self.waiting.store(true, Ordering::Release);
         drop(step);
         let mut busy = self.busy.subscribe();
         loop {
@@ -929,6 +961,17 @@ impl InstanceState {
         }
         self.suspended.send_replace(true);
         std::future::pending().await
+    }
+
+    /// A wake came for a run that waits. It suspends to replay before it starts another step, or
+    /// a deadline beside steps that follow each other would never end them.
+    fn is_woken(&self) -> bool {
+        self.waiting.load(Ordering::Acquire)
+            && self
+                .engine
+                .execution(&self.execution_id)
+                .resume_requested
+                .is_some()
     }
 
     fn busy(&self) -> Busy<'_> {
@@ -1067,10 +1110,8 @@ impl<W: Workflow> WorkflowInstance<W> {
             return into_result(decode_stored(&stored));
         }
         // A pending interrupt replays only to rebuild compensations: no new activity runs.
-        if state
-            .stored(engine.interrupt_pending(&state.execution_id).await)
-            .await
-        {
+        let interrupted = engine.interrupt_pending(&state.execution_id).await;
+        if state.stored(interrupted).await || state.is_woken() {
             match state.suspend(busy).await {}
         }
         let entered = state.enter(name);

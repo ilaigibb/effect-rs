@@ -52,7 +52,7 @@ impl<DB: Dialect> SqlClient<DB> {
 
     /// Effect runs a client's statements inside its open transaction; here they would take
     /// another connection and wait on the transaction's lock, so they fail loudly instead.
-    fn assert_outside_transaction(&self) {
+    pub(crate) fn assert_outside_transaction(&self) {
         if IN_TRANSACTION.try_with(|id| *id == self.id()) == Ok(true) {
             rsfx::die(rsfx::Defect::error(
                 "SqlError",
