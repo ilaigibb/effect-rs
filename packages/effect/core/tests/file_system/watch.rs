@@ -302,6 +302,30 @@ async fn a_stream_goes_on_when_one_of_the_same_or_a_nested_folder_is_dropped() {
     scope.close().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streams_that_start_at_once_on_one_folder_miss_nothing() {
+    let scope = Scope::new();
+    let root = folder(&scope).await;
+    for round in 0..20 {
+        let folder = root.join(round.to_string());
+        std::fs::create_dir(&folder).unwrap();
+        let mut streams = Vec::new();
+        for index in 0..8 {
+            let folder = folder.clone();
+            streams.push(tokio::spawn(async move {
+                let mut events = fs::watch(&folder).await.unwrap();
+                let name = format!("file {index}");
+                write(folder.join(&name));
+                until(&mut events, create(&name)).await;
+            }));
+        }
+        for stream in streams {
+            stream.await.unwrap();
+        }
+    }
+    scope.close().await;
+}
+
 #[tokio::test]
 async fn a_folder_made_again_is_watched_while_the_stream_of_the_old_one_is_unread() {
     let scope = Scope::new();

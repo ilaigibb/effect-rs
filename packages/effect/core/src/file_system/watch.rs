@@ -247,7 +247,10 @@ impl Watching {
         // was deleted and made again meanwhile.
         if INOTIFY {
             for target in &self.targets {
-                if let Err(error) = self.shared.watch(&target.folder) {
+                let watched = self
+                    .shared
+                    .watch(&mut lock(&self.shared.watcher), &target.folder);
+                if let Err(error) = watched {
                     self.fail(Arc::new(error));
                     break;
                 }
@@ -402,28 +405,26 @@ impl Shared {
             .collect();
         loop {
             for folder in folders {
-                // Watching again what is watched already loses changes on Windows. On Linux it
-                // does not, and it first tells what happened before.
-                if INOTIFY || !self.is_watched(folder) {
-                    self.watch(folder)?;
+                // Watching again what is watched already loses changes on Windows, so nobody else
+                // may start between the two. On Linux it does not, and it first tells what
+                // happened before.
+                let mut watcher = lock(&self.watcher);
+                if INOTIFY || !is_watched(&watcher, folder) {
+                    self.watch(&mut watcher, folder)?;
                 }
             }
             lock(&notices.waiting).retain(|notice| notice.is_err());
             // Else one was deleted just now, and the event is among those dropped.
-            if folders.iter().all(|folder| self.is_watched(folder)) {
+            let watcher = lock(&self.watcher);
+            if folders.iter().all(|folder| is_watched(&watcher, folder)) {
                 return Ok(subscriptions);
             }
         }
     }
 
-    fn watch(&self, folder: &Path) -> notify::Result<()> {
+    fn watch(&self, watcher: &mut RecommendedWatcher, folder: &Path) -> notify::Result<()> {
         let config = WatchPathConfig::new(self.mode).with_user_data(key(folder));
-        lock(&self.watcher).watch_with(folder, config)
-    }
-
-    fn is_watched(&self, folder: &Path) -> bool {
-        let watched = lock(&self.watcher).watched_paths();
-        watched.is_ok_and(|watched| watched.iter().any(|it| it.path == folder))
+        watcher.watch_with(folder, config)
     }
 
     /// Stops watching `folder`, unless a stream still reads it.
@@ -434,6 +435,11 @@ impl Shared {
             let _ = watcher.unwatch(folder);
         }
     }
+}
+
+fn is_watched(watcher: &RecommendedWatcher, folder: &Path) -> bool {
+    let watched = watcher.watched_paths();
+    watched.is_ok_and(|watched| watched.iter().any(|it| it.path == folder))
 }
 
 /// One stream's interest in one folder.
@@ -505,6 +511,8 @@ impl Readers {
 
     fn tell(&self, notice: notify::Result<Event>) {
         let (path, folder) = match &notice {
+            // macOS names a folder that can be above the watched one.
+            Ok(event) if event.need_rescan() => (None, event.user_data()),
             Ok(event) => (event.paths.first(), event.user_data()),
             Err(error) => (error.paths.first(), error.user_data()),
         };
