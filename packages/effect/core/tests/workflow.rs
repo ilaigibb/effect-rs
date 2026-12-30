@@ -1249,7 +1249,7 @@ async fn a_deadline_ends_steps_that_follow_each_other() {
             |approval: &Approval| approval.id.clone(),
             |_: Approval, workflow| async move {
                 let polls = async {
-                    for n in 0.. {
+                    for n in 0..u32::MAX {
                         let poll = async {
                             tokio::time::sleep(Duration::from_millis(5)).await;
                             Ok::<(), Never>(())

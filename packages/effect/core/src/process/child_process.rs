@@ -13,6 +13,10 @@ use super::Word;
 /// Set on a pipeline, `stdin` reaches its first command and `stdout` and `stderr` its last, whose
 /// ends the handle holds. Every other option reaches all of its commands.
 #[derive(Clone, Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a program holds a few at most, and a box would be in the way of every match"
+)]
 pub enum Command {
     Standard(StandardCommand),
     Piped(PipedCommand),
