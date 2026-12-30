@@ -13,6 +13,9 @@ use rsfx::{Scope, SystemErrorTag};
 
 #[path = "file_system/glob.rs"]
 mod glob;
+#[cfg(feature = "watch")]
+#[path = "file_system/watch.rs"]
+mod watch;
 
 async fn folder(scope: &Scope) -> PathBuf {
     let options = TempOptions {
