@@ -1,4 +1,5 @@
-//! Proc macros for rsfx: `#[derive(Schema)]`, `#[derive(HttpApiError)]`, `#[rpc]` and `import!`.
+//! Proc macros for rsfx: `#[derive(Schema)]`, `#[derive(HttpApiError)]`, `#[rpc]`, `workflow_proxy!` and
+//! `import!`.
 //! Their output names `::rsfx`: a user's dependency, and `rsfx-core` itself inside rsfx.
 
 use proc_macro::TokenStream;
@@ -13,6 +14,16 @@ mod rpc;
 #[proc_macro_attribute]
 pub fn rpc(attr: TokenStream, item: TokenStream) -> TokenStream {
     rpc::expand(attr, item)
+}
+
+mod workflow_proxy;
+
+/// The `WorkflowProxy` of a workflow, named by the RPC that runs it: `workflow_proxy!(order_rpcs::ProcessOrder)`
+/// takes `ProcessOrderDiscard` and `ProcessOrderResume` from the same module. See
+/// `rsfx::workflow::WorkflowProxy`.
+#[proc_macro]
+pub fn workflow_proxy(input: TokenStream) -> TokenStream {
+    workflow_proxy::expand(input.into()).into()
 }
 
 mod http_api;

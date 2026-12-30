@@ -7,16 +7,20 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
+use proxy_rpcs::{Busy, FlakyError};
 use rsfx::cron::Cron;
+use rsfx::rpc::{Failure, RpcClient, RpcError, RpcServer, rpc, rpc_group};
 use rsfx::schedule::{Options, Schedule};
 use rsfx::sql::SqlClient;
 use rsfx::workflow::{
-    CAPTURE_DEFECTS, DurableDeferred, RunStatus, SUSPEND_ON_COMPENSATION_FAILURE,
+    BeforeStart, CAPTURE_DEFECTS, DurableDeferred, RunStatus, SUSPEND_ON_COMPENSATION_FAILURE,
     SUSPEND_ON_FAILURE, Workflow, WorkflowEngine, WorkflowResult, WorkflowRun, execution_id,
+    workflow_proxy,
 };
 use rsfx::{Cause, Exit, Fiber, Never, Reason};
 use serde::{Deserialize, Serialize};
@@ -1547,4 +1551,230 @@ async fn without_capture_defects_a_defect_stores_no_result_and_resume_replays() 
         Ok("loaded".to_string())
     );
     assert_eq!(log.entries(), ["load", "load"]);
+}
+
+/// The RPCs `WorkflowProxy` makes of `Steps`, and those of `Flaky`, whose contract adds a refusal
+/// to the two that start it.
+mod proxy_rpcs {
+    use super::*;
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "_tag")]
+    pub(super) struct Busy {
+        pub(super) id: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(untagged)]
+    pub(super) enum FlakyError {
+        Busy(Busy),
+        StepFailed(StepFailed),
+    }
+
+    impl From<Busy> for FlakyError {
+        fn from(error: Busy) -> Self {
+            Self::Busy(error)
+        }
+    }
+
+    impl From<StepFailed> for FlakyError {
+        fn from(error: StepFailed) -> Self {
+            Self::StepFailed(error)
+        }
+    }
+
+    #[rpc(success = i64, error = StepFailed)]
+    #[derive(Serialize, Deserialize)]
+    pub(super) struct Steps(pub(super) super::Steps);
+
+    #[rpc(success = String)]
+    #[derive(Serialize, Deserialize)]
+    pub(super) struct StepsDiscard(pub(super) super::Steps);
+
+    #[rpc]
+    #[derive(Serialize, Deserialize)]
+    pub(super) struct StepsResume {
+        pub(super) execution_id: String,
+    }
+
+    #[rpc(success = String, error = FlakyError)]
+    #[derive(Serialize, Deserialize)]
+    pub(super) struct Flaky(pub(super) super::Flaky);
+
+    #[rpc(success = String, error = Busy)]
+    #[derive(Serialize, Deserialize)]
+    pub(super) struct FlakyDiscard(pub(super) super::Flaky);
+
+    #[rpc]
+    #[derive(Serialize, Deserialize)]
+    pub(super) struct FlakyResume {
+        pub(super) execution_id: String,
+    }
+}
+
+rpc_group!(struct ProxyRpcs {
+    proxy_rpcs::Steps,
+    proxy_rpcs::StepsDiscard,
+    proxy_rpcs::StepsResume,
+    proxy_rpcs::Flaky,
+    proxy_rpcs::FlakyDiscard,
+    proxy_rpcs::FlakyResume,
+});
+
+/// Refuses every new run while `busy`, and logs `asked` each time it is asked.
+#[derive(Clone, Default)]
+struct NotWhileBusy {
+    busy: Arc<AtomicBool>,
+    log: Log,
+}
+
+impl<E: From<Busy>> BeforeStart<Flaky, E> for NotWhileBusy {
+    async fn before_start(&self, flaky: &Flaky) -> Result<(), Failure<E>> {
+        self.log.push("asked");
+        match self.busy.load(Ordering::Relaxed) {
+            true => Err(Failure::Fail(
+                Busy {
+                    id: flaky.id.clone(),
+                }
+                .into(),
+            )),
+            false => Ok(()),
+        }
+    }
+}
+
+/// An engine whose `Flaky` runs fail once and then answer `done`, served with `before`.
+async fn proxied<B>(
+    db: &TempDb,
+    before: impl FnOnce(&WorkflowEngine) -> B,
+) -> (WorkflowEngine, RpcClient<ProxyRpcs>)
+where
+    B: BeforeStart<Flaky, FlakyError> + BeforeStart<Flaky, Busy>,
+{
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    engine
+        .register(
+            |steps: &Steps| steps.id.clone(),
+            |_: Steps, _| async { Ok(1) },
+        )
+        .await;
+    let runs = Log::default();
+    engine
+        .register(flaky_key, move |_: Flaky, workflow| {
+            let runs = runs.clone();
+            async move {
+                let step = async {
+                    runs.push("run");
+                    match runs.count("run") {
+                        1 => Err(StepFailed { step: "one".into() }),
+                        _ => Ok("done".to_string()),
+                    }
+                };
+                workflow.activity("step", step).await
+            }
+        })
+        .await;
+    let server = RpcServer::builder::<ProxyRpcs>()
+        .workflow(&engine, workflow_proxy!(proxy_rpcs::Steps))
+        .workflow_with(&engine, workflow_proxy!(proxy_rpcs::Flaky), before(&engine))
+        .build()
+        .unwrap();
+    let client = RpcClient::memory(&server);
+    (engine, client)
+}
+
+fn flaky() -> Flaky {
+    Flaky { id: "f".into() }
+}
+
+#[tokio::test]
+async fn a_refusal_arrives_as_the_error_of_each_rpc_that_starts_a_run() {
+    let db = TempDb::new("proxy-refusal");
+    let before = NotWhileBusy::default();
+    before.busy.store(true, Ordering::Relaxed);
+    let (engine, client) = proxied(&db, |_| before.clone()).await;
+    let busy = Busy { id: "f".into() };
+
+    // A run that starts anyway suspends, and its call would wait for good.
+    let execute = client.call(proxy_rpcs::Flaky(flaky()));
+    let executed = tokio::time::timeout(Duration::from_secs(5), execute).await;
+    assert_eq!(
+        executed.expect("the call was refused"),
+        Err(RpcError::Failure(FlakyError::Busy(busy.clone())))
+    );
+    let discarded = client.call(proxy_rpcs::FlakyDiscard(flaky())).await;
+    assert_eq!(discarded, Err(RpcError::Failure(busy)));
+    let id = engine.execution_id(&flaky());
+    assert!(engine.payload::<Flaky>(&id).await.unwrap().is_none());
+
+    // The other workflow asks nothing.
+    let steps = proxy_rpcs::Steps(Steps { id: "a".into() });
+    assert_eq!(client.call(steps).await, Ok(1));
+}
+
+#[tokio::test]
+async fn a_run_that_started_is_joined_and_resumed_without_asking() {
+    let db = TempDb::new("proxy-join");
+    let before = NotWhileBusy::default();
+    let (engine, client) = proxied(&db, |_| before.clone()).await;
+    let started = client.call(proxy_rpcs::FlakyDiscard(flaky())).await;
+    let id = engine.execution_id(&flaky());
+    assert_eq!(started, Ok(id.clone()));
+    until(&engine, |runs| failed(runs, &id)).await;
+
+    before.busy.store(true, Ordering::Relaxed);
+    let joined = client.call(proxy_rpcs::FlakyDiscard(flaky())).await;
+    assert_eq!(joined, Ok(id.clone()));
+    let resume = proxy_rpcs::FlakyResume { execution_id: id };
+    assert_eq!(client.call(resume).await, Ok(()));
+    let done = client.call(proxy_rpcs::Flaky(flaky())).await;
+    assert_eq!(done, Ok("done".to_string()));
+    assert_eq!(before.log.entries(), ["asked"]);
+}
+
+/// The same call sent twice at once: the other one starts the run while this one is asked.
+struct Overtaken(WorkflowEngine);
+
+impl<E: From<Busy>> BeforeStart<Flaky, E> for Overtaken {
+    async fn before_start(&self, flaky: &Flaky) -> Result<(), Failure<E>> {
+        let id = flaky.id.clone();
+        self.0.execute_discard(Flaky { id: id.clone() }).await;
+        Err(Failure::Fail(Busy { id }.into()))
+    }
+}
+
+#[tokio::test]
+async fn a_call_refused_after_another_started_its_run_joins_it() {
+    let db = TempDb::new("proxy-overtaken");
+    let (engine, client) = proxied(&db, |engine| Overtaken(engine.clone())).await;
+    let joined = client.call(proxy_rpcs::FlakyDiscard(flaky())).await;
+    assert_eq!(joined, Ok(engine.execution_id(&flaky())));
+}
+
+#[tokio::test]
+async fn a_resume_leaves_another_workflows_run_alone() {
+    let db = TempDb::new("proxy-resume");
+    let (engine, client) = proxied(&db, |_| NotWhileBusy::default()).await;
+    let started = client.call(proxy_rpcs::FlakyDiscard(flaky())).await;
+    let execution_id = started.unwrap();
+    until(&engine, |runs| failed(runs, &execution_id)).await;
+
+    let resume = proxy_rpcs::StepsResume {
+        execution_id: execution_id.clone(),
+    };
+    assert_eq!(client.call(resume).await, Ok(()));
+    assert!(failed(&engine.runs().get(), &execution_id));
+}
+
+#[tokio::test]
+async fn a_workflow_no_one_serves_is_reported_by_its_three_rpcs() {
+    let db = TempDb::new("proxy-missing");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let server = RpcServer::builder::<ProxyRpcs>()
+        .workflow(&engine, workflow_proxy!(proxy_rpcs::Steps))
+        .build();
+    let Err(missing) = server else {
+        panic!("built without `Flaky`");
+    };
+    assert_eq!(missing.missing, ["Flaky", "FlakyDiscard", "FlakyResume"]);
 }
