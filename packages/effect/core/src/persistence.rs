@@ -673,13 +673,12 @@ pub(crate) mod tests {
         let store = BackingPersistence::memory().make("a");
         let failed: Exit<i64, String> = Exit::fail("NotFound".into());
         store.set_exit("k", &failed, None).await.unwrap();
-        assert_eq!(store.get_exit("k").await.unwrap(), Some(failed));
         let one = Exit::<i64, String>::succeed(1);
         store
-            .set_exit("zero", &one, Some(Duration::ZERO))
+            .set_exit("k", &one, Some(Duration::ZERO))
             .await
             .unwrap();
-        assert_eq!(store.get("zero").await.unwrap(), None);
+        assert_eq!(store.get_exit("k").await.unwrap(), Some(failed));
         store.set("bad", json!(1), None).await.unwrap();
         assert!(store.get_exit::<i64, String>("bad").await.is_err());
     }
