@@ -30,8 +30,9 @@ use super::workflow::{
     self, CAPTURE_DEFECTS, SUSPEND_ON_COMPENSATION_FAILURE, SUSPEND_ON_FAILURE, Workflow,
     WorkflowResult,
 };
+use crate::schedule::Options;
 use crate::sql::{SqlClient, SqlError};
-use crate::{Cause, Defect, Exit, Fiber, Never, Reason, SubscriptionRef, clock};
+use crate::{Cause, Defect, Exit, Fiber, Never, Reason, SubscriptionRef, clock, random};
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 type Compensation = Box<dyn FnOnce(Cause<Value>) -> BoxFuture<()> + Send>;
@@ -1101,10 +1102,96 @@ impl<W: Workflow> WorkflowInstance<W> {
         E: Serialize + DeserializeOwned + Send,
         F: Future<Output = Result<A, E>> + Send,
     {
+        self.attempt(name, 1, self.state.suspend_on_failure, execute)
+            .await
+    }
+
+    /// `Activity.retry`: runs `execute` as the activity `name` again after each error, as `policy`
+    /// says, and fails with the last error once it stops. `execute` is given the attempt, from 1.
+    ///
+    /// Every attempt's exit is stored, and with a schedule so is when it failed, and the wait is a
+    /// [`sleep`](Self::sleep): a restart goes on with the attempt it was at, and with the wait it
+    /// was in. Use it instead of [`retry`](crate::retry) inside an activity, which starts over.
+    ///
+    /// A replay steps `policy` from the start with the stored errors and times, and the first run
+    /// sees an error as it is stored too. So its functions run again, such as a `tap`, and must
+    /// decide the same again. A policy that now allows fewer attempts can fail a step that
+    /// succeeded.
+    ///
+    /// With [`SUSPEND_ON_FAILURE`], an attempt that fails does not suspend the run; the last error
+    /// does once the workflow fails with it. It is stored, so a resume fails again unless `policy`
+    /// now allows more attempts. A panic is stored too, and never retried.
+    ///
+    /// ```ignore
+    /// let backoff = Schedule::exponential(Duration::from_secs(1)).jittered().up_to_times(5);
+    /// workflow.activity_retry("Download", backoff, |_attempt| download(&url)).await?;
+    /// ```
+    pub async fn activity_retry<A, E, F>(
+        &self,
+        name: &str,
+        policy: impl Into<Options<E>>,
+        mut execute: impl FnMut(u32) -> F + Send,
+    ) -> Result<A, E>
+    where
+        A: Serialize + DeserializeOwned + Send,
+        E: Serialize + DeserializeOwned + Send,
+        F: Future<Output = Result<A, E>> + Send,
+    {
+        let policy = policy.into();
+        let timed = policy.has_schedule();
+        // Seeded, as in Effect: a replay that drew another jitter could stop the retry early.
+        let seed = |key: &str| format!("{}/{key}", self.state.execution_id);
+        let mut step = random::seeded(&seed(&format!("Activity.retry/{name}")), || {
+            policy.start_at()
+        });
+        let mut attempt = 1;
+        loop {
+            // Calls `execute` only once the attempt runs: a stored one must do nothing on replay.
+            let run = async { execute(attempt).await };
+            let error = match self.attempt(name, attempt, false, run).await {
+                Ok(value) => return Ok(value),
+                Err(error) => error,
+            };
+            let key = format!("Activity.retry/{name}/{attempt}");
+            let failed_at = match timed {
+                // A replay steps the schedule with the times the first run saw.
+                true => {
+                    let now = async { Ok::<_, Never>(now_millis()) };
+                    let stored = self.activity(&key, now).await;
+                    stored.unwrap_or_else(|never| match never {})
+                }
+                false => 0,
+            };
+            let failed_at = Duration::from_millis(failed_at.max(0) as u64);
+            // `Schedule::cron` reads the clocks itself, so they stop too.
+            let next = random::seeded(&seed(&key), || {
+                clock::stopped_at(failed_at, || step(failed_at, &error))
+            });
+            let Some(next) = next else {
+                return Err(error);
+            };
+            self.sleep(&key, next.duration).await;
+            attempt += 1;
+        }
+    }
+
+    /// Runs the attempt `attempt` of the activity `name`, unless its exit is stored.
+    async fn attempt<A, E, F>(
+        &self,
+        name: &str,
+        attempt: u32,
+        suspend_on_failure: bool,
+        execute: F,
+    ) -> Result<A, E>
+    where
+        A: Serialize + DeserializeOwned + Send,
+        E: Serialize + DeserializeOwned + Send,
+        F: Future<Output = Result<A, E>> + Send,
+    {
         let state = &self.state;
         let engine = &state.engine;
         let busy = state.busy();
-        let key = format!("{name}/1");
+        let key = format!("{name}/{attempt}");
         let stored = storage::load_activity(&engine.sql, &state.execution_id, &key).await;
         if let Some(stored) = state.stored(stored).await {
             return into_result(decode_stored(&stored));
@@ -1119,9 +1206,7 @@ impl<W: Workflow> WorkflowInstance<W> {
             Ok(result) => result.into(),
             Err(defect) => Exit::die(defect),
         };
-        if state.suspend_on_failure
-            && let Exit::Failure { cause } = exit
-        {
+        if suspend_on_failure && let Exit::Failure { cause } = exit {
             drop(entered);
             state.failed.store(true, Ordering::Release);
             let cause = squash_to_die(cause);
@@ -1145,11 +1230,13 @@ impl<W: Workflow> WorkflowInstance<W> {
         let saved = storage::save_activity(&engine.sql, &state.execution_id, &key, &text).await;
         state.stored(saved).await;
         drop(entered);
-        into_result(exit)
+        // What a replay gets, also where the stored form leaves something out.
+        into_result(decode_stored(&text))
     }
 
     /// `Activity.idempotencyKey(name)`: a key for an outside call made in an activity, the same
-    /// on every run of this execution, so the outside service can drop a repeat.
+    /// on every run of this execution, so the outside service can drop a repeat. For a key per
+    /// attempt, as `includeAttempt`, name it `{attempt}-{name}`.
     pub fn idempotency_key(&self, name: &str) -> String {
         workflow::hash_digest(&format!("{}-{name}", self.state.execution_id))
     }

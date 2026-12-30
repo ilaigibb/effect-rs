@@ -12,6 +12,10 @@ Read Effect's `LLMS.md` on workflows first: the model is the same.
 - A run replays the body from the start. An activity that already finished
   returns its stored result instead of running again. One that a crash cut
   short runs again, so give outside services `workflow.idempotency_key(name)`.
+- `activity_retry(name, policy, |attempt| ..)` is `Activity.retry`: a `Schedule`
+  or `schedule::Options` says when to go again. Attempts and waits are stored, so
+  a restart continues with the attempt it was at. Prefer it to `rsfx::retry`
+  inside an activity, which starts over.
 - `Workflow.SuspendOnFailure` suspends a failed run instead of failing it, and
   `resume` runs the failed step again.
 - `with_compensation` undoes a step when the workflow fails, last step first.
@@ -46,4 +50,4 @@ a schema of its own, such as a `Schema.TaggedError`, so the workflow and its
 schema as its payload cannot be imported: Rust names the payload after the
 workflow, so give `Workflow.make` the payload's fields.
 
-Not built yet: `Activity.retry` and child workflows.
+Not built yet: child workflows.

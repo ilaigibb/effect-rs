@@ -309,7 +309,7 @@ fn cron_step<Tz: TimeZone>(
 /// negative or no number is no delay, as in Effect.
 fn scale(duration: Duration, factor: f64) -> Duration {
     let seconds = duration.as_secs_f64() * factor;
-    // Not `seconds <= 0.0`, which a NaN would pass.
+    // A NaN fails this too, so it gives no delay.
     if seconds > 0.0 {
         Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX)
     } else {
@@ -373,7 +373,10 @@ impl Step {
         reason = "it reads the clock, so it is no sequence"
     )]
     pub fn next(&mut self) -> Option<Metadata> {
-        let now = crate::clock::monotonic();
+        self.next_at(crate::clock::monotonic())
+    }
+
+    fn next_at(&mut self, now: Duration) -> Option<Metadata> {
         let delay = (self.step)(now)?;
         Some(self.recurrences.next(now, delay))
     }
@@ -417,6 +420,11 @@ impl<Input> Options<Input> {
         self
     }
 
+    #[cfg(feature = "workflow")]
+    pub(crate) fn has_schedule(&self) -> bool {
+        self.schedule.is_some()
+    }
+
     /// Goes again at most `times` times.
     pub fn times(mut self, times: u32) -> Self {
         self.times = Some(times);
@@ -435,10 +443,16 @@ impl<Input> Options<Input> {
 
     /// Starts the policy: what it returns is given each error or value, and answers the
     /// repetition to wait for, or `None` to stop.
-    fn start(mut self) -> impl FnMut(&Input) -> Option<Metadata> + Send {
+    fn start(self) -> impl FnMut(&Input) -> Option<Metadata> + Send {
+        let mut step = self.start_at();
+        move |input| step(crate::clock::monotonic(), input)
+    }
+
+    /// [`Self::start`], told the time as [`Schedule::from_step`] is.
+    pub(crate) fn start_at(mut self) -> impl FnMut(Duration, &Input) -> Option<Metadata> + Send {
         let mut step = self.schedule.unwrap_or_else(Schedule::forever).to_step();
-        move |input| {
-            let meta = step.next()?;
+        move |now, input| {
+            let meta = step.next_at(now)?;
             let go = self.r#while.as_mut().is_none_or(|f| f(input))
                 && !self.until.as_mut().is_some_and(|f| f(input))
                 && self.times.is_none_or(|times| meta.attempt <= times);

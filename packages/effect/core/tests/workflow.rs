@@ -3,14 +3,16 @@
 
 extern crate rsfx_core as rsfx;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
+use rsfx::cron::Cron;
+use rsfx::schedule::{Options, Schedule};
 use rsfx::sql::SqlClient;
 use rsfx::workflow::{
     CAPTURE_DEFECTS, DurableDeferred, RunStatus, SUSPEND_ON_COMPENSATION_FAILURE,
@@ -372,6 +374,315 @@ async fn a_failure_suspends_and_resume_runs_the_failed_step_again() {
         })
     );
     assert_eq!(log.entries(), ["prepare", "fetch", "fetch"]);
+}
+
+/// Registers a workflow of one step, retried as `policy` says, that logs `run` for each run of the
+/// body and its number for each attempt. The step fails until attempt `succeeds_at`.
+async fn register_retry<W>(
+    engine: &WorkflowEngine,
+    key: fn(&W) -> String,
+    policy: fn() -> Options<StepFailed>,
+    succeeds_at: u32,
+    log: &Log,
+) where
+    W: Workflow<Success = String, Error = StepFailed>,
+{
+    let log = log.clone();
+    engine
+        .register(key, move |_: W, workflow| {
+            let log = log.clone();
+            async move {
+                log.push("run");
+                workflow
+                    .activity_retry("step", policy(), |attempt| {
+                        log.push(attempt.to_string());
+                        std::future::ready(match attempt >= succeeds_at {
+                            true => Ok("done".to_string()),
+                            false => Err(StepFailed {
+                                step: attempt.to_string(),
+                            }),
+                        })
+                    })
+                    .await
+            }
+        })
+        .await;
+}
+
+fn flaky_key(flaky: &Flaky) -> String {
+    flaky.id.clone()
+}
+
+fn failed(runs: &BTreeMap<String, WorkflowRun>, id: &str) -> bool {
+    matches!(
+        status(runs, id),
+        Some(RunStatus::Suspended { failed: true, .. })
+    )
+}
+
+#[tokio::test]
+async fn a_retried_activity_succeeds_without_suspending_on_its_failures() {
+    let db = TempDb::new("retry");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    register_retry(&engine, flaky_key, || Options::new().times(3), 3, &log).await;
+    assert_eq!(
+        engine.execute(Flaky { id: "r".into() }).await,
+        Ok("done".to_string())
+    );
+    assert_eq!(log.entries(), ["run", "1", "2", "3"]);
+}
+
+#[tokio::test]
+async fn an_exhausted_retry_suspends_and_a_resume_continues_only_if_the_policy_allows_more() {
+    let db = TempDb::new("retry-exhausted");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    register_retry(&engine, flaky_key, || Options::new().times(2), 4, &log).await;
+    let id = engine.execute_discard(Flaky { id: "r".into() }).await;
+    until(&engine, |runs| failed(runs, &id)).await;
+    assert_eq!(log.entries(), ["run", "1", "2", "3"]);
+
+    // The stored failures replay, so no attempt runs again.
+    engine.resume(&id).await;
+    until(&engine, |runs| failed(runs, &id) && log.count("run") == 2).await;
+    assert_eq!(log.entries(), ["run", "1", "2", "3", "run"]);
+
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    register_retry(&engine, flaky_key, || Options::new().times(3), 4, &log).await;
+    engine.resume(&id).await;
+    until(&engine, |runs| !runs.contains_key(&id)).await;
+    assert_eq!(log.count("4"), 1);
+    assert_eq!(log.count("1"), 1);
+}
+
+#[tokio::test]
+async fn a_retry_schedule_continues_across_suspensions_from_its_stored_times() {
+    let db = TempDb::new("retry-schedule");
+    let sql = db.client().await;
+    let engine = WorkflowEngine::make(sql.clone()).await.unwrap();
+    let log = Log::default();
+    // Every wait suspends the run. A replay that asked the clock again instead of using the stored
+    // times would see no time pass, so `up_to_duration` would never end the retry.
+    let policy = || {
+        Schedule::exponential(Duration::from_millis(100))
+            .up_to_duration(Duration::from_millis(250))
+            .into()
+    };
+    register_retry(
+        &engine,
+        |steps: &Retried| steps.id.clone(),
+        policy,
+        99,
+        &log,
+    )
+    .await;
+    let result = engine.execute(Retried { id: "r".into() });
+    let result = tokio::time::timeout(Duration::from_secs(20), result)
+        .await
+        .expect("the retry ended");
+
+    let failed_at: Vec<i64> = sqlx::query_scalar(
+        "SELECT CAST(json_extract(exit, '$.value') AS INTEGER) FROM workflow_activities
+         WHERE key LIKE 'Activity.retry/%' ORDER BY key",
+    )
+    .fetch_all(&sql)
+    .await
+    .unwrap();
+    // A slow machine may need fewer attempts to pass 250 ms, so the times say how many are right.
+    let attempts = 1 + failed_at
+        .iter()
+        .position(|at| at - failed_at[0] > 250)
+        .expect("the retry ended past its duration");
+    assert_eq!(failed_at.len(), attempts);
+    let step = attempts.to_string();
+    assert_eq!(result, Err(StepFailed { step }));
+    let each_once: Vec<String> = (1..=attempts)
+        .flat_map(|attempt| ["run".to_string(), attempt.to_string()])
+        .collect();
+    assert_eq!(log.entries(), each_once);
+    for (at, pair) in failed_at.windows(2).enumerate() {
+        let wait = pair[1] - pair[0];
+        assert!(wait >= 100 << at, "wait {at} was {wait} ms");
+    }
+}
+
+/// The schedule stops on its own jittered delay, so a replay that drew other numbers would stop
+/// before an attempt that ran.
+#[tokio::test]
+async fn a_replay_repeats_the_jitter_of_the_first_run() {
+    let db = TempDb::new("retry-jitter");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|steps: &Retried| steps.id.clone(), {
+            let log = log.clone();
+            move |steps: Retried, workflow| {
+                let log = log.clone();
+                async move {
+                    let policy = Schedule::exponential(Duration::from_millis(4))
+                        .jittered()
+                        .r#while(|meta| meta.duration <= Duration::from_millis(8));
+                    let last = workflow
+                        .activity_retry("step", policy, |attempt| {
+                            log.push(steps.id.clone());
+                            let failed = StepFailed {
+                                step: attempt.to_string(),
+                            };
+                            std::future::ready(Err::<String, _>(failed))
+                        })
+                        .await;
+                    // Suspends, so the attempts are decided once more.
+                    workflow.sleep("after", Duration::from_millis(1)).await;
+                    last
+                }
+            }
+        })
+        .await;
+    let mut ends = HashSet::new();
+    for id in 0..40 {
+        let id = id.to_string();
+        let result = engine.execute(Retried { id: id.clone() }).await;
+        let step = log.count(&id).to_string();
+        assert_eq!(result, Err(StepFailed { step: step.clone() }), "run {id}");
+        ends.insert(step);
+    }
+    assert!(ends.len() > 1, "each execution draws its own jitter");
+}
+
+/// The first attempt fails 400 ms before a match, a short enough wait, and the second 800 ms before
+/// one. A replay that asked the clock would find the first wait too long.
+#[tokio::test]
+async fn a_replay_of_a_cron_retry_sees_the_time_of_the_first_run() {
+    let db = TempDb::new("retry-cron");
+    let sql = db.client().await;
+    let engine = WorkflowEngine::make(sql.clone()).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|steps: &Retried| steps.id.clone(), {
+            let log = log.clone();
+            move |_: Retried, workflow| {
+                let log = log.clone();
+                async move {
+                    let every_second = Cron::parse("* * * * * *", chrono_tz::UTC).unwrap();
+                    let policy = Schedule::cron(every_second)
+                        .r#while(|meta| meta.duration <= Duration::from_millis(500));
+                    let last = workflow
+                        .activity_retry("step", policy, |attempt| {
+                            log.push("step");
+                            async move {
+                                until_millisecond(if attempt == 1 { 600 } else { 200 }).await;
+                                let step = attempt.to_string();
+                                Err::<String, _>(StepFailed { step })
+                            }
+                        })
+                        .await;
+                    // Suspends, so the attempts are decided once more.
+                    workflow.sleep("after", Duration::from_millis(1)).await;
+                    last
+                }
+            }
+        })
+        .await;
+    let result = engine.execute(Retried { id: "r".into() }).await;
+    let attempts = log.count("step");
+    let step = attempts.to_string();
+    assert_eq!(result, Err(StepFailed { step }));
+    // The replay after a wait is the first to decide again, before the attempt it waited for.
+    let waits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM workflow_clocks WHERE name LIKE 'Activity.retry/%'",
+    )
+    .fetch_one(&sql)
+    .await
+    .unwrap();
+    assert_eq!(waits, attempts as i64 - 1, "an attempt follows every wait");
+}
+
+/// Waits until the clock is `millisecond` into a second.
+async fn until_millisecond(millisecond: u32) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let wait = (1000 + millisecond - now.subsec_millis()) % 1000;
+    tokio::time::sleep(Duration::from_millis(wait.into())).await;
+}
+
+#[tokio::test]
+async fn a_retry_policy_sees_an_error_as_it_is_stored() {
+    #[derive(Serialize, Deserialize)]
+    struct Offline {
+        #[serde(skip)]
+        retryable: bool,
+    }
+    let db = TempDb::new("retry-stored-error");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|steps: &Retried| steps.id.clone(), {
+            let log = log.clone();
+            move |_: Retried, workflow| {
+                let log = log.clone();
+                async move {
+                    let policy = Options::new()
+                        .schedule(Schedule::recurs(3))
+                        .r#while(|offline: &Offline| offline.retryable);
+                    let step = workflow.activity_retry("step", policy, |attempt| {
+                        log.push(attempt.to_string());
+                        std::future::ready(Err::<String, _>(Offline { retryable: true }))
+                    });
+                    step.await.map_err(|offline| StepFailed {
+                        step: offline.retryable.to_string(),
+                    })
+                }
+            }
+        })
+        .await;
+    let result = engine.execute(Retried { id: "r".into() }).await;
+    let step = "false".to_owned();
+    assert_eq!(result, Err(StepFailed { step }));
+    // A replay reads the stored error, which would stop after the first attempt.
+    assert_eq!(log.entries(), ["1"]);
+}
+
+#[tokio::test]
+async fn a_defect_in_a_retried_activity_is_not_retried() {
+    let db = TempDb::new("retry-defect");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    engine
+        .register(|steps: &Retried| steps.id.clone(), {
+            let log = log.clone();
+            move |_: Retried, workflow| {
+                let log = log.clone();
+                async move {
+                    let step = workflow.activity_retry("step", Schedule::forever(), |_| async {
+                        log.push("step");
+                        rsfx::die("broken")
+                    });
+                    step.await
+                }
+            }
+        })
+        .await;
+    let id = engine.execute_discard(Retried { id: "r".into() }).await;
+    until(&engine, |runs| !runs.contains_key(&id)).await;
+    let Some(WorkflowResult::Complete {
+        exit: Exit::Failure { cause },
+    }) = engine.poll::<Retried>(&id).await
+    else {
+        panic!("the defect ended the workflow");
+    };
+    assert!(cause.has_dies());
+    assert_eq!(log.entries(), ["step"]);
+}
+
+#[derive(Serialize, Deserialize)]
+struct Retried {
+    id: String,
+}
+
+impl Workflow for Retried {
+    const TAG: &'static str = "Retried";
+    type Success = String;
+    type Error = StepFailed;
 }
 
 #[derive(Serialize, Deserialize)]
