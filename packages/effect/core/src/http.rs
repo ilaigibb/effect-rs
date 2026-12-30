@@ -7,6 +7,8 @@
 #[cfg(feature = "http")]
 mod body;
 pub mod cookies;
+#[cfg(feature = "http")]
+mod etag;
 pub mod find_my_way;
 mod headers;
 #[cfg(feature = "http")]
@@ -21,7 +23,13 @@ pub mod http_client_response;
 mod http_router;
 #[cfg(feature = "http")]
 mod http_server;
+#[cfg(feature = "http")]
+pub mod http_static_server;
 pub mod http_trace_context;
+#[cfg(feature = "http")]
+pub mod mime;
+#[cfg(feature = "http")]
+pub mod multipart;
 #[cfg(feature = "websocket")]
 mod upgrade;
 #[cfg(feature = "http")]
@@ -34,6 +42,8 @@ pub(crate) use body::describe;
 pub use body::{Body, BoxError};
 #[cfg(feature = "http")]
 pub use bytes::Bytes;
+#[cfg(feature = "http")]
+pub use etag::Etag;
 pub use headers::Headers;
 pub use http;
 #[cfg(feature = "http")]
@@ -48,6 +58,10 @@ pub use http_client_request::HttpClientRequest;
 pub use http_router::HttpRouter;
 #[cfg(feature = "http")]
 pub use http_server::{Handler, HttpServer, RemoteAddress, empty_response};
+#[cfg(feature = "http")]
+pub use http_static_server::HttpStaticServer;
+#[cfg(feature = "http")]
+pub use multipart::{Multipart, MultipartError, MultipartLimits};
 #[cfg(feature = "tls")]
 pub use rustls;
 #[cfg(feature = "websocket")]

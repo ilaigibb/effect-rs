@@ -9,6 +9,9 @@ Requests, responses and headers are the `http` crate's, with one `Body` type, so
 `HttpClientRequest` is only a builder and `http_client_response` a module of
 functions. `HttpClient::make` turns any function into a client, for tests.
 
+`HttpStaticServer` serves a folder and `Multipart` reads uploads. With only
+those pieces needed, `Etag` and `mime::get_type` stand on their own.
+
 `rsfx::http_api` is `effect/http-api`. Import an `HttpApi` from TypeScript and
 Rust serves it so Effect's `HttpApiClient` cannot tell it from `HttpApiBuilder`,
 and calls it, Effect's server included, as `HttpApiClient.make` does. A

@@ -55,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: "cargo test -p rsfx-core --features process --lib -- process:: file_system:: path glob"
+      - run: "cargo test -p rsfx-core --features process --lib -- process:: file_system:: path glob http::"
       - run: cargo test -p rsfx-core --features process --test file_system
 
   # The Tauri plugin is its own Cargo workspace, so `check` never builds Tauri.
