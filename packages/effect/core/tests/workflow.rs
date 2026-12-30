@@ -877,6 +877,166 @@ async fn a_durable_clock_and_deferred_suspend_the_run_until_they_complete() {
     assert_eq!(log.entries(), ["ask"]);
 }
 
+#[tokio::test]
+async fn steps_beside_a_suspension_run_to_their_end() {
+    let db = TempDb::new("beside");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let log = Log::default();
+    let decision = DurableDeferred::<String>::make("decision");
+    engine
+        .register(|approval: &Approval| approval.id.clone(), {
+            let log = log.clone();
+            let decision = decision.clone();
+            move |_: Approval, workflow| {
+                let log = log.clone();
+                let decision = decision.clone();
+                async move {
+                    let steps = async {
+                        for step in ["pack", "label", "weigh"] {
+                            let pushed = async {
+                                log.push(step);
+                                Ok::<(), Never>(())
+                            };
+                            workflow.activity(step, pushed).await?;
+                        }
+                        Ok(())
+                    };
+                    let (decided, packed) = tokio::join!(workflow.await_deferred(&decision), steps);
+                    packed?;
+                    decided
+                }
+            }
+        })
+        .await;
+
+    let id = engine.execute_discard(Approval { id: "a".into() }).await;
+    until(&engine, |runs| {
+        matches!(status(runs, &id), Some(RunStatus::Suspended { .. }))
+    })
+    .await;
+    assert_eq!(log.entries(), ["pack", "label", "weigh"]);
+    engine
+        .deferred_done(&id, &decision, Exit::succeed("approved".to_string()))
+        .await;
+    assert_eq!(
+        engine.execute(Approval { id: "a".into() }).await,
+        Ok("approved".to_string())
+    );
+    assert_eq!(log.entries(), ["pack", "label", "weigh"]);
+}
+
+#[tokio::test]
+async fn a_deadline_ends_steps_that_follow_each_other() {
+    let db = TempDb::new("deadline");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    engine
+        .register(
+            |approval: &Approval| approval.id.clone(),
+            |_: Approval, workflow| async move {
+                let polls = async {
+                    for n in 0.. {
+                        let poll = async {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                            Ok::<(), Never>(())
+                        };
+                        let _ = workflow.activity(&format!("poll {n}"), poll).await;
+                    }
+                };
+                tokio::select! {
+                    () = workflow.sleep("deadline", Duration::from_millis(50)) => {}
+                    () = polls => {}
+                }
+                Ok("timed out".to_string())
+            },
+        )
+        .await;
+    let result = engine.execute(Approval { id: "a".into() });
+    let result = tokio::time::timeout(Duration::from_secs(20), result).await;
+    assert_eq!(result, Ok(Ok("timed out".to_string())));
+}
+
+/// A caller that goes away halfway, as a client that disconnects does, at many points in time.
+#[tokio::test]
+async fn a_deferred_completes_whole_when_its_caller_goes_away() {
+    let db = TempDb::new("caller");
+    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let decision = DurableDeferred::<String>::make("decision");
+    engine
+        .register(|approval: &Approval| approval.id.clone(), {
+            let decision = decision.clone();
+            move |_: Approval, workflow| {
+                let decision = decision.clone();
+                async move { workflow.await_deferred(&decision).await }
+            }
+        })
+        .await;
+    let mut ids = Vec::new();
+    for id in 0..60 {
+        let id = id.to_string();
+        ids.push(engine.execute_discard(Approval { id }).await);
+    }
+    until(&engine, |runs| {
+        let suspended = |run: &WorkflowRun| matches!(run.status, RunStatus::Suspended { .. });
+        runs.len() == ids.len() && runs.values().all(suspended)
+    })
+    .await;
+    let approved = || Exit::succeed("approved".to_string());
+    for (n, id) in ids.iter().enumerate() {
+        let started = std::time::Instant::now();
+        let mut done = std::pin::pin!(engine.deferred_done(id, &decision, approved()));
+        while started.elapsed() < Duration::from_micros(100) * n as u32 {
+            tokio::select! {
+                biased;
+                () = &mut done => break,
+                () = tokio::task::yield_now() => {}
+            }
+        }
+    }
+    for id in &ids {
+        engine.deferred_done(id, &decision, approved()).await;
+    }
+    until(&engine, |runs| runs.is_empty()).await;
+}
+
+/// A clock that fires as its run suspends starts a replay, which a stopped process must still
+/// find owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replay_in_progress_is_always_owed_in_storage() {
+    const RUNS: usize = 100;
+    let db = TempDb::new("owed");
+    let sql = db.client().await;
+    let engine = WorkflowEngine::make(sql.clone()).await.unwrap();
+    engine
+        .register(
+            |approval: &Approval| approval.id.clone(),
+            |approval: Approval, workflow| async move {
+                // Many different waits, so some clocks fire just as their run suspends.
+                let wait = 1 + approval.id.parse::<u64>().unwrap() % 20;
+                workflow
+                    .sleep("cool-off", Duration::from_millis(wait))
+                    .await;
+                workflow.activity("ship", std::future::pending()).await
+            },
+        )
+        .await;
+    for id in 0..RUNS {
+        engine
+            .execute_discard(Approval { id: id.to_string() })
+            .await;
+    }
+    until(&engine, |runs| {
+        let shipping = runs.values().filter(|run| run.activities == ["ship"]);
+        shipping.count() == RUNS
+    })
+    .await;
+    let forgotten: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM workflow_executions WHERE resume_pending = 0")
+            .fetch_one(&sql)
+            .await
+            .unwrap();
+    assert_eq!(forgotten, 0, "a restart would never finish these runs");
+}
+
 /// The workflow of `a_clock_and_deferred_outlive_a_restart`: it asks once, sleeps on a durable
 /// clock, then waits for a decision.
 async fn register_approval(engine: &WorkflowEngine, sql: SqlClient<Sqlite>) {
