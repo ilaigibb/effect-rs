@@ -246,7 +246,7 @@ async fn a_folder_behind_a_link_is_watched_and_links_in_it_are_not_followed() {
     for name in ["real", "outside"] {
         std::fs::create_dir(root.join(name)).unwrap();
     }
-    link_folder(&root.join("outside"), &root.join("real/inner"));
+    link_folder(&root.join("outside"), &root.join("real").join("inner"));
     link_folder(&root.join("real"), &root.join("link"));
     let mut events = fs::watch_with(root.join("link"), RECURSIVE).await.unwrap();
 

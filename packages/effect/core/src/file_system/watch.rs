@@ -45,7 +45,7 @@ pub async fn watch(path: impl AsRef<Path>) -> Result<WatchStream> {
 /// A rename is a `Remove` of the old name and a `Create` of the new one, so a file saved through a
 /// temporary one is created again. A file is watched by its name, and stays so through that. With
 /// `recursive`, a folder that appears brings a `Create` for everything in it. One change can be
-/// more than one event, and a new file can be created twice.
+/// more than one event, and a new file can have several `Create`s.
 ///
 /// Once the folder is deleted, the stream ends after a `Remove` of it. Linux ends it when the
 /// folder is renamed, too; Windows does not tell. A folder below it that cannot be watched is an
@@ -209,14 +209,18 @@ impl Watching {
             self.ready.push_back(Ok(change(name)));
             let is_new = is_renamed || matches!(event.kind, EventKind::Create(_));
             if is_new && !is_removed && self.mode == RecursiveMode::Recursive {
-                self.read_new(&path, is_renamed);
+                self.read_new(&path, !INOTIFY || is_renamed);
             }
         }
     }
 
-    /// Reports what is in the folder at `path`, which just appeared, where the OS does not.
-    fn read_new(&mut self, path: &Path, is_renamed: bool) {
-        if !(is_renamed || INOTIFY) || !fs::symlink_metadata(path).is_ok_and(|new| new.is_dir()) {
+    /// Reports what is in the folder at `path`, which just appeared. inotify misses what is put in
+    /// a new folder before it is watched, and no OS tells what a folder that is moved in holds.
+    /// Windows calls that one made, too.
+    ///
+    /// Without `deep` the folders in it are left out, since notify's inotify walk reports each.
+    fn read_new(&mut self, path: &Path, deep: bool) {
+        if !fs::symlink_metadata(path).is_ok_and(|new| new.is_dir()) {
             return;
         }
         // Answered once the folder is watched, so what is made after this listing is seen.
@@ -227,8 +231,7 @@ impl Watching {
             let entries = fs::read_dir(folder).into_iter().flatten().flatten();
             for entry in entries {
                 let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-                // notify reports the folders in a folder that was made, but not in a renamed one.
-                if is_folder && !is_renamed {
+                if is_folder && !deep {
                     continue;
                 }
                 let path = entry.path();
