@@ -26,11 +26,12 @@ runtime that make cancel and tests behave as they do in Effect:
   `take`, `take_all`, `take_n` and `take_between` answer `Ok(None)` once the
   queue `end`ed and `Err` once it `fail`ed, after the messages already offered.
   `end_with` is `Queue.into`: it runs a producer and ends the queue however the
-  producer ends. `stream` is `Stream.fromQueue`. A take on a shut down queue
-  interrupts its fiber. For one consumer and none of this, use tokio's `mpsc`.
+  producer ends, once it has started. `stream` is `Stream.fromQueue`. A take on
+  a shut down or interrupted queue interrupts its fiber, and waits forever
+  outside one, so run both sides with `Fiber::spawn`. For one consumer and none of this, use tokio's `mpsc`.
 - `Deferred` is Effect's: a result set once (`succeed`, `fail`, `done`) for all
   who `wait`. `complete` runs a future and settles it even when the future
-  panics or is dropped. `exit` waits for the `Exit`, for callers outside a fiber.
+  panics or is dropped, once it has started. `exit` waits for the `Exit`, for callers outside a fiber.
 - `Latch` is Effect's: `wait` returns once it is `open`, and `release` lets
   through only who waits now.
 - `rsfx::retry` and `rsfx::repeat` are `Effect.retry` and `Effect.repeat`,

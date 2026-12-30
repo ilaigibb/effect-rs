@@ -696,6 +696,107 @@ async fn a_take_with_no_end_of_messages_lets_other_tasks_run() {
     assert!(interrupted.is_ok());
 }
 
+#[tokio::test]
+async fn a_stream_whose_next_was_given_up_holds_up_no_take() {
+    for capacity in [0, 1, usize::MAX] {
+        let queue = Queue::<i32>::bounded(capacity);
+        let mut stream = queue.stream();
+        assert!(next(&mut stream).is_pending());
+        let live = spawn({
+            let queue = queue.clone();
+            async move { queue.take().await }
+        });
+        yield_now().await;
+        assert!(queue.offer(1).await);
+        let live = tokio::time::timeout(Duration::from_secs(5), live.join()).await;
+        let live = live.expect("the take was not woken");
+        assert_eq!(live, Exit::succeed(Ok(Some(1))));
+        queue.end();
+        assert_eq!(next(&mut stream), Poll::Ready(None));
+    }
+}
+
+/// A looping batch of 3 and a looping single take, in turns: whoever is first in line is served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_later_take_does_not_break_up_a_batch_first_in_line() {
+    /// Until every message is taken and `count` takes wait for more.
+    async fn idle(queue: &Queue<i32>, count: usize) {
+        let idle = async {
+            loop {
+                {
+                    let state = queue.lock();
+                    let waiting = state
+                        .waiters
+                        .values()
+                        .filter(|waiter| waiter.waker.is_some());
+                    if state.messages.is_empty() && waiting.count() == count {
+                        return;
+                    }
+                }
+                yield_now().await;
+            }
+        };
+        let idle = tokio::time::timeout(Duration::from_secs(10), idle).await;
+        idle.expect("a wakeup was lost");
+    }
+
+    let queue = Queue::<i32>::unbounded();
+    let batches = spawn({
+        let queue = queue.clone();
+        async move {
+            let mut count = 0;
+            while let Ok(Some(batch)) = queue.take_n(3).await {
+                assert_eq!(batch, [1, 2, 3]);
+                count += 1;
+            }
+            count
+        }
+    });
+    idle(&queue, 1).await;
+    let singles = spawn({
+        let queue = queue.clone();
+        async move {
+            let mut count = 0;
+            while let Ok(Some(_)) = queue.take().await {
+                count += 1;
+            }
+            count
+        }
+    });
+    // On the worker too, whose last woken task runs first: here the single take.
+    let producer = spawn(async move {
+        for _ in 0..300 {
+            idle(&queue, 2).await;
+            queue.offer_all([1, 2, 3]).await;
+        }
+        idle(&queue, 2).await;
+        queue.end();
+    });
+    assert_eq!(producer.join().await, Exit::succeed(()));
+    assert_eq!(batches.join().await, Exit::succeed(150));
+    assert_eq!(singles.join().await, Exit::succeed(450));
+}
+
+#[test]
+fn a_batch_that_has_to_wait_its_turn_holds_back_those_behind_it() {
+    let queue = Queue::<i32>::unbounded();
+    let first = waiting(queue.take());
+    let batch = waiting(queue.take_n(3));
+    let wakes = Arc::new(Counted::default());
+    let waker = Waker::from(Arc::clone(&wakes));
+    let mut last = Box::pin(queue.take());
+    let mut context = Context::from_waker(&waker);
+    assert!(last.as_mut().poll(&mut context).is_pending());
+    queue.try_offer_all([1, 2, 3]);
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 0);
+    // The first leaves too few for the batch, so the last is next.
+    assert_eq!(now(first), Ok(Some(1)));
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+    assert_eq!(now(last), Ok(Some(2)));
+    queue.try_offer_all([4, 5]);
+    assert_eq!(now(batch), Ok(Some(vec![3, 4, 5])));
+}
+
 /// A value and a waker that use the queue when dropped or woken, as a user's may.
 struct Uses(Queue<Uses>);
 

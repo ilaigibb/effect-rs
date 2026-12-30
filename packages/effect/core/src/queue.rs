@@ -18,23 +18,28 @@ use crate::{Cause, Exit, Never};
 /// happens to an offer that finds a bounded one full is its strategy: [`bounded`](Self::bounded)
 /// waits for room, [`dropping`](Self::dropping) turns the new message away and
 /// [`sliding`](Self::sliding) drops the oldest. With a capacity of 0, an offer waits for its take.
+/// Then [`take_all`](Self::take_all) and [`clear`](Self::clear) answer one waiting message, and a
+/// waiting [`peek`](Self::peek) lets one in.
 ///
 /// It ends only when told to. [`end`](Self::end) and [`fail`](Self::fail) refuse new messages and
 /// let the ones already offered be taken; then every take answers `Ok(None)`, or `Err`. After a
 /// [`shutdown`](Self::shutdown), which drops them, or an [`interrupt`](Self::interrupt), a take
-/// interrupts the caller's fiber.
+/// interrupts the caller's fiber. Outside a [`Fiber`](crate::Fiber) nothing can be interrupted, so
+/// there it waits forever.
 ///
 /// Clones share one queue, for producers and consumers alike. Dropping a wait is always safe: a
-/// take has taken nothing, and an offer withdraws the messages not yet let in.
+/// take has taken nothing, and an offer withdraws the messages not yet let in. A take woken for messages holds them back from
+/// later takes until it is polled or dropped; a [`stream`](Self::stream) holds back none.
 ///
 /// ```ignore
-/// use rsfx::Queue;
+/// use rsfx::{Fiber, Never, Queue};
 ///
 /// let jobs: Queue<Job> = Queue::bounded(16);
-/// tokio::spawn({
+/// let producer = Fiber::<bool, Never>::spawn({
 ///     let jobs = jobs.clone();
-///     async move { jobs.end_with(find_jobs(&jobs)).await }
+///     async move { Ok(jobs.end_with(find_jobs(&jobs)).await) }
 /// });
+/// // In a fiber too, so that interrupting the producer ends this loop.
 /// while let Ok(Some(job)) = jobs.take().await {
 ///     run(job).await;
 /// }
@@ -91,6 +96,8 @@ struct Waiter {
 enum Needs {
     /// At least this many messages, to take them.
     Take(usize),
+    /// A message, for a stream, which may be kept long after its `next` was given up.
+    Next,
     /// A message, to look at it.
     Peek,
     /// The queue to be done.
@@ -201,21 +208,28 @@ impl<A, E> State<A, E> {
             .then(|| Ok(self.next_batch(max)))
     }
 
-    /// Whether a waiter would get what it needs now. No more messages come to a queue that is
-    /// ending, nor fit in a full one, so then fewer than `min` are enough.
-    fn is_ready(&self, needs: Needs) -> bool {
-        let Needs::Take(min) = needs else {
-            return needs == Needs::Peek && !self.messages.is_empty();
-        };
-        let enough = match self.ending {
+    /// How many messages a take of at least `min` waits for. No more come to a queue that is ending,
+    /// nor fit in a full one, so then fewer are enough.
+    fn enough(&self, min: usize) -> usize {
+        match self.ending {
             Some(_) => 1,
             None => min.min(self.capacity.max(1)),
+        }
+    }
+
+    /// Whether a waiter would get what it needs now.
+    fn is_ready(&self, needs: Needs) -> bool {
+        let min = match needs {
+            Needs::Take(min) => min,
+            Needs::Next => 1,
+            Needs::Peek => return !self.messages.is_empty(),
+            Needs::Done => return false,
         };
-        self.messages.len() >= enough || (self.capacity == 0 && !self.offers.is_empty())
+        self.messages.len() >= self.enough(min) || (self.capacity == 0 && !self.offers.is_empty())
     }
 
     /// Brings the queue up to date after any change: lets waiting offers in, ends a queue that has
-    /// nothing left, and wakes as many waiters as there are messages.
+    /// nothing left, and wakes the waiters there are messages for.
     fn settle(&mut self) {
         if self.done {
             return;
@@ -248,10 +262,20 @@ impl<A, E> State<A, E> {
             if left == 0 {
                 break;
             }
-            if self.is_ready(waiter.needs) {
-                self.wakes.extend(waiter.waker.take());
-                left -= usize::from(waiter.needs != Needs::Peek);
+            if !self.is_ready(waiter.needs) {
+                continue;
             }
+            let uses = match waiter.needs {
+                Needs::Take(min) => self.enough(min),
+                Needs::Next | Needs::Peek | Needs::Done => 0,
+            };
+            // The takes ahead look first, and this runs again once they have. Going on would let
+            // later takes break up this one's batch.
+            if uses > left {
+                break;
+            }
+            self.wakes.extend(waiter.waker.take());
+            left -= uses;
         }
         self.waiters = waiters;
     }
@@ -585,8 +609,10 @@ impl<A, E: Clone> Queue<A, E> {
 
 impl<A: Send + 'static, E: Send + Sync + 'static> Queue<A, E> {
     /// `Queue.into`: runs `work`, then [`end`](Self::end)s the queue, or fails it as `work` failed.
-    /// A panic is a defect, and dropping this is an interrupt, so no take waits for a producer
-    /// that is gone. Answers whether this ended the queue.
+    /// A panic is a defect, and dropping this is an interrupt. Answers whether this ended the queue.
+    ///
+    /// It does nothing until first polled: a task aborted before it ran leaves the queue open. And
+    /// an interrupt reaches only takes in a [`Fiber`](crate::Fiber); others wait forever.
     pub async fn end_with<T>(&self, work: impl Future<Output = Result<T, E>>) -> bool {
         let queue = self.clone();
         on_exit(work, move |exit| match exit {
@@ -636,7 +662,7 @@ impl<A, E: Clone> Stream for QueueStream<A, E> {
         if *done {
             return Poll::Ready(None);
         }
-        let take = poll_fn(|context| queue.poll_waiter(id, Needs::Take(1), context, State::take));
+        let take = poll_fn(|context| queue.poll_waiter(id, Needs::Next, context, State::take));
         let taken = match ready!(pin!(cooperative(take)).poll(context)) {
             Ok(message) => Ok(Some(message)),
             // Starting over on each poll is fine: an interrupt is the only one that waits.

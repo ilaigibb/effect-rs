@@ -12,8 +12,8 @@ use crate::{Cause, Defect, Exit, FiberId, Never};
 /// Effect's `Deferred`: tokio's [`SetOnce`] holding an [`Exit`]. The first completion wins, and
 /// every method that completes it answers whether it was the first. Clones share one result.
 ///
-/// [`complete`](Self::complete) always settles it, also when its work panics or is dropped, so
-/// nobody waits for work that is gone.
+/// [`complete`](Self::complete) settles it however its work ends, also when the work panics or is
+/// dropped once it started. A task aborted before it ran settles nothing.
 ///
 /// For one sender and one receiver, use tokio's `oneshot`.
 pub struct Deferred<A, E = Never>(Arc<SetOnce<Exit<A, E>>>);
@@ -101,7 +101,7 @@ impl<A: Clone, E: Clone> Deferred<A, E> {
 
 impl<A: Send + Sync + 'static, E: Send + Sync + 'static> Deferred<A, E> {
     /// `Deferred.complete`: runs `work` and completes with how it ended, unless already complete.
-    /// A panic is a defect, and dropping this is an interrupt.
+    /// A panic is a defect, and dropping this once polled is an interrupt.
     pub async fn complete(&self, work: impl Future<Output = Result<A, E>>) -> bool {
         !self.is_done() && self.done_with(work).await
     }
