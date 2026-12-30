@@ -13,6 +13,9 @@ use rsfx::{Scope, SystemErrorTag};
 
 #[path = "file_system/glob.rs"]
 mod glob;
+#[cfg(feature = "watch")]
+#[path = "file_system/watch.rs"]
+mod watch;
 
 async fn folder(scope: &Scope) -> PathBuf {
     let options = TempOptions {
@@ -22,6 +25,21 @@ async fn folder(scope: &Scope) -> PathBuf {
     fs::make_temp_directory_scoped(scope, options)
         .await
         .unwrap()
+}
+
+/// A link to a folder. On Windows a junction, which needs no privilege.
+fn link_folder(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
 }
 
 async fn collect(mut stream: FileStream) -> Vec<Vec<u8>> {

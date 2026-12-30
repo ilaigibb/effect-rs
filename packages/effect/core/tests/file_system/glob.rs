@@ -1,6 +1,5 @@
 //! Effect's glob tests, from `FileSystem.test-utils.ts` and `FileSystem.test.ts`, and our own.
 
-use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 
 use rsfx::glob::escape;
@@ -59,21 +58,6 @@ fn dotted(pattern: &str) -> PathFilter {
 
 fn plain(pattern: &str) -> PathFilter {
     PathFilter::select([pattern]).unwrap()
-}
-
-/// A link to a folder. On Windows a junction, which needs no privilege.
-fn link_folder(target: &Path, link: &Path) {
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, link).unwrap();
-    #[cfg(windows)]
-    {
-        let made = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .args([link, target])
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
-    }
 }
 
 /// `input`, and every entry the walk looked at while it searched for it.

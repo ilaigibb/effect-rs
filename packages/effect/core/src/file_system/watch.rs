@@ -1,0 +1,517 @@
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+
+use futures_core::Stream;
+use futures_core::future::BoxFuture;
+use notify::event::{Event, EventKind, EventKindMask, Flag, ModifyKind, RenameMode};
+use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
+use tokio::sync::Notify;
+
+use super::{MODULE, Result, blocking, failure};
+use crate::{PlatformError, SystemErrorTag};
+
+/// Effect's `WatchEvent`, and [`Rescan`](Self::Rescan). A path is relative to the watched folder,
+/// and empty for the folder itself. For a watched file it is the file's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WatchEvent {
+    Create(PathBuf),
+    Update(PathBuf),
+    Remove(PathBuf),
+    /// Changes came faster than they were read, and some were lost: read the folder again. Later
+    /// changes are reported.
+    Rescan,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WatchOptions {
+    /// Watches the folders below it too, but never through a link.
+    pub recursive: bool,
+}
+
+/// [`watch_with`], without the folders below `path`.
+pub async fn watch(path: impl AsRef<Path>) -> Result<WatchStream> {
+    watch_with(path, WatchOptions::default()).await
+}
+
+/// Reports what changes at `path`, a folder or a file, from when this returns until the stream is
+/// dropped.
+///
+/// A rename is a `Remove` of the old name and a `Create` of the new one, so a file saved through a
+/// temporary one is created again. A file is watched by its name, and stays so through that. With
+/// `recursive`, a folder that appears brings a `Create` for everything in it. One change can be
+/// more than one event, and a new file can have several `Create`s.
+///
+/// Once the folder is deleted, the stream ends after a `Remove` of it. Linux ends it when the
+/// folder is renamed, too; Windows does not tell. A folder below it that cannot be watched is an
+/// error in the stream, which then goes on with the others.
+///
+/// - What a link at `path` leads to is looked up once, at the start.
+/// - Each stream takes a thread, and on Linux an inotify instance, of which a user has 128 by
+///   default.
+/// - On Windows the folders above a watched one cannot be renamed meanwhile.
+pub async fn watch_with(path: impl AsRef<Path>, options: WatchOptions) -> Result<WatchStream> {
+    let path = path.as_ref().to_owned();
+    let watching = blocking("watch", move || Watching::start(path, options)).await?;
+    Ok(WatchStream {
+        next: Some(Box::pin(watching.next())),
+    })
+}
+
+/// Whether each folder is watched alone, whatever `recursive` says.
+const INOTIFY: bool = cfg!(any(target_os = "linux", target_os = "android"));
+
+type Step = Option<(Result<WatchEvent>, Watching)>;
+
+/// Stream returned by [`watch`].
+pub struct WatchStream {
+    next: Option<BoxFuture<'static, Step>>,
+}
+
+impl Stream for WatchStream {
+    type Item = Result<WatchEvent>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let Some(next) = &mut self.next else {
+            return Poll::Ready(None);
+        };
+        let step = std::task::ready!(next.as_mut().poll(cx));
+        self.next = None;
+        Poll::Ready(step.map(|(item, watching)| {
+            self.next = Some(Box::pin(watching.next()));
+            item
+        }))
+    }
+}
+
+struct Watching {
+    /// As the caller named it.
+    path: PathBuf,
+    /// What events call it: nothing for a folder, a file's name.
+    name: PathBuf,
+    targets: Vec<Target>,
+    mode: RecursiveMode,
+    watcher: RecommendedWatcher,
+    notices: Arc<Notices>,
+    ready: VecDeque<Result<WatchEvent>>,
+    ended: bool,
+}
+
+/// A folder the OS watches, by its real path.
+#[derive(PartialEq)]
+struct Target {
+    folder: PathBuf,
+    /// The only name in it that matters, for a watched file.
+    file: Option<OsString>,
+}
+
+impl Watching {
+    fn start(path: PathBuf, options: WatchOptions) -> Result<Self> {
+        let metadata = fs::metadata(&path).map_err(|error| failure("stat", &path, error))?;
+        let is_folder = metadata.is_dir();
+        let targets = match is_folder {
+            true => fs::canonicalize(&path).map(|folder| vec![Target { folder, file: None }]),
+            false => file_targets(&path),
+        }
+        .map_err(|error| failure("watch", &path, error))?;
+
+        let notices = Arc::new(Notices::default());
+        let handler = Arc::clone(&notices);
+        // Without access events: reading a file is no change to it.
+        let config = Config::default()
+            .with_event_kinds(EventKindMask::CORE)
+            .with_follow_symlinks(false);
+        let watcher = RecommendedWatcher::new(move |notice| handler.push(notice), config)
+            .map_err(|error| watch_error(&path, error))?;
+        let mut watching = Self {
+            name: match path.file_name() {
+                Some(name) if !is_folder => name.into(),
+                _ => PathBuf::new(),
+            },
+            path,
+            targets,
+            mode: match is_folder && options.recursive {
+                true => RecursiveMode::Recursive,
+                false => RecursiveMode::NonRecursive,
+            },
+            watcher,
+            notices,
+            ready: VecDeque::new(),
+            ended: false,
+        };
+        match watching.install() {
+            Ok(()) => Ok(watching),
+            Err(error) => Err(watching.error(error)),
+        }
+    }
+
+    fn install(&mut self) -> notify::Result<()> {
+        for target in &self.targets {
+            self.watcher.watch(&target.folder, self.mode)?;
+        }
+        Ok(())
+    }
+
+    async fn next(mut self) -> Step {
+        loop {
+            if let Some(item) = self.ready.pop_front() {
+                return Some((item, self));
+            }
+            if self.ended {
+                return None;
+            }
+            let notices = self.notices.take().await;
+            self = blocking("watch", move || {
+                for notice in notices {
+                    if !self.ended {
+                        self.read(notice);
+                    }
+                }
+                Ok(self)
+            })
+            .await
+            // Only a runtime that shuts down fails this.
+            .ok()?;
+        }
+    }
+
+    fn read(&mut self, notice: notify::Result<Event>) {
+        let event = match notice {
+            Ok(event) if event.need_rescan() => return self.rescan(),
+            Ok(event) => event,
+            Err(error) => return self.fail(error),
+        };
+        let Some(path) = event.paths.first().map(|path| long_path(path)) else {
+            return;
+        };
+        let is_renamed = matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)));
+        let change = match event.kind {
+            // Each of the two names has its own event too.
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)) => return,
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)) => WatchEvent::Create,
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)) => WatchEvent::Remove,
+            // macOS does not say which of the two names it is.
+            EventKind::Modify(ModifyKind::Name(_)) => match fs::symlink_metadata(&path) {
+                Ok(_) => WatchEvent::Create,
+                Err(_) => WatchEvent::Remove,
+            },
+            EventKind::Create(_) => WatchEvent::Create,
+            EventKind::Remove(_) => WatchEvent::Remove,
+            EventKind::Modify(_) | EventKind::Any => WatchEvent::Update,
+            EventKind::Access(_) | EventKind::Other => return,
+        };
+        let is_removed = matches!(change(PathBuf::new()), WatchEvent::Remove(_));
+        if is_removed && self.is_watched(&path) {
+            self.ready
+                .push_back(Ok(WatchEvent::Remove(self.name.clone())));
+            self.ended = true;
+        } else if let Some(name) = self.name_of(&path) {
+            self.ready.push_back(Ok(change(name)));
+            let is_new = is_renamed || matches!(event.kind, EventKind::Create(_));
+            if is_new && !is_removed && self.mode == RecursiveMode::Recursive {
+                self.read_new(&path, !INOTIFY || is_renamed);
+            }
+        }
+    }
+
+    /// Reports what is in the folder at `path`, which just appeared. inotify misses what is put in
+    /// a new folder before it is watched, and no OS tells what a folder that is moved in holds.
+    /// Windows calls that one made, too.
+    ///
+    /// Without `deep` the folders in it are left out, since notify's inotify walk reports each.
+    fn read_new(&mut self, path: &Path, deep: bool) {
+        if !fs::symlink_metadata(path).is_ok_and(|new| new.is_dir()) {
+            return;
+        }
+        // Answered once the folder is watched, so what is made after this listing is seen.
+        let _ = self.watcher.watched_paths();
+        let mut folders = vec![path.to_owned()];
+        while let Some(folder) = folders.pop() {
+            // One that cannot be read is gone, or notify could not watch it and says so.
+            let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+            for entry in entries {
+                let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                if is_folder && !deep {
+                    continue;
+                }
+                let path = entry.path();
+                self.ready
+                    .extend(self.name_of(&path).map(|name| Ok(WatchEvent::Create(name))));
+                if is_folder {
+                    folders.push(path);
+                }
+            }
+        }
+    }
+
+    fn rescan(&mut self) {
+        // inotify does not watch the folders whose creation was lost, nor the watched one when it
+        // was deleted and made again meanwhile.
+        if INOTIFY && let Err(error) = self.install() {
+            self.fail(error);
+        }
+        if !self.ended {
+            self.ready.push_back(Ok(WatchEvent::Rescan));
+        }
+    }
+
+    /// Ends the stream, unless only a folder below the watched one failed.
+    fn fail(&mut self, error: notify::Error) {
+        self.ended = error.paths.iter().all(|path| self.is_watched(path));
+        // Windows denies the next read of a folder deleted since the last one. One whose deletion
+        // is pending cannot be opened either.
+        if self.ended
+            && error
+                .paths
+                .iter()
+                .any(|path| fs::canonicalize(path).is_err())
+        {
+            self.ready
+                .push_back(Ok(WatchEvent::Remove(self.name.clone())));
+            return;
+        }
+        let error = self.error(error);
+        // A folder that went, or became a file, before notify could watch it is no failure.
+        let is_gone = matches!(
+            error.tag(),
+            Some(SystemErrorTag::NotFound | SystemErrorTag::BadResource)
+        );
+        if self.ended || !is_gone {
+            self.ready.push_back(Err(error));
+        }
+    }
+
+    fn error(&self, error: notify::Error) -> PlatformError {
+        let below = error.paths.iter().find(|path| !self.is_watched(path));
+        let path = below.unwrap_or(&self.path).clone();
+        watch_error(&path, error)
+    }
+
+    fn is_watched(&self, folder: &Path) -> bool {
+        self.targets.iter().any(|target| target.folder == folder)
+    }
+
+    /// What events call `path`, if it is watched.
+    fn name_of(&self, path: &Path) -> Option<PathBuf> {
+        self.targets.iter().find_map(|target| {
+            let name = path.strip_prefix(&target.folder).ok()?;
+            match &target.file {
+                None => Some(name.to_owned()),
+                Some(file) => is_same_name(file, name.as_os_str()).then(|| self.name.clone()),
+            }
+        })
+    }
+}
+
+/// The folders that hold a file and what it links to. The file itself is not watched, since that
+/// watch would stay with a file that is replaced.
+fn file_targets(path: &Path) -> io::Result<Vec<Target>> {
+    let real = fs::canonicalize(path)?;
+    let mut targets = Vec::new();
+    for path in [std::path::absolute(path)?, real] {
+        if let (Some(folder), Some(file)) = (path.parent(), path.file_name()) {
+            targets.push(Target {
+                folder: fs::canonicalize(folder)?,
+                file: Some(file.to_owned()),
+            });
+        }
+    }
+    targets.dedup();
+    Ok(targets)
+}
+
+fn is_same_name(a: &OsStr, b: &OsStr) -> bool {
+    a == b || (cfg!(windows) && a.eq_ignore_ascii_case(b))
+}
+
+fn watch_error(path: &Path, error: notify::Error) -> PlatformError {
+    match error.kind {
+        notify::ErrorKind::Io(error) => failure("watch", path, error),
+        notify::ErrorKind::PathNotFound => failure("watch", path, ErrorKind::NotFound.into()),
+        _ => {
+            PlatformError::system_error(SystemErrorTag::Unknown, MODULE, "watch", error.to_string())
+                .with_path(path)
+                .with_cause(error)
+        }
+    }
+}
+
+/// `path` without 8.3 short names such as `PROGRA~1`, which Windows reports a change by when that
+/// is how the file was opened. A file that is gone keeps its short name.
+#[cfg(windows)]
+fn long_path(path: &Path) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+
+    if !path.as_os_str().as_encoded_bytes().contains(&b'~') {
+        return path.to_owned();
+    }
+    let short: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut long = vec![0; short.len() + 256];
+    loop {
+        let room = u32::try_from(long.len()).unwrap_or(u32::MAX);
+        // SAFETY: `short` ends with a nul, and `room` is not more than `long` has.
+        let length = unsafe { GetLongPathNameW(short.as_ptr(), long.as_mut_ptr(), room) };
+        match length as usize {
+            0 => break,
+            // More room is needed.
+            length if length > long.len() => long.resize(length, 0),
+            length => return OsString::from_wide(&long[..length]).into(),
+        }
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) => long_path(folder).join(name),
+        _ => path.to_owned(),
+    }
+}
+
+#[cfg(not(windows))]
+fn long_path(path: &Path) -> PathBuf {
+    path.to_owned()
+}
+
+/// What the OS told and nobody read yet.
+#[derive(Default)]
+struct Notices {
+    waiting: Mutex<VecDeque<notify::Result<Event>>>,
+    arrived: Notify,
+}
+
+impl Notices {
+    /// inotify's own limit.
+    const MOST: usize = 16 * 1024;
+
+    fn push(&self, notice: notify::Result<Event>) {
+        let mut waiting = self
+            .waiting
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if waiting.len() >= Self::MOST {
+            waiting.clear();
+            waiting.push_back(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)));
+        }
+        waiting.push_back(notice);
+        drop(waiting);
+        self.arrived.notify_one();
+    }
+
+    /// Waits until there are some.
+    async fn take(&self) -> VecDeque<notify::Result<Event>> {
+        loop {
+            let waiting = std::mem::take(
+                &mut *self
+                    .waiting
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner()),
+            );
+            if !waiting.is_empty() {
+                return waiting;
+            }
+            self.arrived.notified().await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use notify::event::CreateKind;
+
+    use super::*;
+    use crate::Scope;
+    use crate::file_system::{TempOptions, make_temp_directory_scoped};
+
+    fn created(name: impl AsRef<Path>) -> Event {
+        Event::new(EventKind::Create(CreateKind::File)).add_path(name.as_ref().to_owned())
+    }
+
+    #[tokio::test]
+    async fn notices_nobody_reads_are_dropped_and_say_so() {
+        let notices = Notices::default();
+        for _ in 0..Notices::MOST {
+            notices.push(Ok(created("a")));
+        }
+        assert_eq!(notices.take().await.len(), Notices::MOST);
+
+        for _ in 0..=Notices::MOST {
+            notices.push(Ok(created("a")));
+        }
+        let left: Vec<Event> = notices
+            .take()
+            .await
+            .into_iter()
+            .map(|it| it.unwrap())
+            .collect();
+        assert_eq!(left.len(), 2);
+        assert!(left[0].need_rescan());
+        assert_eq!(left[1], created("a"));
+    }
+
+    #[tokio::test]
+    async fn a_failure_of_a_deleted_folder_is_its_removal() {
+        let scope = Scope::new();
+        let root = make_temp_directory_scoped(&scope, TempOptions::default())
+            .await
+            .unwrap()
+            .join("watched");
+        fs::create_dir(&root).unwrap();
+        let start = || Watching::start(root.clone(), WatchOptions::default()).unwrap();
+        let denied = |watching: &Watching| {
+            notify::Error::io(ErrorKind::PermissionDenied.into())
+                .add_path(watching.targets[0].folder.clone())
+        };
+
+        let mut watching = start();
+        watching.fail(denied(&watching));
+        assert!(watching.ended);
+        assert!(watching.ready.pop_front().unwrap().is_err());
+        drop(watching);
+
+        let mut watching = start();
+        fs::remove_dir(&root).unwrap();
+        watching.fail(denied(&watching));
+        assert!(watching.ended);
+        let event = watching.ready.pop_front().unwrap();
+        assert_eq!(event.unwrap(), WatchEvent::Remove(PathBuf::new()));
+        assert!(watching.ready.is_empty());
+        drop(watching);
+        scope.close().await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_rescan_watches_again() {
+        let scope = Scope::new();
+        let root = make_temp_directory_scoped(&scope, TempOptions::default())
+            .await
+            .unwrap();
+        let file = root.join("file");
+        fs::write(&file, "").unwrap();
+        for (path, recursive) in [(&root, false), (&root, true), (&file, false)] {
+            let mut watching = Watching::start(path.clone(), WatchOptions { recursive }).unwrap();
+            // As when the folder is replaced while events are lost.
+            for target in &watching.targets {
+                watching.watcher.unwatch(&target.folder).unwrap();
+            }
+            let lost = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+            watching.notices.push(Ok(lost));
+            let (event, watching) = watching.next().await.unwrap();
+            assert_eq!(event.unwrap(), WatchEvent::Rescan);
+
+            fs::write(&file, "text").unwrap();
+            let next =
+                tokio::time::timeout(std::time::Duration::from_secs(60), watching.next()).await;
+            let (event, _) = next.expect("no event came").unwrap();
+            assert_eq!(
+                event.unwrap(),
+                WatchEvent::Update("file".into()),
+                "{path:?}"
+            );
+        }
+        scope.close().await;
+    }
+}

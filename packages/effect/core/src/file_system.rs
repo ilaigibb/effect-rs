@@ -1,5 +1,6 @@
 //! `effect/FileSystem`, behaving as `NodeFileSystem` does: the same operations, and the same
 //! [`PlatformError`] reasons and method names. Free functions, since nothing swaps the disk.
+//! `watch` is behind the feature of that name.
 //!
 //! Each call runs on tokio's blocking pool, as Node runs its own on libuv's, so one that has
 //! started finishes even when its future is dropped. Where Effect takes an options object, the
@@ -30,8 +31,12 @@ use crate::schedule::{self, Schedule};
 use crate::{PlatformError, Scope, SystemErrorTag, random, retry};
 
 mod glob;
+#[cfg(feature = "watch")]
+mod watch;
 
 pub use glob::{GlobInput, GlobOptions, glob, glob_with};
+#[cfg(feature = "watch")]
+pub use watch::{WatchEvent, WatchOptions, WatchStream, watch, watch_with};
 
 pub type Result<A> = std::result::Result<A, PlatformError>;
 
