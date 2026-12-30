@@ -282,15 +282,36 @@ async fn a_refused_run_leaves_the_running_jobs_resource_alone() {
     assert_eq!(cleaned.get(), 0);
 }
 
-#[tokio::test]
-async fn a_fiber_under_two_keys_leaves_both() {
+#[test]
+fn a_fiber_under_two_keys_leaves_both() {
+    let build = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    // The task that frees "b" runs only when `watchers` does, so after the fiber has left "a".
+    let (fibers, watchers) = (build(), build());
     let map = FiberMap::<&str>::new();
-    let fiber = map.run("a", never());
-    map.set("b", fiber);
-    soon(map.remove(&"b")).await;
+    let fiber = fibers.block_on(async { map.run("a", never()) });
+    {
+        let _guard = watchers.enter();
+        map.set("b", fiber);
+    }
+    let mut removing = std::pin::pin!(map.remove(&"b"));
+    fibers.block_on(async {
+        while map.has(&"a") {
+            assert!(timeout(Duration::ZERO, &mut removing).await.is_err());
+        }
+        let removed = timeout(Duration::ZERO, &mut removing).await;
+        assert!(removed.is_err(), "removed, but \"b\" is still there");
+    });
+    watchers.block_on(soon(removing));
     assert_eq!(map.size(), 0);
-    let next = map.run_with("b", async { Ok(7) }, ONLY_IF_MISSING);
-    assert_eq!(soon(next.join()).await, Exit::succeed(7));
+    fibers.block_on(async {
+        let next = map.run_with("b", async { Ok(7) }, ONLY_IF_MISSING);
+        assert_eq!(soon(next.join()).await, Exit::succeed(7));
+    });
 }
 
 #[tokio::test]
