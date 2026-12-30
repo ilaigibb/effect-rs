@@ -32,6 +32,11 @@ Read Effect's `LLMS.md` on workflows first: the model is the same.
   `@rsfx/effect`), an annotation with no Effect counterpart: with it, the run
   waits as failed instead, and a resume or another interrupt runs the
   compensations again.
+- `RpcServerBuilder::workflow` serves the three RPCs `WorkflowProxy` makes of a
+  workflow. `workflow_with` also takes a `BeforeStart`, which can refuse a new
+  run with an error the contract gives both the RPC and its `Discard`. A call
+  whose run has started joins it without asking. As in Effect's durable engines,
+  a `Resume` does nothing for an id of another workflow.
 - `runs()` is a `SubscriptionRef` of every live run: running or suspended, and
   the activities it is in.
 
@@ -45,9 +50,10 @@ rsfx = { version = "0.1", features = ["workflow"] }
 `idempotencyKey` is a TypeScript function, so it cannot cross: pass the same
 one to `register`. A different key makes a different execution id, and a
 TypeScript caller then reaches another execution. Export a workflow's error as
-a schema of its own, such as a `Schema.TaggedError`, so the workflow and its
-`WorkflowProxy` RPCs return the same Rust type. A workflow given an exported
-schema as its payload cannot be imported: Rust names the payload after the
-workflow, so give `Workflow.make` the payload's fields.
+a schema of its own, such as a `Schema.TaggedError`, and a struct or union it
+succeeds with too, so the workflow and its `WorkflowProxy` RPCs return the same
+Rust type. A workflow given an exported schema as its payload cannot be
+imported: Rust names the payload after the workflow, so give `Workflow.make`
+the payload's fields.
 
 Not built yet: child workflows.

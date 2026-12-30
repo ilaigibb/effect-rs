@@ -6,7 +6,7 @@
 use rsfx::import;
 use rsfx::rpc::RpcServer;
 use rsfx::sql_sqlite::sqlite_client::{self, SqliteClientConfig};
-use rsfx::workflow::WorkflowEngine;
+use rsfx::workflow::{WorkflowEngine, workflow_proxy};
 
 import!({ OrderRpcs, PaymentDeclined, ProcessOrder } from "@acme/contracts/orders");
 
@@ -53,30 +53,15 @@ async fn charge(key: &str, amount: i64) -> String {
     format!("{key}: {amount}")
 }
 
-fn server(engine: WorkflowEngine) -> RpcServer {
-    use order_rpcs::*;
-    let (discard, resume) = (engine.clone(), engine.clone());
+fn server(engine: &WorkflowEngine) -> RpcServer {
     RpcServer::builder::<OrderRpcs>()
-        .handle(move |ProcessOrder(order), _| {
-            let engine = engine.clone();
-            async move { Ok(engine.execute(order).await?) }
-        })
-        .handle(move |ProcessOrderDiscard(order), _| {
-            let engine = discard.clone();
-            async move { Ok(engine.execute_discard(order).await) }
-        })
-        .handle(move |ProcessOrderResume { execution_id }, _| {
-            let engine = resume.clone();
-            async move {
-                engine.resume(&execution_id).await;
-                Ok(())
-            }
-        })
+        // `ProcessOrder`, `ProcessOrderDiscard` and `ProcessOrderResume`.
+        .workflow(engine, workflow_proxy!(order_rpcs::ProcessOrder))
         .build()
         .expect("every RPC has a handler")
 }
 
 #[tokio::main]
 async fn main() {
-    let _server = server(engine().await);
+    let _server = server(&engine().await);
 }

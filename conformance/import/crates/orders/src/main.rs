@@ -9,7 +9,7 @@ use rsfx::http::{HttpRouter, HttpServer};
 use rsfx::import;
 use rsfx::rpc::{RpcSerialization, RpcServer};
 use rsfx::sql_sqlite::SqliteClientConfig;
-use rsfx::workflow::WorkflowEngine;
+use rsfx::workflow::{WorkflowEngine, workflow_proxy};
 
 import!({ CarrierDown, OrderRpcs, PaymentDeclined, ProcessOrder, ShipOrder } from "@acme/contracts");
 
@@ -63,63 +63,17 @@ async fn engine() -> WorkflowEngine {
     engine
 }
 
-/// `WorkflowProxyServer.layerRpcHandlers`: each workflow's RPC executes it, its `Discard` starts
-/// it and answers the execution id, and its `Resume` resumes it.
-fn server(engine: WorkflowEngine) -> RpcServer {
-    use order_rpcs::*;
+fn server(engine: &WorkflowEngine) -> RpcServer {
     RpcServer::builder::<OrderRpcs>()
-        .handle({
-            let engine = engine.clone();
-            move |ProcessOrder(order), _| {
-                let engine = engine.clone();
-                async move { Ok(engine.execute(order).await?) }
-            }
-        })
-        .handle({
-            let engine = engine.clone();
-            move |ProcessOrderDiscard(order), _| {
-                let engine = engine.clone();
-                async move { Ok(engine.execute_discard(order).await) }
-            }
-        })
-        .handle({
-            let engine = engine.clone();
-            move |ProcessOrderResume { execution_id }, _| {
-                let engine = engine.clone();
-                async move {
-                    engine.resume(&execution_id).await;
-                    Ok(())
-                }
-            }
-        })
-        .handle({
-            let engine = engine.clone();
-            move |ShipOrder(order), _| {
-                let engine = engine.clone();
-                async move { Ok(engine.execute(order).await?) }
-            }
-        })
-        .handle({
-            let engine = engine.clone();
-            move |ShipOrderDiscard(order), _| {
-                let engine = engine.clone();
-                async move { Ok(engine.execute_discard(order).await) }
-            }
-        })
-        .handle(move |ShipOrderResume { execution_id }, _| {
-            let engine = engine.clone();
-            async move {
-                engine.resume(&execution_id).await;
-                Ok(())
-            }
-        })
+        .workflow(engine, workflow_proxy!(order_rpcs::ProcessOrder))
+        .workflow(engine, workflow_proxy!(order_rpcs::ShipOrder))
         .build()
         .expect("every RPC has a handler")
 }
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let server = server(engine().await);
+    let server = server(&engine().await);
     let router = HttpRouter::new()
         .add(
             Method::GET,

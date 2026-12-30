@@ -344,6 +344,13 @@ impl WorkflowEngine {
         Ok(Some(serde_json::from_str(&row.payload)?))
     }
 
+    /// Whether `execution_id` is an execution of `W`, running or ended.
+    #[cfg(feature = "rpc")]
+    pub(crate) async fn has_execution<W: Workflow>(&self, execution_id: &str) -> bool {
+        or_die(storage::load_execution(&self.inner.sql, execution_id).await)
+            .is_some_and(|row| row.workflow_name == W::TAG)
+    }
+
     /// Completes a [`DurableDeferred`] of an execution, as `DurableDeferred.done`, and wakes the
     /// execution if it waits on it. The first exit stored wins.
     pub async fn deferred_done<A: Serialize, E: Serialize>(
