@@ -42,8 +42,9 @@ server only Rust can reach with a plain `RpcClient`.
 
 `TauriPersistence` is not in the layer either: as with Effect's `Persistence`,
 the app picks where its stores live. `TauriPersistence.layerMemory` keeps them
-in the app's Rust memory, so a cache outlives the webview and the app's Rust
-shares it through the `BackingPersistence` it passes to `Builder::persistence`.
+in the app's Rust, so a cache outlives the webview and the app's Rust shares it
+through the `BackingPersistence` it passes to `Builder::persistence`: memory by
+default, or `BackingPersistence::sql` to keep it across restarts.
 
 `TauriKeyValueStore.layer` is Effect's `KeyValueStore`, answered by the store
 the app passes to `Builder::key_value_store`: memory by default, or

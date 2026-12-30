@@ -19,9 +19,9 @@
 //! The page's `TauriSocket` is an Effect `Socket` to a byte stream the app opens here, with
 //! [`Builder::socket`], such as a tunnel to a server only Rust can reach ([`tauri_socket`]).
 //!
-//! The page's `TauriPersistence` keeps Effect's `Persistence` stores here, in the app's memory, so
-//! a cache outlives the webview and the app's Rust reads and writes the same entries
-//! ([`Builder::persistence`]).
+//! The page's `TauriPersistence` keeps Effect's `Persistence` stores here, in the app, so a cache
+//! outlives the webview and the app's Rust reads and writes the same entries. They are in memory
+//! unless the app gives it a `BackingPersistence::sql` ([`Builder::persistence`]).
 //!
 //! The page's `TauriKeyValueStore` is Effect's `KeyValueStore` on the app's
 //! [`KeyValueStore`](rsfx::persistence::KeyValueStore), which the app can keep on disk

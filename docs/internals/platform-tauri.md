@@ -18,7 +18,7 @@ A `Channel` has no backpressure, so without flow control a fast remote fills the
 
 ## Persistence lives in the app, on the caller's clock
 
-`TauriPersistence` is Effect's `BackingPersistence` over the platform server, with the stores in [`rsfx::persistence`](../../packages/effect/core/src/persistence.rs) inside the plugin, not the page. A store belongs to the app, never a connection, so it outlives every webview, and the app's Rust holds the same `BackingPersistence` through `Builder::persistence`. The page sends absolute expiry times and its own `now`, as Effect's SQL and key-value stores compute both from the caller's `Clock`. Rust reads with `rsfx::clock`. Both are wall-clock milliseconds, and a page on a `TestClock` sees expiry follow it.
+`TauriPersistence` is Effect's `BackingPersistence` over the platform server, with the stores in [`rsfx::persistence`](../../packages/effect/core/src/persistence.rs) inside the plugin, not the page, in memory or in SQLite. A store belongs to the app, never a connection, so it outlives every webview, and the app's Rust holds the same `BackingPersistence` through `Builder::persistence`. The page sends absolute expiry times and its own `now`, as Effect's SQL and key-value stores compute both from the caller's `Clock`. Rust reads with `rsfx::clock`. Both are wall-clock milliseconds, and a page on a `TestClock` sees expiry follow it.
 
 ## The platform RPCs are a wire, written twice
 

@@ -198,10 +198,10 @@ fn main() {
                         Some(error) => Exit::fail(error.clone()),
                         None => Exit::succeed(command["value"].clone()),
                     };
-                    store.set(&key, &exit).expect("JSON encodes");
+                    tauri::async_runtime::block_on(store.set(&key, &exit)).expect("JSON encodes");
                     Value::Null
                 }
-                _ => match store.get(&key) {
+                _ => match tauri::async_runtime::block_on(store.get(&key)).expect("memory") {
                     Some(exit) => match exit.into_result() {
                         Ok(value) => json!({ "value": value }),
                         Err(cause) => match cause.squash() {

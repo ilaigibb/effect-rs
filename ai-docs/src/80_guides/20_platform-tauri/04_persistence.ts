@@ -1,12 +1,13 @@
 /**
  * @title A cache in the app's Rust
  *
- * `TauriPersistence.layerMemory` is Effect's `Persistence` with its stores in the app's Rust
- * memory, not the page's. `RequestResolver.persisted` works on it unchanged, the cache outlives
+ * `TauriPersistence.layerMemory` is Effect's `Persistence` with its stores in the app's Rust,
+ * not the page. `RequestResolver.persisted` works on it unchanged, the cache outlives
  * the webview (an app that destroys it on minimize finds its answers when it opens again), and
  * the app's Rust reads and writes the same entries by store id and primary key, through
  * `rsfx::persistence::Persistence` and `rsfx::request_resolver::persisted`. Entries expire on
- * the page's `Clock`. Nothing is written to disk.
+ * the page's `Clock`. They are in memory unless the app passes a `BackingPersistence::sql` to
+ * `Builder::persistence`.
  */
 import { TauriPersistence } from "@rsfx/platform-tauri";
 import { Effect, RequestResolver, Schema } from "effect";

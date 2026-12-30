@@ -43,6 +43,15 @@ The migrations table is `effect_sql_migrations`, not sqlx's
 again. `from_file_system(dir)` reads `<id>_<name>.sql` files at run time instead
 of `from_record`.
 
+Keep lookups in the database with `BackingPersistence::sql(client)`, Effect's
+`Persistence.layerBackingSql`: the same table and rows, so a TypeScript program
+on the same file shares them. `request_resolver::persisted` then answers a
+batch from it and asks only for what is missing, and
+`.stale_while_revalidate(|exit, request| ...)` answers with an old result while
+a new one is fetched. The time to live is the longest an answer is kept, stale
+or not, and `is_stale` sees only the result and the request, as in Effect: to
+judge age, keep the time inside the result.
+
 Watch a query with `sql.reactive(keys, query)`, Effect's `Reactivity` on the
 client. A write marks the keys it touched, with
 `sql.reactivity().mutation(keys, write)` or `.invalidate(keys)`, and every
