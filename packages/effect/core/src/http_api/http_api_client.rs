@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use crate::http::{Body, BoxError, Bytes, HttpClient, url_params};
+use crate::http::{Body, BoxError, Bytes, HttpClient, describe, url_params};
 use http::header::CONTENT_TYPE;
 use http::{HeaderMap, HeaderName, HeaderValue, Request as HttpRequest, StatusCode};
 
@@ -25,14 +25,12 @@ pub enum ClientError<E> {
     /// The endpoint's typed error.
     Failure(E),
     /// A status that is neither a success nor a declared error.
-    UnexpectedStatus {
-        status: StatusCode,
-        body: Bytes,
-    },
+    UnexpectedStatus { status: StatusCode, body: Bytes },
     /// A success whose body does not decode.
     Decode(String),
     /// A request that cannot be encoded.
     Encode(String),
+    /// The request or its answer did not get through. `Display` shows the whole chain of causes.
     Transport(BoxError),
 }
 
@@ -43,12 +41,19 @@ impl<E: fmt::Debug> fmt::Display for ClientError<E> {
             Self::UnexpectedStatus { status, .. } => write!(f, "unexpected status {status}"),
             Self::Decode(error) => write!(f, "cannot decode the response: {error}"),
             Self::Encode(error) => write!(f, "cannot encode the request: {error}"),
-            Self::Transport(error) => write!(f, "transport error: {error}"),
+            Self::Transport(error) => write!(f, "transport error: {}", describe(&**error)),
         }
     }
 }
 
-impl<E: fmt::Debug> std::error::Error for ClientError<E> {}
+impl<E: fmt::Debug> std::error::Error for ClientError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Transport(error) => Some(&**error),
+            _ => None,
+        }
+    }
+}
 
 impl<E> ClientError<E> {
     /// The endpoint's typed error, or the call's other failure.
@@ -191,4 +196,26 @@ fn path<E: HttpApiEndpoint>(params: &[(String, String)]) -> Result<String, Strin
         }
     }
     Ok(if out.is_empty() { "/".to_owned() } else { out })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_transport_error_says_what_went_wrong() {
+        let offline = HttpClient::make(|_| async { Err("the Core is not connected".into()) });
+        let request = HttpRequest::get("http://core/x").body(Body::empty());
+        let error = offline.execute(request.unwrap()).await.unwrap_err();
+        let error = ClientError::<Never>::Transport(error.into());
+        assert_eq!(
+            error.to_string(),
+            "transport error: Transport error (GET http://core/x): the Core is not connected"
+        );
+        let http = std::error::Error::source(&error).unwrap();
+        assert_eq!(
+            http.source().unwrap().to_string(),
+            "the Core is not connected"
+        );
+    }
 }

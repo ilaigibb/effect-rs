@@ -12,6 +12,18 @@ use http_body_util::BodyExt;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+/// An error and everything below it, for a message: hyper's own names only its kind.
+#[cfg(any(feature = "http-api", feature = "rpc"))]
+pub(crate) fn describe(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message = format!("{message}: {cause}");
+        source = cause.source();
+    }
+    message
+}
+
 type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, BoxError>> + Send>>;
 
 /// An HTTP body: empty, fully buffered, a stream of chunks, or a body still arriving from hyper.

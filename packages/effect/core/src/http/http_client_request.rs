@@ -8,6 +8,14 @@ use serde::Serialize;
 
 use crate::http::{Body, BoxError, HttpClientError, HttpClientErrorReason, UrlParams, url};
 
+/// What `Headers.CurrentRedactedNames` starts with in a request, and the secret for a proxy.
+const SECRETS: [&str; 4] = [
+    "authorization",
+    "cookie",
+    "proxy-authorization",
+    "x-api-key",
+];
+
 /// A request being built. Nothing fails before [`build`](Self::build), which reports the first
 /// problem as an [`HttpClientError`].
 ///
@@ -85,6 +93,7 @@ impl HttpClientRequest {
         self
     }
 
+    /// `Debug` hides the value of a header that holds a secret, such as `authorization`.
     pub fn set_header<N, V>(mut self, name: N, value: V) -> Self
     where
         N: TryInto<HeaderName>,
@@ -94,7 +103,10 @@ impl HttpClientRequest {
     {
         let name = name.try_into().map_err(Into::into);
         match name.and_then(|name| Ok((name, value.try_into().map_err(Into::into)?))) {
-            Ok((name, value)) => {
+            Ok((name, mut value)) => {
+                if SECRETS.contains(&name.as_str()) {
+                    value.set_sensitive(true);
+                }
                 self.headers.insert(name, value);
             }
             Err(problem) => self.fail(problem),
@@ -102,15 +114,8 @@ impl HttpClientRequest {
         self
     }
 
-    pub fn bearer_token(mut self, token: &str) -> Self {
-        match HeaderValue::from_str(&format!("Bearer {token}")) {
-            Ok(mut value) => {
-                value.set_sensitive(true);
-                self.headers.insert(AUTHORIZATION, value);
-            }
-            Err(problem) => self.fail(problem),
-        }
-        self
+    pub fn bearer_token(self, token: &str) -> Self {
+        self.set_header(AUTHORIZATION, format!("Bearer {token}"))
     }
 
     pub fn accept_json(self) -> Self {
@@ -229,6 +234,19 @@ mod tests {
         assert_eq!(request.headers()["accept"], "application/json");
         assert_eq!(request.headers()["content-type"], "application/json");
         assert_eq!(request.into_body().bytes().await.unwrap(), r#"{"a":1}"#);
+    }
+
+    #[test]
+    fn debug_hides_secrets() {
+        let request = HttpClientRequest::get("https://a.test/").set_header("x-test", "shown");
+        let request = SECRETS
+            .into_iter()
+            .fold(request, |request, name| request.set_header(name, "hunter2"));
+        let shown = format!("{:?}", request.build().unwrap());
+        assert!(shown.contains("shown"), "{shown}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+        let request = HttpClientRequest::get("https://a.test/").bearer_token("hunter2");
+        assert!(!format!("{:?}", request.build().unwrap()).contains("hunter2"));
     }
 
     #[tokio::test]

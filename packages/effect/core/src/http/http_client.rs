@@ -21,6 +21,7 @@ use rsfx::persistence::RateLimiter;
 use rsfx::schedule::{Schedule, Step};
 use rsfx::tracer::{self, Span};
 
+use crate::http::headers::parse_http_date;
 use crate::http::http_client_response::{self, Requested};
 use crate::http::{
     Body, BoxError, HttpClientError, HttpClientErrorReason, http_trace_context, url,
@@ -202,6 +203,7 @@ impl HttpClient {
     /// A redirect to another origin loses the request's `authorization`, `proxy-authorization`,
     /// `cookie`, `baggage` and `host` headers. A [`map_request`](Self::map_request) applied before
     /// this runs again for every redirect, so one that adds a secret belongs after it.
+    /// So does one that adds a base URL, or the first redirect counts as one to another origin.
     pub fn follow_redirects(self, max_redirects: u32) -> Self {
         Self::make(move |request| {
             let client = self.clone();
@@ -319,9 +321,9 @@ async fn follow_redirects(
         }
         // A client below that follows redirects too may have moved on, and lost the method, the body
         // and the secrets that `again` still has.
-        let (from, was_get) = match response.extensions().get::<Requested>() {
-            Some(answered) => (&answered.url, answered.method == Method::GET),
-            None => (&requested, method == Method::GET),
+        let (from, answered) = match response.extensions().get::<Requested>() {
+            Some(answered) => (&answered.url, &answered.method),
+            None => (&requested, &method),
         };
         let location = response.headers().get(LOCATION);
         let to = location
@@ -332,11 +334,12 @@ async fn follow_redirects(
         let Some(to) = to else {
             return Ok(response);
         };
-        let becomes_get = match status.as_u16() {
-            301 | 302 => method == Method::POST,
-            303 => method != Method::HEAD,
-            _ => was_get,
-        } && method != Method::GET;
+        let next_is_get = match status.as_u16() {
+            301 | 302 => answered == Method::POST,
+            303 => answered != Method::HEAD,
+            _ => false,
+        };
+        let becomes_get = method != Method::GET && (next_is_get || answered == Method::GET);
         let mut next = match again {
             _ if becomes_get => {
                 let mut next = Request::new(Body::empty());
@@ -499,8 +502,11 @@ impl Limited {
             let Some(again) = again.filter(|_| response.status() == 429 && can_retry) else {
                 return result;
             };
-            if let Some(retry_after) = retry_after(headers) {
-                let delay = rate_limit_window(headers).unwrap_or(retry_after);
+            let delay = retry_after(headers)
+                .map(|retry_after| rate_limit_window(headers).unwrap_or(retry_after));
+            // Gives the connection back before the wait.
+            drop(result);
+            if let Some(delay) = delay {
                 crate::clock::sleep(delay).await;
             }
             retries += 1;
@@ -619,7 +625,7 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
         // Digits that do not fit ask for the longest wait.
         value.parse().map_or(Duration::MAX, Duration::from_secs)
     } else {
-        let date = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+        let date = parse_http_date(value)?;
         millis(date.timestamp_millis() as f64 - now_millis())
     };
     Some(delay.max(Duration::from_millis(1)))
@@ -964,19 +970,22 @@ mod tests {
     /// The outer client starts where the inner one stopped, not from its own first request.
     #[tokio::test]
     async fn a_client_that_follows_redirects_twice_keeps_what_the_first_dropped() {
-        let (client, requests) = sending(vec![(303, "https://other.test/step"), (307, "/end")]);
-        let client = client.follow_redirects(1).follow_redirects(10);
-        let mut request = with_secrets("https://origin.test/");
-        *request.method_mut() = Method::POST;
-        *request.body_mut() = Body::full("payload");
-        client.execute(request).await.unwrap();
-        let sent = requests.lock().unwrap().remove(2);
-        assert_eq!(sent.uri(), "https://other.test/end");
-        assert_eq!(sent.method(), Method::GET);
-        for name in SECRETS {
-            assert!(!sent.headers().contains_key(name), "{name}");
+        for (status, method) in [(307, "POST"), (302, "POST"), (302, "PUT"), (301, "DELETE")] {
+            let redirects = vec![(303, "https://other.test/step"), (status, "/end")];
+            let (client, requests) = sending(redirects);
+            let client = client.follow_redirects(1).follow_redirects(10);
+            let mut request = with_secrets("https://origin.test/");
+            *request.method_mut() = method.parse().unwrap();
+            *request.body_mut() = Body::full("payload");
+            client.execute(request).await.unwrap();
+            let sent = requests.lock().unwrap().remove(2);
+            assert_eq!(sent.uri(), "https://other.test/end");
+            assert_eq!(sent.method(), Method::GET, "{status} {method}");
+            for name in SECRETS {
+                assert!(!sent.headers().contains_key(name), "{name}");
+            }
+            assert_eq!(sent.into_body().bytes().await.unwrap(), "");
         }
-        assert_eq!(sent.into_body().bytes().await.unwrap(), "");
 
         // Back at the first origin, whose secrets the inner client dropped on the way.
         let (client, requests) = sending(vec![
@@ -1178,6 +1187,36 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_secs(7));
     }
 
+    /// Its body, and so its connection, is gone before the wait is over.
+    #[tokio::test(start_paused = true)]
+    async fn the_rate_limiter_lets_go_of_a_429_while_it_waits() {
+        let held = Arc::new(());
+        let inner = HttpClient::make({
+            let held = held.clone();
+            move |_| {
+                let held = held.clone();
+                let body = futures_util::stream::poll_fn(move |_| {
+                    let _ = &held;
+                    std::task::Poll::<Option<Result<_, BoxError>>>::Pending
+                });
+                let response = Response::builder().status(429).header("retry-after", "60");
+                std::future::ready(Ok(response.body(Body::stream(body)).unwrap()))
+            }
+        });
+        let client = inner.with_rate_limiter(WithRateLimiter {
+            limiter: RateLimiter::memory(),
+            key: "test".into(),
+            limit: 100,
+            window: Duration::from_secs(60),
+            times: None,
+        });
+        let mut waiting = Box::pin(client.execute(get()));
+        let soon = tokio::time::timeout(Duration::from_secs(1), &mut waiting).await;
+        assert!(soon.is_err());
+        // This one and the server's.
+        assert_eq!(Arc::strong_count(&held), 2);
+    }
+
     #[tokio::test]
     async fn the_rate_limiter_retries_a_429_that_was_refused() {
         let (inner, calls) = answering(vec![429, 429, 200], vec![("retry-after", "0")]);
@@ -1289,6 +1328,18 @@ mod tests {
         ] {
             headers.insert("retry-after", value.parse().unwrap());
             assert_eq!(retry_after(&headers), wait, "{value}");
+        }
+        let hour = Duration::from_secs(3600);
+        let later = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now() + hour);
+        for form in [
+            "%a, %d %b %Y %H:%M:%S GMT",
+            "%A, %d-%b-%y %H:%M:%S GMT",
+            "%a %b %e %H:%M:%S %Y",
+        ] {
+            let value = later.format(form).to_string();
+            headers.insert("retry-after", value.parse().unwrap());
+            let wait = retry_after(&headers).unwrap_or_default();
+            assert!(wait > hour / 2 && wait <= hour, "{value}: {wait:?}");
         }
     }
 }

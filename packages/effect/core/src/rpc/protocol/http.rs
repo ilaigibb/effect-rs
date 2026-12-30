@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use crate::http::http::request::Parts;
 use crate::http::http::{Extensions, HeaderMap, Request, Response, StatusCode, Uri};
-use crate::http::{Body, Bytes, Handler, HttpClient, empty_response};
+use crate::http::{Body, Bytes, Handler, HttpClient, describe, empty_response};
 use rsfx::tracer::{self, Span};
 use serde_json::{Value, json};
 
@@ -255,16 +255,12 @@ async fn exchange(
     let http_request = http_request
         .body(Body::full(body))
         .map_err(|e| connect(&e))?;
-    let response = client.execute(http_request).await.map_err(|error| {
-        // hyper's error names only its kind; the reason, such as a refused certificate, is below.
-        let mut message = error.to_string();
-        let mut source = std::error::Error::source(&error);
-        while let Some(cause) = source {
-            message = format!("{message}: {cause}");
-            source = cause.source();
-        }
-        RpcClientError::Connect { message }
-    })?;
+    let response = client
+        .execute(http_request)
+        .await
+        .map_err(|error| RpcClientError::Connect {
+            message: describe(&error),
+        })?;
 
     let mut pending: HashSet<RequestId> = request
         .get("id")

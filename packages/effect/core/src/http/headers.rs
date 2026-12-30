@@ -1,5 +1,21 @@
 //! Request headers as Effect's `Headers`: lowercase names, in first-seen order.
 
+#[cfg(feature = "http")]
+use chrono::{DateTime, NaiveDateTime, Utc};
+
+/// `Headers.parseHttpDate`: the three forms of RFC 9110 §5.6.7, all in UTC.
+#[cfg(feature = "http")]
+pub(crate) fn parse_http_date(text: &str) -> Option<DateTime<Utc>> {
+    [
+        "%a, %d %b %Y %H:%M:%S GMT",
+        "%A, %d-%b-%y %H:%M:%S GMT",
+        "%a %b %e %H:%M:%S %Y",
+    ]
+    .iter()
+    .find_map(|format| NaiveDateTime::parse_from_str(text.trim(), format).ok())
+    .map(|date| date.and_utc())
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Headers(Vec<(String, String)>);
 

@@ -28,6 +28,8 @@ mod upgrade;
 pub mod url;
 pub mod url_params;
 
+#[cfg(all(feature = "http", any(feature = "http-api", feature = "rpc")))]
+pub(crate) use body::describe;
 #[cfg(feature = "http")]
 pub use body::{Body, BoxError};
 #[cfg(feature = "http")]
