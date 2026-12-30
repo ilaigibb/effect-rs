@@ -240,6 +240,113 @@ async fn the_stream_ends_when_its_folder_is_deleted() {
 }
 
 #[tokio::test]
+async fn hundreds_of_folders_are_watched_at_once() {
+    let scope = Scope::new();
+    let root = folder(&scope).await;
+    let mut watched = Vec::new();
+    for index in 0..150 {
+        let folder = root.join(index.to_string());
+        std::fs::create_dir(&folder).unwrap();
+        for options in [WatchOptions::default(), RECURSIVE] {
+            let events = fs::watch_with(&folder, options).await.unwrap();
+            watched.push((folder.clone(), events));
+        }
+    }
+    // A user has 128 by default. The other tests of this program share these.
+    #[cfg(target_os = "linux")]
+    {
+        let open = std::fs::read_dir("/proc/self/fd").unwrap().flatten();
+        let links = open.filter_map(|file| std::fs::read_link(file.path()).ok());
+        let instances = links.filter(|link| link.ends_with("anon_inode:inotify"));
+        assert!(instances.count() < 10);
+    }
+    for (index, (folder, events)) in watched.iter_mut().enumerate() {
+        let name = format!("file {index}");
+        write(folder.join(&name));
+        for event in until(events, create(&name)).await {
+            assert!(path_of(&event).to_str().unwrap().starts_with("file "));
+        }
+    }
+    drop(watched);
+    scope.close().await;
+}
+
+#[tokio::test]
+async fn a_stream_goes_on_when_one_of_the_same_or_a_nested_folder_is_dropped() {
+    let scope = Scope::new();
+    let root = folder(&scope).await;
+    let nested = root.join("nested");
+    std::fs::create_dir_all(nested.join("deep")).unwrap();
+    for options in [WatchOptions::default(), RECURSIVE] {
+        let mut kept = fs::watch_with(&nested, options).await.unwrap();
+        let mut outer = fs::watch_with(&root, RECURSIVE).await.unwrap();
+        for (round, other) in [&nested, &root, &nested.join("deep")].iter().enumerate() {
+            let dropped = fs::watch_with(other, options).await.unwrap();
+            let file = format!("{round} {}", options.recursive);
+            write(nested.join(&file));
+            until(&mut kept, create(&file)).await;
+            until(&mut outer, create(native(&format!("nested/{file}")))).await;
+
+            drop(dropped);
+            // The folder is given up in the background, so more than once.
+            for again in 0..20 {
+                let file = format!("{file} {again}");
+                write(nested.join("deep").join(&file));
+                write(nested.join(&file));
+                until(&mut kept, create(&file)).await;
+                let deep = native(&format!("nested/deep/{file}"));
+                until(&mut outer, create(deep)).await;
+            }
+        }
+    }
+    scope.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn streams_that_start_at_once_on_one_folder_miss_nothing() {
+    let scope = Scope::new();
+    let root = folder(&scope).await;
+    for round in 0..20 {
+        let folder = root.join(round.to_string());
+        std::fs::create_dir(&folder).unwrap();
+        let mut streams = Vec::new();
+        for index in 0..8 {
+            let folder = folder.clone();
+            streams.push(tokio::spawn(async move {
+                let mut events = fs::watch(&folder).await.unwrap();
+                let name = format!("file {index}");
+                write(folder.join(&name));
+                until(&mut events, create(&name)).await;
+            }));
+        }
+        for stream in streams {
+            stream.await.unwrap();
+        }
+    }
+    scope.close().await;
+}
+
+#[tokio::test]
+async fn a_folder_made_again_is_watched_while_the_stream_of_the_old_one_is_unread() {
+    let scope = Scope::new();
+    let root = folder(&scope).await.join("watched");
+    std::fs::create_dir(&root).unwrap();
+    let mut old = fs::watch(&root).await.unwrap();
+    std::fs::remove_dir(&root).unwrap();
+    until(&mut old, remove("")).await;
+
+    std::fs::create_dir(&root).unwrap();
+    let mut new = fs::watch(&root).await.unwrap();
+    write(root.join("a"));
+    until(&mut new, create("a")).await;
+    drop(old);
+    write(root.join("b"));
+    until(&mut new, create("b")).await;
+    drop(new);
+    scope.close().await;
+}
+
+#[tokio::test]
 async fn a_folder_behind_a_link_is_watched_and_links_in_it_are_not_followed() {
     let scope = Scope::new();
     let root = folder(&scope).await;

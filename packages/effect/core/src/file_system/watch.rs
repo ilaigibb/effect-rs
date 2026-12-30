@@ -1,16 +1,19 @@
-use std::collections::VecDeque;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Context, Poll};
 
 use futures_core::Stream;
 use futures_core::future::BoxFuture;
 use notify::event::{Event, EventKind, EventKindMask, Flag, ModifyKind, RenameMode};
-use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Config, RecommendedWatcher, RecursiveMode, WatchPathConfig, Watcher};
+use tokio::runtime::Handle;
 use tokio::sync::Notify;
 
 use super::{MODULE, Result, blocking, failure};
@@ -52,8 +55,8 @@ pub async fn watch(path: impl AsRef<Path>) -> Result<WatchStream> {
 /// error in the stream, which then goes on with the others.
 ///
 /// - What a link at `path` leads to is looked up once, at the start.
-/// - Each stream takes a thread, and on Linux an inotify instance, of which a user has 128 by
-///   default.
+/// - However many paths a program watches, they share one OS watcher, and the recursive ones
+///   another. Each is a thread, and on Linux one of the 128 inotify instances a user has.
 /// - On Windows the folders above a watched one cannot be renamed meanwhile.
 pub async fn watch_with(path: impl AsRef<Path>, options: WatchOptions) -> Result<WatchStream> {
     let path = path.as_ref().to_owned();
@@ -95,9 +98,9 @@ struct Watching {
     /// What events call it: nothing for a folder, a file's name.
     name: PathBuf,
     targets: Vec<Target>,
-    mode: RecursiveMode,
-    watcher: RecommendedWatcher,
+    shared: Arc<Shared>,
     notices: Arc<Notices>,
+    subscriptions: Vec<Subscription>,
     ready: VecDeque<Result<WatchEvent>>,
     ended: bool,
 }
@@ -120,14 +123,11 @@ impl Watching {
         }
         .map_err(|error| failure("watch", &path, error))?;
 
-        let notices = Arc::new(Notices::default());
-        let handler = Arc::clone(&notices);
-        // Without access events: reading a file is no change to it.
-        let config = Config::default()
-            .with_event_kinds(EventKindMask::CORE)
-            .with_follow_symlinks(false);
-        let watcher = RecommendedWatcher::new(move |notice| handler.push(notice), config)
-            .map_err(|error| watch_error(&path, error))?;
+        let mode = match is_folder && options.recursive {
+            true => RecursiveMode::Recursive,
+            false => RecursiveMode::NonRecursive,
+        };
+        let shared = Shared::get(mode).map_err(|error| watch_error(&path, &Arc::new(error)))?;
         let mut watching = Self {
             name: match path.file_name() {
                 Some(name) if !is_folder => name.into(),
@@ -135,26 +135,19 @@ impl Watching {
             },
             path,
             targets,
-            mode: match is_folder && options.recursive {
-                true => RecursiveMode::Recursive,
-                false => RecursiveMode::NonRecursive,
-            },
-            watcher,
-            notices,
+            shared,
+            notices: Arc::default(),
+            subscriptions: Vec::new(),
             ready: VecDeque::new(),
             ended: false,
         };
-        match watching.install() {
-            Ok(()) => Ok(watching),
-            Err(error) => Err(watching.error(error)),
+        let mut folders: Vec<_> = watching.targets.iter().map(|it| &it.folder).collect();
+        folders.dedup();
+        match watching.shared.subscribe(&folders, &watching.notices) {
+            Ok(subscriptions) => watching.subscriptions = subscriptions,
+            Err(error) => return Err(watching.error(&Arc::new(error))),
         }
-    }
-
-    fn install(&mut self) -> notify::Result<()> {
-        for target in &self.targets {
-            self.watcher.watch(&target.folder, self.mode)?;
-        }
-        Ok(())
+        Ok(watching)
     }
 
     async fn next(mut self) -> Step {
@@ -180,7 +173,7 @@ impl Watching {
         }
     }
 
-    fn read(&mut self, notice: notify::Result<Event>) {
+    fn read(&mut self, notice: Notice) {
         let event = match notice {
             Ok(event) if event.need_rescan() => return self.rescan(),
             Ok(event) => event,
@@ -213,7 +206,7 @@ impl Watching {
         } else if let Some(name) = self.name_of(&path) {
             self.ready.push_back(Ok(change(name)));
             let is_new = is_renamed || matches!(event.kind, EventKind::Create(_));
-            if is_new && !is_removed && self.mode == RecursiveMode::Recursive {
+            if is_new && !is_removed && self.shared.mode == RecursiveMode::Recursive {
                 self.read_new(&path, !INOTIFY || is_renamed);
             }
         }
@@ -229,7 +222,7 @@ impl Watching {
             return;
         }
         // Answered once the folder is watched, so what is made after this listing is seen.
-        let _ = self.watcher.watched_paths();
+        let _ = lock(&self.shared.watcher).watched_paths();
         let mut folders = vec![path.to_owned()];
         while let Some(folder) = folders.pop() {
             // One that cannot be read is gone, or notify could not watch it and says so.
@@ -252,8 +245,16 @@ impl Watching {
     fn rescan(&mut self) {
         // inotify does not watch the folders whose creation was lost, nor the watched one when it
         // was deleted and made again meanwhile.
-        if INOTIFY && let Err(error) = self.install() {
-            self.fail(error);
+        if INOTIFY {
+            for target in &self.targets {
+                let watched = self
+                    .shared
+                    .watch(&mut lock(&self.shared.watcher), &target.folder);
+                if let Err(error) = watched {
+                    self.fail(Arc::new(error));
+                    break;
+                }
+            }
         }
         if !self.ended {
             self.ready.push_back(Ok(WatchEvent::Rescan));
@@ -261,7 +262,7 @@ impl Watching {
     }
 
     /// Ends the stream, unless only a folder below the watched one failed.
-    fn fail(&mut self, error: notify::Error) {
+    fn fail(&mut self, error: Arc<notify::Error>) {
         self.ended = error.paths.iter().all(|path| self.is_watched(path));
         // Windows denies the next read of a folder deleted since the last one. One whose deletion
         // is pending cannot be opened either.
@@ -275,7 +276,7 @@ impl Watching {
                 .push_back(Ok(WatchEvent::Remove(self.name.clone())));
             return;
         }
-        let error = self.error(error);
+        let error = self.error(&error);
         // A folder that went, or became a file, before notify could watch it is no failure.
         let is_gone = matches!(
             error.tag(),
@@ -286,10 +287,9 @@ impl Watching {
         }
     }
 
-    fn error(&self, error: notify::Error) -> PlatformError {
+    fn error(&self, error: &Arc<notify::Error>) -> PlatformError {
         let below = error.paths.iter().find(|path| !self.is_watched(path));
-        let path = below.unwrap_or(&self.path).clone();
-        watch_error(&path, error)
+        watch_error(below.unwrap_or(&self.path), error)
     }
 
     fn is_watched(&self, folder: &Path) -> bool {
@@ -329,16 +329,214 @@ fn is_same_name(a: &OsStr, b: &OsStr) -> bool {
     a == b || (cfg!(windows) && a.eq_ignore_ascii_case(b))
 }
 
-fn watch_error(path: &Path, error: notify::Error) -> PlatformError {
-    match error.kind {
-        notify::ErrorKind::Io(error) => failure("watch", path, error),
+fn watch_error(path: &Path, error: &Arc<notify::Error>) -> PlatformError {
+    match &error.kind {
+        notify::ErrorKind::Io(error) => {
+            let error = match error.raw_os_error() {
+                Some(code) => io::Error::from_raw_os_error(code),
+                None => io::Error::new(error.kind(), error.to_string()),
+            };
+            failure("watch", path, error)
+        }
         notify::ErrorKind::PathNotFound => failure("watch", path, ErrorKind::NotFound.into()),
         _ => {
             PlatformError::system_error(SystemErrorTag::Unknown, MODULE, "watch", error.to_string())
                 .with_path(path)
-                .with_cause(error)
+                .with_cause(Arc::clone(error))
         }
     }
+}
+
+/// The OS watcher that all recursive streams share, or all others. notify keeps one watch for a
+/// path, so the two kinds cannot share one: a folder can be watched in both ways.
+struct Shared {
+    mode: RecursiveMode,
+    watcher: Mutex<RecommendedWatcher>,
+    readers: Arc<Readers>,
+}
+
+impl Shared {
+    /// The one there is, or a new one. It stops with its last stream.
+    fn get(mode: RecursiveMode) -> notify::Result<Arc<Self>> {
+        static FLAT: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+        static DEEP: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+        let mut current = lock(match mode {
+            RecursiveMode::NonRecursive => &FLAT,
+            RecursiveMode::Recursive => &DEEP,
+        });
+        if let Some(shared) = current.upgrade() {
+            return Ok(shared);
+        }
+        let readers = Arc::new(Readers::new(mode));
+        let handler = Arc::clone(&readers);
+        // Without access events: reading a file is no change to it.
+        let config = Config::default()
+            .with_event_kinds(EventKindMask::CORE)
+            .with_follow_symlinks(false);
+        let watcher = RecommendedWatcher::new(move |notice| handler.tell(notice), config)?;
+        let shared = Arc::new(Self {
+            mode,
+            watcher: Mutex::new(watcher),
+            readers,
+        });
+        *current = Arc::downgrade(&shared);
+        Ok(shared)
+    }
+
+    /// Tells `notices`, which are new, what happens in `folders` from when this returns until the
+    /// [`Subscription`]s are dropped.
+    fn subscribe(
+        self: &Arc<Self>,
+        folders: &[&PathBuf],
+        notices: &Arc<Notices>,
+    ) -> notify::Result<Vec<Subscription>> {
+        // Before they are watched, since notify tells of a folder below that it cannot watch
+        // while it starts.
+        let subscriptions = folders
+            .iter()
+            .map(|folder| {
+                self.readers.add(folder, notices);
+                Subscription {
+                    shared: Arc::clone(self),
+                    folder: folder.to_path_buf(),
+                    notices: Arc::clone(notices),
+                }
+            })
+            .collect();
+        loop {
+            for folder in folders {
+                // Watching again what is watched already loses changes on Windows, so nobody else
+                // may start between the two. On Linux it does not, and it first tells what
+                // happened before.
+                let mut watcher = lock(&self.watcher);
+                if INOTIFY || !is_watched(&watcher, folder) {
+                    self.watch(&mut watcher, folder)?;
+                }
+            }
+            lock(&notices.waiting).retain(|notice| notice.is_err());
+            // Else one was deleted just now, and the event is among those dropped.
+            let watcher = lock(&self.watcher);
+            if folders.iter().all(|folder| is_watched(&watcher, folder)) {
+                return Ok(subscriptions);
+            }
+        }
+    }
+
+    fn watch(&self, watcher: &mut RecommendedWatcher, folder: &Path) -> notify::Result<()> {
+        let config = WatchPathConfig::new(self.mode).with_user_data(key(folder));
+        watcher.watch_with(folder, config)
+    }
+
+    /// Stops watching `folder`, unless a stream still reads it.
+    fn release(&self, folder: &Path) {
+        let mut watcher = lock(&self.watcher);
+        if !self.readers.has(folder) {
+            // One that was deleted is not watched any more.
+            let _ = watcher.unwatch(folder);
+        }
+    }
+}
+
+fn is_watched(watcher: &RecommendedWatcher, folder: &Path) -> bool {
+    let watched = watcher.watched_paths();
+    watched.is_ok_and(|watched| watched.iter().any(|it| it.path == folder))
+}
+
+/// One stream's interest in one folder.
+struct Subscription {
+    shared: Arc<Shared>,
+    folder: PathBuf,
+    notices: Arc<Notices>,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.shared.readers.remove(&self.folder, &self.notices);
+        let shared = Arc::clone(&self.shared);
+        let folder = std::mem::take(&mut self.folder);
+        // This waits for the watcher, which may be busy with a large folder.
+        let release = move || shared.release(&folder);
+        match Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(release)),
+            Err(_) => release(),
+        }
+    }
+}
+
+/// Who reads each watched folder, by its [`key`].
+struct Readers {
+    /// How many folders up from a change its readers can be, counting the changed path.
+    reach: usize,
+    folders: Mutex<HashMap<u64, Vec<Arc<Notices>>>>,
+}
+
+/// What the OS watcher calls a folder.
+fn key(folder: &Path) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    folder.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl Readers {
+    fn new(mode: RecursiveMode) -> Self {
+        Self {
+            reach: match mode {
+                RecursiveMode::NonRecursive => 2,
+                RecursiveMode::Recursive => usize::MAX,
+            },
+            folders: Mutex::default(),
+        }
+    }
+
+    fn add(&self, folder: &Path, notices: &Arc<Notices>) {
+        let mut folders = lock(&self.folders);
+        folders
+            .entry(key(folder))
+            .or_default()
+            .push(Arc::clone(notices));
+    }
+
+    fn remove(&self, folder: &Path, notices: &Arc<Notices>) {
+        if let Entry::Occupied(mut readers) = lock(&self.folders).entry(key(folder)) {
+            readers.get_mut().retain(|it| !Arc::ptr_eq(it, notices));
+            if readers.get().is_empty() {
+                readers.remove();
+            }
+        }
+    }
+
+    fn has(&self, folder: &Path) -> bool {
+        lock(&self.folders).contains_key(&key(folder))
+    }
+
+    fn tell(&self, notice: notify::Result<Event>) {
+        let (path, folder) = match &notice {
+            // macOS names a folder that can be above the watched one.
+            Ok(event) if event.need_rescan() => (None, event.user_data()),
+            Ok(event) => (event.paths.first(), event.user_data()),
+            Err(error) => (error.paths.first(), error.user_data()),
+        };
+        let folders = lock(&self.folders);
+        let readers: Vec<_> = match (path, folder) {
+            // Windows reads each folder on its own, so one in another tells of its changes twice.
+            (_, Some(folder)) if cfg!(windows) => folders.get(&folder).into_iter().collect(),
+            // inotify tells once, for the innermost.
+            (Some(path), _) => path
+                .ancestors()
+                .take(self.reach)
+                .filter_map(|folder| folders.get(&key(folder)))
+                .collect(),
+            _ => folders.values().collect(),
+        };
+        let notice = notice.map_err(Arc::new);
+        for reader in readers.into_iter().flatten() {
+            reader.push(notice.clone());
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
 /// `path` without 8.3 short names such as `PROGRA~1`, which Windows reports a change by when that
@@ -375,10 +573,12 @@ fn long_path(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
-/// What the OS told and nobody read yet.
+type Notice = std::result::Result<Event, Arc<notify::Error>>;
+
+/// What the OS told and one stream did not read yet.
 #[derive(Default)]
 struct Notices {
-    waiting: Mutex<VecDeque<notify::Result<Event>>>,
+    waiting: Mutex<VecDeque<Notice>>,
     arrived: Notify,
 }
 
@@ -386,11 +586,8 @@ impl Notices {
     /// inotify's own limit.
     const MOST: usize = 16 * 1024;
 
-    fn push(&self, notice: notify::Result<Event>) {
-        let mut waiting = self
-            .waiting
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+    fn push(&self, notice: Notice) {
+        let mut waiting = lock(&self.waiting);
         if waiting.len() >= Self::MOST {
             waiting.clear();
             waiting.push_back(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)));
@@ -401,14 +598,9 @@ impl Notices {
     }
 
     /// Waits until there are some.
-    async fn take(&self) -> VecDeque<notify::Result<Event>> {
+    async fn take(&self) -> VecDeque<Notice> {
         loop {
-            let waiting = std::mem::take(
-                &mut *self
-                    .waiting
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner()),
-            );
+            let waiting = std::mem::take(&mut *lock(&self.waiting));
             if !waiting.is_empty() {
                 return waiting;
             }
@@ -461,8 +653,8 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let start = || Watching::start(root.clone(), WatchOptions::default()).unwrap();
         let denied = |watching: &Watching| {
-            notify::Error::io(ErrorKind::PermissionDenied.into())
-                .add_path(watching.targets[0].folder.clone())
+            let error = notify::Error::io(ErrorKind::PermissionDenied.into());
+            Arc::new(error.add_path(watching.targets[0].folder.clone()))
         };
 
         let mut watching = start();
@@ -492,10 +684,12 @@ mod tests {
         let file = root.join("file");
         fs::write(&file, "").unwrap();
         for (path, recursive) in [(&root, false), (&root, true), (&file, false)] {
-            let mut watching = Watching::start(path.clone(), WatchOptions { recursive }).unwrap();
+            let watching = Watching::start(path.clone(), WatchOptions { recursive }).unwrap();
             // As when the folder is replaced while events are lost.
             for target in &watching.targets {
-                watching.watcher.unwatch(&target.folder).unwrap();
+                lock(&watching.shared.watcher)
+                    .unwatch(&target.folder)
+                    .unwrap();
             }
             let lost = Event::new(EventKind::Other).set_flag(Flag::Rescan);
             watching.notices.push(Ok(lost));
