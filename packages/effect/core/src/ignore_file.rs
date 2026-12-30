@@ -294,8 +294,8 @@ fn docker_rule(line: &str) -> Result<Option<Rule>, String> {
     let pattern = clean(pattern);
     Ok(Some(match pattern.strip_prefix('!') {
         Some("") => return Err("illegal exclusion pattern: \"!\"".to_owned()),
-        Some(pattern) => include_matcher(docker_pattern(pattern)?).inherit(),
-        None => exclude_matcher(docker_pattern(&pattern)?).inherit(),
+        Some(pattern) => include_matcher(DockerMatcher::new(pattern)?).inherit(),
+        None => exclude_matcher(DockerMatcher::new(&pattern)?).inherit(),
     }))
 }
 
@@ -322,8 +322,50 @@ enum DockerPattern {
     Tokens(Vec<DockerToken>),
 }
 
-impl PathMatcher for DockerPattern {
+struct DockerMatcher {
+    pattern: DockerPattern,
+    /// The folder the pattern starts with, when it has no wildcards before a last `/*` or `/**`.
+    folder: Option<String>,
+    /// Whether the pattern ends in `/**`, which matches at any depth.
+    deep: bool,
+}
+
+impl DockerMatcher {
+    fn new(pattern: &str) -> Result<Self, String> {
+        // One of the two only: `d/*/**` starts with `d/*`, since `d/x` may hold a match.
+        let folder = pattern
+            .strip_suffix("/**")
+            .or_else(|| pattern.strip_suffix("/*"))
+            .unwrap_or(pattern);
+        Ok(Self {
+            pattern: docker_pattern(pattern)?,
+            folder: (!folder.contains(['*', '[', ']', '?', '^', '\\'])).then(|| folder.to_owned()),
+            deep: pattern.ends_with("/**"),
+        })
+    }
+}
+
+impl PathMatcher for DockerMatcher {
     fn matches(&self, path: &str, _: bool) -> bool {
+        self.pattern.matches(path)
+    }
+
+    /// BuildKit skips a folder only when the pattern starts with other names.
+    fn matches_below(&self, directory: &str) -> bool {
+        let is_in = |path: &str, folder: &str| {
+            path.strip_prefix(folder)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        self.folder.as_deref().is_none_or(|folder| {
+            directory.is_empty()
+                || is_in(folder, directory)
+                || (self.deep && is_in(directory, folder))
+        })
+    }
+}
+
+impl DockerPattern {
+    fn matches(&self, path: &str) -> bool {
         match self {
             Self::Exact(pattern) => path == pattern,
             Self::Prefix(prefix) => path.starts_with(prefix),

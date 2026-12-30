@@ -8,6 +8,9 @@ use futures_core::Stream;
 use rsfx::file_system::{self as fs, *};
 use rsfx::{Scope, SystemErrorTag};
 
+#[path = "file_system/glob.rs"]
+mod glob;
+
 async fn folder(scope: &Scope) -> PathBuf {
     let options = TempOptions {
         prefix: "rsfx-fs-".into(),
