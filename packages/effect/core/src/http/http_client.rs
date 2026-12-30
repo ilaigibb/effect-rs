@@ -236,10 +236,18 @@ impl HttpClient {
             async move {
                 let (parts, mut body) = response.await?.into_parts();
                 let mut read = BytesMut::new();
-                while let Some(chunk) = crate::clock::timeout(idle, body.chunk()).await? {
-                    read.extend_from_slice(&chunk?);
+                loop {
+                    let cause = match crate::clock::timeout(idle, body.chunk()).await {
+                        Ok(Some(Ok(chunk))) => {
+                            read.extend_from_slice(&chunk);
+                            continue;
+                        }
+                        Ok(None) => return Ok(Response::from_parts(parts, Body::full(read))),
+                        Ok(Some(Err(cause))) => cause,
+                        Err(silent) => silent.into(),
+                    };
+                    return Err(http_client_response::cut_off(parts, cause).into());
                 }
-                Ok(Response::from_parts(parts, Body::full(read)))
             }
         })
     }
@@ -824,6 +832,7 @@ mod tests {
             }
         });
         let client = inner
+            .clone()
             .read_body(Duration::from_secs(30))
             .retry_transient(RetryTransient {
                 times: Some(2),
@@ -832,6 +841,16 @@ mod tests {
         let response = client.execute(get()).await.unwrap();
         assert_eq!(response.into_body().bytes().await.unwrap(), "ab");
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+
+        calls.store(0, Ordering::SeqCst);
+        let client = inner
+            .map_request(|mut request| {
+                *request.uri_mut() = "http://sent.test/".parse().unwrap();
+                request
+            })
+            .read_body(Duration::from_secs(30));
+        let error = client.execute(get()).await.unwrap_err();
+        assert_eq!(error.to_string(), "Transport error (GET http://sent.test/)");
     }
 
     #[tokio::test]
