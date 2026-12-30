@@ -1695,9 +1695,11 @@ async fn a_refusal_arrives_as_the_error_of_each_rpc_that_starts_a_run() {
     let (engine, client) = proxied(&db, |_| before.clone()).await;
     let busy = Busy { id: "f".into() };
 
-    let executed = client.call(proxy_rpcs::Flaky(flaky())).await;
+    // A run that starts anyway suspends, and its call would wait for good.
+    let execute = client.call(proxy_rpcs::Flaky(flaky()));
+    let executed = tokio::time::timeout(Duration::from_secs(5), execute).await;
     assert_eq!(
-        executed,
+        executed.expect("the call was refused"),
         Err(RpcError::Failure(FlakyError::Busy(busy.clone())))
     );
     let discarded = client.call(proxy_rpcs::FlakyDiscard(flaky())).await;
