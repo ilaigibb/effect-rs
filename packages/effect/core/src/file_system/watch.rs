@@ -50,6 +50,11 @@ pub async fn watch(path: impl AsRef<Path>) -> Result<WatchStream> {
 /// Once the folder is deleted, the stream ends after a `Remove` of it. Linux ends it when the
 /// folder is renamed, too; Windows does not tell. A folder below it that cannot be watched is an
 /// error in the stream, which then goes on with the others.
+///
+/// - What a link at `path` leads to is looked up once, at the start.
+/// - Each stream takes a thread, and on Linux an inotify instance, of which a user has 128 by
+///   default.
+/// - On Windows the folders above a watched one cannot be renamed meanwhile.
 pub async fn watch_with(path: impl AsRef<Path>, options: WatchOptions) -> Result<WatchStream> {
     let path = path.as_ref().to_owned();
     let watching = blocking("watch", move || Watching::start(path, options)).await?;
@@ -245,11 +250,9 @@ impl Watching {
     }
 
     fn rescan(&mut self) {
-        // inotify watches each folder alone, and those whose creation was lost are not watched.
-        if INOTIFY
-            && self.mode == RecursiveMode::Recursive
-            && let Err(error) = self.install()
-        {
+        // inotify does not watch the folders whose creation was lost, nor the watched one when it
+        // was deleted and made again meanwhile.
+        if INOTIFY && let Err(error) = self.install() {
             self.fail(error);
         }
         if !self.ended {
@@ -407,6 +410,12 @@ mod tests {
     use notify::event::CreateKind;
 
     use super::*;
+    #[cfg(target_os = "linux")]
+    use {
+        crate::Scope,
+        crate::file_system::{TempOptions, make_temp_directory_scoped},
+        std::time::Duration,
+    };
 
     fn created(name: impl AsRef<Path>) -> Event {
         Event::new(EventKind::Create(CreateKind::File)).add_path(name.as_ref().to_owned())
@@ -432,5 +441,37 @@ mod tests {
         assert_eq!(left.len(), 2);
         assert!(left[0].need_rescan());
         assert_eq!(left[1], created("a"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_rescan_watches_again() {
+        let scope = Scope::new();
+        let root = make_temp_directory_scoped(&scope, TempOptions::default())
+            .await
+            .unwrap();
+        let file = root.join("file");
+        fs::write(&file, "").unwrap();
+        for (path, recursive) in [(&root, false), (&root, true), (&file, false)] {
+            let mut watching = Watching::start(path.clone(), WatchOptions { recursive }).unwrap();
+            // As when the folder is replaced while events are lost.
+            for target in &watching.targets {
+                watching.watcher.unwatch(&target.folder).unwrap();
+            }
+            let lost = Event::new(EventKind::Other).set_flag(Flag::Rescan);
+            watching.notices.push(Ok(lost));
+            let (event, watching) = watching.next().await.unwrap();
+            assert_eq!(event.unwrap(), WatchEvent::Rescan);
+
+            fs::write(&file, "text").unwrap();
+            let next = tokio::time::timeout(Duration::from_secs(60), watching.next()).await;
+            let (event, _) = next.expect("no event came").unwrap();
+            assert_eq!(
+                event.unwrap(),
+                WatchEvent::Update("file".into()),
+                "{path:?}"
+            );
+        }
+        scope.close().await;
     }
 }
