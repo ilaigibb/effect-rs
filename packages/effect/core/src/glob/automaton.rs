@@ -170,6 +170,14 @@ pub(crate) struct Automaton {
     initial: States,
 }
 
+pub(crate) struct AbsolutePattern {
+    /// `/`, or a drive such as `C:/`.
+    pub(crate) root: String,
+    /// Matches paths relative to `root`.
+    pub(crate) below: Automaton,
+    pub(crate) matches_root: bool,
+}
+
 impl Automaton {
     pub(crate) fn compile(pattern: &str) -> Self {
         Self::from_expansions(&expand_braces(pattern))
@@ -181,14 +189,36 @@ impl Automaton {
         let expansions = expand_braces(pattern);
         expansions
             .iter()
-            .all(|expanded| {
-                !is_absolute(expanded)
-                    && split_segments(expanded).into_iter().all(|segment| {
-                        let decoded = unescape(segment);
-                        decoded != ".." && !decoded.contains('/')
-                    })
-            })
+            .all(|expanded| !is_absolute(expanded) && names_segments(expanded))
             .then(|| Self::from_expansions(&expansions))
+    }
+
+    /// Compiles an absolute pattern to match the paths below its root, or answers `None` when it is
+    /// relative or UNC, or has a `..` segment or an escaped `/`.
+    pub(crate) fn compile_absolute(pattern: &str) -> Option<AbsolutePattern> {
+        if !is_absolute(pattern) || is_unc(pattern) {
+            return None;
+        }
+        let expansions = expand_braces(pattern);
+        if !expansions.iter().all(|expanded| names_segments(expanded)) {
+            return None;
+        }
+        let root = if pattern.starts_with('/') {
+            "/"
+        } else {
+            &pattern[..3]
+        };
+        let whole = Self::from_expansions(&expansions);
+        let below = whole.step(
+            &whole.initial,
+            root.strip_prefix('/').unwrap_or(root),
+            false,
+        );
+        Some(AbsolutePattern {
+            root: root.to_owned(),
+            matches_root: whole.accepts(&below, true),
+            below: Self::from_nodes(whole.nodes, below.iter()),
+        })
     }
 
     fn from_expansions(expansions: &[String]) -> Self {
@@ -237,6 +267,35 @@ impl Automaton {
             }
         }
         next
+    }
+
+    /// [`step`](Self::step), but only through segments that name one, never through `**`.
+    pub(crate) fn step_by_name(&self, states: &States, name: &str, dot: bool) -> States {
+        let mut named = States::for_nodes(self.nodes.len());
+        states
+            .iter()
+            .filter(|state| !matches!(self.nodes[*state], Node::Globstar))
+            .for_each(|state| named.insert(state));
+        self.step(&named, name, dot)
+    }
+
+    /// Whether a longer path may still match.
+    pub(crate) fn goes_on(&self, states: &States) -> bool {
+        states
+            .iter()
+            .any(|state| !matches!(self.nodes[state], Node::End { .. }))
+    }
+
+    /// The only segments a longer path can go on with, or `None` when a wildcard may match any.
+    pub(crate) fn next_names(&self, states: &States) -> Option<Vec<String>> {
+        states
+            .iter()
+            .filter_map(|state| match &self.nodes[state] {
+                Node::Literal(name) => Some(Some(name.clone())),
+                Node::End { .. } => None,
+                Node::Globstar | Node::Wildcard(_) => Some(None),
+            })
+            .collect()
     }
 
     pub(crate) fn accepts(&self, states: &States, directory: bool) -> bool {
@@ -343,6 +402,14 @@ fn compile_pattern(pattern: &str, nodes: &mut Vec<Node>) -> bool {
     }
     nodes.push(Node::End { directory_only });
     true
+}
+
+/// Whether each segment names one path segment: none is `..` or has an escaped `/`.
+fn names_segments(expanded: &str) -> bool {
+    split_segments(expanded).into_iter().all(|segment| {
+        let decoded = unescape(segment);
+        decoded != ".." && !decoded.contains('/')
+    })
 }
 
 fn split_segments(pattern: &str) -> Vec<&str> {

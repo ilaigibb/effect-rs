@@ -23,6 +23,11 @@ match fs::read_file_string("settings.json").await {
 - `make_temp_directory_scoped` and `make_temp_file_scoped` remove what they made
   when the `Scope` closes. An open `File` closes when dropped.
 - `stream` reads a file in chunks. To write one, `open_with` it and `write_all`.
+- `glob("src/**/*.rs")` answers the paths that match, relative to the current
+  folder, or to the `root` of `glob_with`. It takes a list of patterns too, where
+  one after `!` excludes, or a `PathFilter`: `gitignore(&text)` or
+  `PathFilter::select(["**"])?.restrict(gitignore(&text))`. A folder nothing can
+  match is never read, and a pattern that is wrong is a `BadArgument`.
 - Code of your own that asks the OS for something gets the same errors with
   `PlatformError::from_io("Module", "method", error).with_path(path)`.
 - `PlatformError` stays inside Rust. Give an RPC its contract's error.

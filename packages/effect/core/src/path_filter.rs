@@ -45,6 +45,19 @@ impl PathFilter {
         Ok(Self::with_rules(to_rules(inputs)?, true))
     }
 
+    /// `PathFilter.fromInput`: a selection as soon as one input is a pattern that includes paths, as
+    /// [`select`](Self::select) makes. Otherwise it keeps the paths no rule decides, so `!*.log`
+    /// alone drops only those.
+    pub fn from_input(
+        inputs: impl IntoIterator<Item = impl Into<Input>>,
+    ) -> Result<Self, PathFilterError> {
+        let inputs: Vec<Input> = inputs.into_iter().map(Into::into).collect();
+        let selection = inputs
+            .iter()
+            .any(|input| matches!(input, Input::Pattern(pattern) if !pattern.starts_with('!')));
+        Ok(Self::with_rules(to_rules(inputs)?, selection))
+    }
+
     fn with_rules(rules: Vec<Rule>, selection: bool) -> Self {
         Self {
             rules,
@@ -108,9 +121,13 @@ impl PathFilter {
     /// `directory` says whether the path is one; a trailing `/` does not.
     pub fn excludes(&self, path: impl GlobPath, directory: bool) -> bool {
         let path = canonical(&path);
-        std::iter::once(self)
-            .chain(&self.restrictions)
+        self.all()
             .any(|filter| filter.is_excluded(filter.evaluate(&path, directory)))
+    }
+
+    /// The filters a path must pass, one by one: this one's own rules, and its restrictions'.
+    pub(crate) fn all(&self) -> impl Iterator<Item = &PathFilter> {
+        std::iter::once(self).chain(&self.restrictions)
     }
 
     fn decided_by(&self, decision: Option<usize>) -> Option<&Rule> {
@@ -118,7 +135,15 @@ impl PathFilter {
     }
 
     fn is_excluded(&self, decision: Option<usize>) -> bool {
-        decision.map_or(self.selection, |index| !self.rules[index].include)
+        self.drops(decision, self.selection)
+    }
+
+    fn drops(&self, decision: Option<usize>, undecided: bool) -> bool {
+        decision.map_or(undecided, |index| !self.rules[index].include)
+    }
+
+    fn is_barrier(&self, decision: Option<usize>) -> bool {
+        decision.is_some_and(|index| self.rules[index].subtree == Subtree::Barrier)
     }
 
     /// The index of the rule that decides a canonical path.
@@ -126,15 +151,10 @@ impl PathFilter {
         if path.is_empty() {
             return None;
         }
-        let mut state = State {
-            rules: vec![RuleState::Entering(0); self.rules.len()],
-            inherited: None,
-        };
+        let mut state = State::new(self);
         for (end, _) in path.match_indices('/') {
             let decision = state.step(self, &path[..end], true);
-            if let Some(index) = decision
-                && self.rules[index].subtree == Subtree::Barrier
-            {
+            if self.is_barrier(decision) {
                 return decision;
             }
         }
@@ -169,10 +189,37 @@ fn without_empty_segments(path: &str) -> Cow<'_, str> {
 }
 
 /// How far the rules have got into one directory.
-struct State {
+#[derive(Clone)]
+pub(crate) struct State {
     rules: Vec<RuleState>,
     /// The last `Inherit` hit that passes down to the directory's children.
     inherited: Option<usize>,
+    /// Whether the paths no rule decides are dropped: the filter's default, or `true` behind a link
+    /// that an inherited inclusion did not follow.
+    drops_undecided: bool,
+}
+
+/// What an entry of a directory is by itself, before any link is followed.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum EntryKind {
+    File,
+    Directory,
+    Link,
+}
+
+/// What the rules say of one entry.
+pub(crate) struct Visit {
+    pub(crate) excluded: bool,
+    /// `None` when nothing inside it can be kept. For a link, as if it led to a directory.
+    pub(crate) inside: Option<Inside>,
+}
+
+/// What the rules could keep inside a directory.
+pub(crate) struct Inside {
+    /// Whether a rule reaches inside, and not only the filter's default. A link needs one.
+    pub(crate) reached: bool,
+    /// The only names in the directory that lead to a kept path, or `None` when any may.
+    pub(crate) names: Option<Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -188,9 +235,83 @@ enum RuleState {
 }
 
 impl State {
+    pub(crate) fn new(filter: &PathFilter) -> Self {
+        Self {
+            rules: vec![RuleState::Entering(0); filter.rules.len()],
+            inherited: None,
+            drops_undecided: filter.selection,
+        }
+    }
+
+    /// Steps into the entry `path` names, which need not be a directory.
+    pub(crate) fn visit(&mut self, filter: &PathFilter, path: &str, kind: EntryKind) -> Visit {
+        let drops_undecided = self.drops_undecided;
+        let decision = match kind {
+            EntryKind::Link => self.step_into_link(filter, path),
+            kind => self.step(filter, path, kind == EntryKind::Directory),
+        };
+        let excluded = filter.drops(decision, drops_undecided);
+        let inside = match kind {
+            EntryKind::File => None,
+            _ if filter.is_barrier(decision) => None,
+            _ => self.inside(filter, path),
+        };
+        Visit { excluded, inside }
+    }
+
+    /// What the rules could keep inside `path`, the directory the state is at.
+    pub(crate) fn inside(&self, filter: &PathFilter, path: &str) -> Option<Inside> {
+        if !filter.drops(self.inherited, self.drops_undecided) {
+            return Some(Inside {
+                reached: self.inherited.is_some(),
+                names: None,
+            });
+        }
+        // Only an inclusion after the inherited exclusion can still keep something.
+        let later = self.inherited.map_or(0, |index| index + 1);
+        let mut inclusions = filter.rules[later..]
+            .iter()
+            .zip(&self.rules[later..])
+            .filter(|(rule, state)| rule.include && rule.reaches_below(state, path))
+            .peekable();
+        inclusions.peek()?;
+        Some(Inside {
+            reached: true,
+            names: inclusions
+                .map(|(rule, state)| rule.next_names(state))
+                .collect::<Option<Vec<_>>>()
+                .map(|names| names.concat()),
+        })
+    }
+
+    /// [`step`](Self::step), when `path` is a link. An inclusion goes on behind it only when its
+    /// own segments name the link, never through `**`, so a walk cannot loop. Exclusions apply to
+    /// every path.
+    fn step_into_link(&mut self, filter: &PathFilter, path: &str) -> Option<usize> {
+        let before = self.clone();
+        let decision = self.step(filter, path, false);
+        let start = name_start(path);
+        for ((rule, state), before) in filter.rules.iter().zip(&mut self.rules).zip(before.rules) {
+            if rule.include {
+                *state = before;
+                rule.advance_by_name(state, path, start);
+            }
+        }
+        if let Some(index) = self.inherited
+            && let rule = &filter.rules[index]
+            && rule.include
+            && (self.inherited == before.inherited
+                || !rule.accepts(&self.rules[index], path, false))
+        {
+            self.inherited = None;
+            self.drops_undecided = true;
+        }
+        decision
+    }
+
     /// Steps into the last segment of `path`, and answers the index of the rule that decides it.
     fn step(&mut self, filter: &PathFilter, path: &str, directory: bool) -> Option<usize> {
-        let start = path.rfind('/').map_or(0, |slash| slash + 1);
+        let start = name_start(path);
         let mut decision = self.inherited;
         for (index, (rule, state)) in filter.rules.iter().zip(&mut self.rules).enumerate() {
             rule.advance(state, path, start);
@@ -201,7 +322,7 @@ impl State {
             // `MatchesUsingParentResults` does. `decision` is the last hit before `index`.
             if rule.subtree == Subtree::Inherit
                 && Some(index) > self.inherited
-                && rule.include == filter.is_excluded(decision)
+                && rule.include == filter.drops(decision, self.drops_undecided)
             {
                 self.inherited = Some(index);
             }
@@ -209,6 +330,11 @@ impl State {
         }
         decision
     }
+}
+
+/// Where the last segment of a path begins.
+fn name_start(path: &str) -> usize {
+    path.rfind('/').map_or(0, |slash| slash + 1)
 }
 
 /// What a rule matching a directory means for the paths inside it.
@@ -368,6 +494,61 @@ impl Rule {
         }
     }
 
+    /// [`advance`](Self::advance), but never through a `**`, nor into a [`PathMatcher`], which
+    /// cannot say whether it went through one.
+    fn advance_by_name(&self, state: &mut RuleState, path: &str, start: usize) {
+        if matches!(state, RuleState::Entering(depth) if *depth < self.scope.len()) {
+            return self.advance(state, path, start);
+        }
+        let Matcher::Glob { automaton, dot } = &self.matcher else {
+            *state = RuleState::Outside;
+            return;
+        };
+        let (scope, states) = match state {
+            RuleState::Outside => return,
+            RuleState::Entering(_) => (start, automaton.initial()),
+            RuleState::Inside { start, states } => (*start, &*states),
+        };
+        *state = RuleState::Inside {
+            start: scope,
+            states: automaton.step_by_name(states, &path[start..], *dot),
+        };
+    }
+
+    /// Whether the rule may match something inside `path`, the directory `state` is at.
+    fn reaches_below(&self, state: &RuleState, path: &str) -> bool {
+        let (path, states) = match state {
+            RuleState::Outside => return false,
+            RuleState::Entering(depth) if *depth < self.scope.len() => return true,
+            RuleState::Entering(_) => ("", None),
+            RuleState::Inside { start, states } => (&path[*start..], Some(states)),
+        };
+        match &self.matcher {
+            Matcher::Glob { automaton, .. } => {
+                automaton.goes_on(states.unwrap_or(automaton.initial()))
+            }
+            Matcher::Custom(matcher) => matcher.matches_below(path),
+        }
+    }
+
+    /// The names in the state's directory that the rule goes on through, when they are few.
+    fn next_names(&self, state: &RuleState) -> Option<Vec<String>> {
+        let states = match state {
+            RuleState::Outside => return Some(Vec::new()),
+            RuleState::Entering(depth) => match self.scope.get(*depth) {
+                Some(name) => return Some(vec![name.clone()]),
+                None => None,
+            },
+            RuleState::Inside { states, .. } => Some(states),
+        };
+        match &self.matcher {
+            Matcher::Glob { automaton, .. } => {
+                automaton.next_names(states.unwrap_or(automaton.initial()))
+            }
+            Matcher::Custom(_) => None,
+        }
+    }
+
     fn accepts(&self, state: &RuleState, path: &str, directory: bool) -> bool {
         let RuleState::Inside { start, states } = state else {
             return false;
@@ -418,6 +599,14 @@ enum Matcher {
 pub trait PathMatcher: Send + Sync {
     /// `path` is relative to the rule's scope, `/`-separated, and has no empty or `.` segments.
     fn matches(&self, path: &str, directory: bool) -> bool;
+
+    /// Whether something inside `directory` may match, so that a walk can skip it when nothing
+    /// does. `directory` is written as `path` is, and `""` is the scope itself. Answering `false`
+    /// where something does match hides it.
+    fn matches_below(&self, directory: &str) -> bool {
+        let _ = directory;
+        true
+    }
 }
 
 impl<F: Fn(&str, bool) -> bool + Send + Sync> PathMatcher for F {

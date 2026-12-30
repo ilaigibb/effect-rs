@@ -29,6 +29,10 @@ use crate::platform_error::Reason;
 use crate::schedule::{self, Schedule};
 use crate::{PlatformError, Scope, SystemErrorTag, random, retry};
 
+mod glob;
+
+pub use glob::{GlobInput, GlobOptions, glob, glob_with};
+
 pub type Result<A> = std::result::Result<A, PlatformError>;
 
 const MODULE: &str = "FileSystem";
@@ -221,10 +225,17 @@ fn failure(method: &'static str, path: &Path, error: io::Error) -> PlatformError
         && matches!(method, "open" | "readFile" | "writeFile" | "truncate")
         && error.kind() == ErrorKind::PermissionDenied
         && path.is_dir();
-    let bad_resource = is_directory || is_link_loop(&error);
+    let tag = if is_directory || is_link_loop(&error) {
+        Some(SystemErrorTag::BadResource)
+    } else if cfg!(windows) && method == "stat" && error.raw_os_error() == Some(267) {
+        // ERROR_DIRECTORY, for a junction to a file. Node answers `ENOENT`.
+        Some(SystemErrorTag::NotFound)
+    } else {
+        None
+    };
     let mut error = PlatformError::from_io(MODULE, method, error).with_path(path);
-    if bad_resource && let Reason::SystemError(error) = &mut error.reason {
-        error.tag = SystemErrorTag::BadResource;
+    if let (Some(tag), Reason::SystemError(error)) = (tag, &mut error.reason) {
+        error.tag = tag;
     }
     error
 }

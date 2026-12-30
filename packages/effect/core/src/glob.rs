@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::path::{Component, Path, PathBuf, Prefix};
 
-pub(crate) use automaton::{Automaton, Class, Node, States, Token, posix_class};
+pub(crate) use automaton::{AbsolutePattern, Automaton, Class, Node, States, Token, posix_class};
 
 /// A compiled glob pattern. Compile once, match many.
 ///
