@@ -346,6 +346,34 @@ async fn a_folder_made_again_is_watched_while_the_stream_of_the_old_one_is_unrea
     scope.close().await;
 }
 
+/// As when an update moves a folder aside and puts a new one in its place.
+#[tokio::test]
+async fn a_folder_put_in_place_of_a_moved_one_is_watched() {
+    let scope = Scope::new();
+    let root = folder(&scope).await;
+    let watched = root.join("watched");
+    std::fs::create_dir(&watched).unwrap();
+    for options in [WatchOptions::default(), RECURSIVE] {
+        let mut old = fs::watch_with(&watched, options).await.unwrap();
+        for round in 0..4 {
+            let name = format!("{round} {}", options.recursive);
+            std::fs::rename(&watched, root.join(&name)).unwrap();
+            std::fs::create_dir(&watched).unwrap();
+            if round % 2 == 1 {
+                drop(old);
+            }
+            let mut new = fs::watch_with(&watched, options).await.unwrap();
+            for again in 0..20 {
+                let file = again.to_string();
+                write(watched.join(&file));
+                until(&mut new, create(&file)).await;
+            }
+            old = new;
+        }
+    }
+    scope.close().await;
+}
+
 #[tokio::test]
 async fn a_folder_behind_a_link_is_watched_and_links_in_it_are_not_followed() {
     let scope = Scope::new();

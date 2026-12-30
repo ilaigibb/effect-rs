@@ -57,7 +57,9 @@ pub async fn watch(path: impl AsRef<Path>) -> Result<WatchStream> {
 /// - What a link at `path` leads to is looked up once, at the start.
 /// - However many paths a program watches, they share one OS watcher, and the recursive ones
 ///   another. Each is a thread, and on Linux one of the 128 inotify instances a user has.
-/// - On Windows the folders above a watched one cannot be renamed meanwhile.
+/// - On Windows the folders above a watched one cannot be renamed meanwhile, and a stream whose
+///   folder was renamed tells what happens in it under its old name. Once the folder that took
+///   that name is watched, it brings a `Rescan` and tells of that one.
 pub async fn watch_with(path: impl AsRef<Path>, options: WatchOptions) -> Result<WatchStream> {
     let path = path.as_ref().to_owned();
     let watching = blocking("watch", move || Watching::start(path, options)).await?;
@@ -353,6 +355,10 @@ struct Shared {
     mode: RecursiveMode,
     watcher: Mutex<RecommendedWatcher>,
     readers: Arc<Readers>,
+    /// Which folder each watch on Windows is of, by its [`key`]. A watch stays with a folder that
+    /// is renamed, and nobody tells.
+    #[cfg(windows)]
+    watched: Mutex<HashMap<u64, FolderId>>,
 }
 
 impl Shared {
@@ -378,6 +384,8 @@ impl Shared {
             mode,
             watcher: Mutex::new(watcher),
             readers,
+            #[cfg(windows)]
+            watched: Mutex::default(),
         });
         *current = Arc::downgrade(&shared);
         Ok(shared)
@@ -409,8 +417,12 @@ impl Shared {
                 // may start between the two. On Linux it does not, and it first tells what
                 // happened before.
                 let mut watcher = lock(&self.watcher);
-                if INOTIFY || !is_watched(&watcher, folder) {
+                let is_replaced = self.is_replaced(folder);
+                if INOTIFY || is_replaced || !is_watched(&watcher, folder) {
                     self.watch(&mut watcher, folder)?;
+                }
+                if is_replaced {
+                    self.readers.lost(folder);
                 }
             }
             lock(&notices.waiting).retain(|notice| notice.is_err());
@@ -423,8 +435,25 @@ impl Shared {
     }
 
     fn watch(&self, watcher: &mut RecommendedWatcher, folder: &Path) -> notify::Result<()> {
+        // Read before, so a folder replaced in between is watched again rather than never.
+        #[cfg(windows)]
+        if let Some(id) = folder_id(folder) {
+            lock(&self.watched).insert(key(folder), id);
+        }
         let config = WatchPathConfig::new(self.mode).with_user_data(key(folder));
         watcher.watch_with(folder, config)
+    }
+
+    /// Whether the watch of `folder` is of another one, which had its name before.
+    #[cfg(windows)]
+    fn is_replaced(&self, folder: &Path) -> bool {
+        let watched = lock(&self.watched).get(&key(folder)).copied();
+        watched.is_some_and(|watched| folder_id(folder).is_some_and(|now| now != watched))
+    }
+
+    #[cfg(not(windows))]
+    fn is_replaced(&self, _: &Path) -> bool {
+        false
     }
 
     /// Stops watching `folder`, unless a stream still reads it.
@@ -433,8 +462,37 @@ impl Shared {
         if !self.readers.has(folder) {
             // One that was deleted is not watched any more.
             let _ = watcher.unwatch(folder);
+            #[cfg(windows)]
+            lock(&self.watched).remove(&key(folder));
         }
     }
+}
+
+/// The volume and the number NTFS knows a folder by, whatever its name.
+#[cfg(windows)]
+type FolderId = (u32, u32, u32);
+
+#[cfg(windows)]
+fn folder_id(folder: &Path) -> Option<FolderId> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle,
+    };
+
+    let folder = fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(folder)
+        .ok()?;
+    let mut found = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for the whole call, and `found` is one to write to.
+    let is_found = unsafe { GetFileInformationByHandle(folder.as_raw_handle(), &mut found) } != 0;
+    is_found.then_some((
+        found.dwVolumeSerialNumber,
+        found.nFileIndexHigh,
+        found.nFileIndexLow,
+    ))
 }
 
 fn is_watched(watcher: &RecommendedWatcher, folder: &Path) -> bool {
@@ -502,6 +560,13 @@ impl Readers {
             if readers.get().is_empty() {
                 readers.remove();
             }
+        }
+    }
+
+    /// Tells who reads `folder` that changes in it were missed.
+    fn lost(&self, folder: &Path) {
+        for reader in lock(&self.folders).get(&key(folder)).into_iter().flatten() {
+            reader.push(Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)));
         }
     }
 
