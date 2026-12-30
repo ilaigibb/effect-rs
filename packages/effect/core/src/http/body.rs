@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::pin::Pin;
+use std::sync::Mutex;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
@@ -10,6 +11,18 @@ use http_body::{Frame, SizeHint};
 use http_body_util::BodyExt;
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// An error and everything below it, for a message: hyper's own names only its kind.
+#[cfg(any(feature = "http-api", feature = "rpc"))]
+pub(crate) fn describe(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message = format!("{message}: {cause}");
+        source = cause.source();
+    }
+    message
+}
 
 type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, BoxError>> + Send>>;
 
@@ -22,7 +35,9 @@ enum Inner {
     #[default]
     Empty,
     Full(Option<Bytes>),
-    Stream(ByteStream),
+    // Only ever reached through `get_mut`: the lock is what makes a `Body`, and so an error that
+    // holds a response, `Sync`.
+    Stream(Mutex<ByteStream>),
     Incoming(hyper::body::Incoming),
 }
 
@@ -45,7 +60,8 @@ impl Body {
         S: Stream<Item = Result<Bytes, E>> + Send + 'static,
         E: Into<BoxError>,
     {
-        Self(Inner::Stream(Box::pin(MapErr(Box::pin(stream)))))
+        let stream: ByteStream = Box::pin(MapErr(Box::pin(stream)));
+        Self(Inner::Stream(Mutex::new(stream)))
     }
 
     /// A copy of a body held in memory, to send again. A stream has none.
@@ -125,6 +141,8 @@ impl http_body::Body for Body {
             Inner::Empty => Poll::Ready(None),
             Inner::Full(bytes) => Poll::Ready(bytes.take().map(|bytes| Ok(Frame::data(bytes)))),
             Inner::Stream(stream) => stream
+                .get_mut()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .as_mut()
                 .poll_next(cx)
                 .map(|chunk| chunk.map(|chunk| chunk.map(Frame::data))),

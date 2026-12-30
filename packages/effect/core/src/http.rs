@@ -12,14 +12,24 @@ mod headers;
 #[cfg(feature = "http")]
 mod http_client;
 #[cfg(feature = "http")]
+mod http_client_error;
+#[cfg(feature = "http")]
+mod http_client_request;
+#[cfg(feature = "http")]
+pub mod http_client_response;
+#[cfg(feature = "http")]
 mod http_router;
 #[cfg(feature = "http")]
 mod http_server;
 pub mod http_trace_context;
 #[cfg(feature = "websocket")]
 mod upgrade;
+#[cfg(feature = "http")]
+pub mod url;
 pub mod url_params;
 
+#[cfg(all(feature = "http", any(feature = "http-api", feature = "rpc")))]
+pub(crate) use body::describe;
 #[cfg(feature = "http")]
 pub use body::{Body, BoxError};
 #[cfg(feature = "http")]
@@ -27,7 +37,13 @@ pub use bytes::Bytes;
 pub use headers::Headers;
 pub use http;
 #[cfg(feature = "http")]
-pub use http_client::{HttpClient, RetryTransient, WithRateLimiter, is_transient_response};
+pub use http_client::{
+    HttpClient, RetryTransient, WithRateLimiter, is_transient_error, is_transient_response,
+};
+#[cfg(feature = "http")]
+pub use http_client_error::{HttpClientError, HttpClientErrorReason};
+#[cfg(feature = "http")]
+pub use http_client_request::HttpClientRequest;
 #[cfg(feature = "http")]
 pub use http_router::HttpRouter;
 #[cfg(feature = "http")]
@@ -36,3 +52,4 @@ pub use http_server::{Handler, HttpServer, RemoteAddress, empty_response};
 pub use rustls;
 #[cfg(feature = "websocket")]
 pub use upgrade::WebSocketUpgrade;
+pub use url_params::UrlParams;
