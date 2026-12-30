@@ -261,7 +261,14 @@ impl Watching {
     fn fail(&mut self, error: notify::Error) {
         self.ended = error.paths.iter().all(|path| self.is_watched(path));
         let error = self.error(error);
-        self.ready.push_back(Err(error));
+        // A folder that went, or became a file, before notify could watch it is no failure.
+        let is_gone = matches!(
+            error.tag(),
+            Some(SystemErrorTag::NotFound | SystemErrorTag::BadResource)
+        );
+        if self.ended || !is_gone {
+            self.ready.push_back(Err(error));
+        }
     }
 
     fn error(&self, error: notify::Error) -> PlatformError {
