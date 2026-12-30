@@ -168,7 +168,7 @@ mod tests {
     use tokio::sync::Semaphore;
 
     use super::*;
-    use crate::persistence::tests::{backings, broken, watched};
+    use crate::persistence::tests::{backings, broken, watched, written};
     use crate::persistence::{BackingPersistence, PrimaryKey};
 
     #[derive(Clone, Debug)]
@@ -340,7 +340,9 @@ mod tests {
         let persistence = Persistence::new(BackingPersistence::memory());
         let projects = persisted(resolver, &persistence, "modrinth", |_, _| None)
             .stale_while_revalidate(|_, _| true);
-        for exit in projects.run_all(["a", "b"].map(GetProject).to_vec()).await {
+        let exits = projects.run_all(["a", "b"].map(GetProject).to_vec()).await;
+        assert_eq!(exits.len(), 2);
+        for exit in exits {
             assert!(exit.into_result().unwrap_err().has_dies());
         }
     }
@@ -352,7 +354,7 @@ mod tests {
             let persistence = Persistence::new(backing);
             let store = persistence.make("modrinth", |_, _| None);
             store.set(&GetProject("a"), &title("old")).await.unwrap();
-            stored.recv().await;
+            written(&mut stored).await;
 
             let gate = Arc::new(Semaphore::new(0));
             let (asked, resolver) = resolver(Arc::clone(&gate), |_| title("new"));
@@ -365,7 +367,7 @@ mod tests {
             drop(projects);
 
             gate.add_permits(1);
-            stored.recv().await;
+            written(&mut stored).await;
             assert_eq!(
                 store.get(&GetProject("a")).await.unwrap(),
                 Some(title("new"))
@@ -381,7 +383,7 @@ mod tests {
             let persistence = Persistence::new(backing);
             let store = persistence.make("modrinth", |_, _| None);
             store.set(&GetProject("a"), &title("old")).await.unwrap();
-            stored.recv().await;
+            written(&mut stored).await;
 
             let gate = Arc::new(Semaphore::new(0));
             let (asked, resolver) = resolver(Arc::clone(&gate), |_| title("new"));
@@ -397,7 +399,7 @@ mod tests {
                 } => {}
             }
             gate.add_permits(1);
-            stored.recv().await;
+            written(&mut stored).await;
             assert_eq!(
                 store.get_many(&both()).await.unwrap(),
                 [Some(title("new")), Some(title("new"))]
@@ -421,7 +423,7 @@ mod tests {
             let requests = ["offline", "gone", "fresh"].map(GetProject);
             for request in &requests {
                 store.set(request, &title("old")).await.unwrap();
-                stored.recv().await;
+                written(&mut stored).await;
             }
             let (_, resolver) = resolver(open(), |project| match project {
                 "offline" => Exit::fail(ProjectError::Offline),
@@ -432,7 +434,7 @@ mod tests {
                 .stale_while_revalidate(|_, _| true);
             let answers = projects.run_all(requests.to_vec()).await;
             assert_eq!(answers, ["old", "old", "old"].map(title));
-            stored.recv().await;
+            written(&mut stored).await;
             assert_eq!(
                 store.get_many(&requests).await.unwrap(),
                 [

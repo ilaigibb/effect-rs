@@ -191,7 +191,8 @@ pub(super) mod tests {
         let client = open(":memory:").await;
         let setup = BackingPersistence::sql(client.clone()).await.unwrap();
         let entry = |key: String, expires| (key, json!({}), expires);
-        let expired = (0..=CLEANUP_BATCH_SIZE).map(|i| entry(i.to_string(), Some(0.0)));
+        // More than one batch for each of the two backings.
+        let expired = (0..=2 * CLEANUP_BATCH_SIZE).map(|i| entry(i.to_string(), Some(0.0)));
         let store = setup.make("expired");
         store.set_many_until(expired.collect()).await.unwrap();
         let live = vec![

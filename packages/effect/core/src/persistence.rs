@@ -237,8 +237,10 @@ fn encode_exit<A: Serialize, E: Serialize>(
 
 #[derive(Default)]
 struct Memory {
-    stores: Mutex<HashMap<String, HashMap<String, (Value, Option<f64>)>>>,
+    stores: Mutex<HashMap<String, MemoryStore>>,
 }
+
+type MemoryStore = HashMap<String, (Value, Option<f64>)>;
 
 impl Backing for Memory {
     fn get_many<'a>(
@@ -449,6 +451,13 @@ pub(crate) mod tests {
             BackingPersistence::over(Watched { backing, stored }),
             writes,
         )
+    }
+
+    /// Waits for the next write of a [`watched`] backing.
+    pub async fn written(writes: &mut UnboundedReceiver<()>) {
+        clock::timeout(Duration::from_secs(10), writes.recv())
+            .await
+            .expect("a write is stored");
     }
 
     struct Watched {
