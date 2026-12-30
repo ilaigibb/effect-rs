@@ -263,6 +263,18 @@ impl Watching {
     /// Ends the stream, unless only a folder below the watched one failed.
     fn fail(&mut self, error: notify::Error) {
         self.ended = error.paths.iter().all(|path| self.is_watched(path));
+        // Windows denies the next read of a folder deleted since the last one. One whose deletion
+        // is pending cannot be opened either.
+        if self.ended
+            && error
+                .paths
+                .iter()
+                .any(|path| fs::canonicalize(path).is_err())
+        {
+            self.ready
+                .push_back(Ok(WatchEvent::Remove(self.name.clone())));
+            return;
+        }
         let error = self.error(error);
         // A folder that went, or became a file, before notify could watch it is no failure.
         let is_gone = matches!(
@@ -410,12 +422,8 @@ mod tests {
     use notify::event::CreateKind;
 
     use super::*;
-    #[cfg(target_os = "linux")]
-    use {
-        crate::Scope,
-        crate::file_system::{TempOptions, make_temp_directory_scoped},
-        std::time::Duration,
-    };
+    use crate::Scope;
+    use crate::file_system::{TempOptions, make_temp_directory_scoped};
 
     fn created(name: impl AsRef<Path>) -> Event {
         Event::new(EventKind::Create(CreateKind::File)).add_path(name.as_ref().to_owned())
@@ -443,6 +451,37 @@ mod tests {
         assert_eq!(left[1], created("a"));
     }
 
+    #[tokio::test]
+    async fn a_failure_of_a_deleted_folder_is_its_removal() {
+        let scope = Scope::new();
+        let root = make_temp_directory_scoped(&scope, TempOptions::default())
+            .await
+            .unwrap()
+            .join("watched");
+        fs::create_dir(&root).unwrap();
+        let start = || Watching::start(root.clone(), WatchOptions::default()).unwrap();
+        let denied = |watching: &Watching| {
+            notify::Error::io(ErrorKind::PermissionDenied.into())
+                .add_path(watching.targets[0].folder.clone())
+        };
+
+        let mut watching = start();
+        watching.fail(denied(&watching));
+        assert!(watching.ended);
+        assert!(watching.ready.pop_front().unwrap().is_err());
+        drop(watching);
+
+        let mut watching = start();
+        fs::remove_dir(&root).unwrap();
+        watching.fail(denied(&watching));
+        assert!(watching.ended);
+        let event = watching.ready.pop_front().unwrap();
+        assert_eq!(event.unwrap(), WatchEvent::Remove(PathBuf::new()));
+        assert!(watching.ready.is_empty());
+        drop(watching);
+        scope.close().await;
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_rescan_watches_again() {
@@ -464,7 +503,8 @@ mod tests {
             assert_eq!(event.unwrap(), WatchEvent::Rescan);
 
             fs::write(&file, "text").unwrap();
-            let next = tokio::time::timeout(Duration::from_secs(60), watching.next()).await;
+            let next =
+                tokio::time::timeout(std::time::Duration::from_secs(60), watching.next()).await;
             let (event, _) = next.expect("no event came").unwrap();
             assert_eq!(
                 event.unwrap(),
