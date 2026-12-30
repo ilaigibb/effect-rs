@@ -853,6 +853,10 @@ fn wakers_run_unlocked() {
 /// A task that only its waker keeps alive, so dropping the waker drops its waits.
 struct Task(Mutex<Option<Pinned<()>>>);
 
+#[allow(
+    clippy::manual_noop_waker,
+    reason = "the waker has to own the task, which `Waker::noop` cannot"
+)]
 impl Wake for Task {
     fn wake(self: Arc<Self>) {}
 }

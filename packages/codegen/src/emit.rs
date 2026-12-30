@@ -315,7 +315,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
     let caused_by = |tag: &str, parts: &[(&str, Option<usize>)]| {
         parts.iter().find_map(|(part, representation)| {
             representation
-                .and_then(&cause)
+                .and_then(cause)
                 .map(|cause| format!("the {part} of RPC `{tag}` {cause}"))
         })
     };
@@ -385,7 +385,7 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                             parts
                                 .iter()
                                 .find_map(|(part, representation)| {
-                                    let cause = representation.and_then(&cause)?;
+                                    let cause = representation.and_then(cause)?;
                                     Some(format!("the {part} of {owner} {cause}"))
                                 })
                                 .unwrap_or(problem)
