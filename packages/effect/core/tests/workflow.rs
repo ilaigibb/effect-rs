@@ -555,7 +555,8 @@ async fn a_replay_repeats_the_jitter_of_the_first_run() {
 #[tokio::test]
 async fn a_replay_of_a_cron_retry_sees_the_time_of_the_first_run() {
     let db = TempDb::new("retry-cron");
-    let engine = WorkflowEngine::make(db.client().await).await.unwrap();
+    let sql = db.client().await;
+    let engine = WorkflowEngine::make(sql.clone()).await.unwrap();
     let log = Log::default();
     engine
         .register(|steps: &Retried| steps.id.clone(), {
@@ -584,8 +585,17 @@ async fn a_replay_of_a_cron_retry_sees_the_time_of_the_first_run() {
         })
         .await;
     let result = engine.execute(Retried { id: "r".into() }).await;
-    let step = log.count("step").to_string();
+    let attempts = log.count("step");
+    let step = attempts.to_string();
     assert_eq!(result, Err(StepFailed { step }));
+    // The replay after a wait is the first to decide again, before the attempt it waited for.
+    let waits: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM workflow_clocks WHERE name LIKE 'Activity.retry/%'",
+    )
+    .fetch_one(&sql)
+    .await
+    .unwrap();
+    assert_eq!(waits, attempts as i64 - 1, "an attempt follows every wait");
 }
 
 /// Waits until the clock is `millisecond` into a second.

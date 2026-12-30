@@ -1115,8 +1115,8 @@ impl<W: Workflow> WorkflowInstance<W> {
     ///
     /// A replay steps `policy` from the start with the stored errors and times, and the first run
     /// sees an error as it is stored too. So its functions run again, such as a `tap`, and must
-    /// decide the same again. A policy that now allows fewer
-    /// attempts can fail a step that succeeded.
+    /// decide the same again. A policy that now allows fewer attempts can fail a step that
+    /// succeeded.
     ///
     /// With [`SUSPEND_ON_FAILURE`], an attempt that fails does not suspend the run; the last error
     /// does once the workflow fails with it. It is stored, so a resume fails again unless `policy`
