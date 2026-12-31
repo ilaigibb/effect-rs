@@ -267,12 +267,12 @@ impl Watching {
     fn fail(&mut self, error: Arc<notify::Error>) {
         self.ended = error.paths.iter().all(|path| self.is_watched(path));
         // Windows denies the next read of a folder deleted since the last one. One whose deletion
-        // is pending cannot be opened either.
+        // is pending cannot be opened either, and another one may have its name by now.
         if self.ended
             && error
                 .paths
                 .iter()
-                .any(|path| fs::canonicalize(path).is_err())
+                .any(|path| fs::canonicalize(path).is_err() || self.shared.is_replaced(path))
         {
             self.ready
                 .push_back(Ok(WatchEvent::Remove(self.name.clone())));
@@ -736,6 +736,17 @@ mod tests {
         assert_eq!(event.unwrap(), WatchEvent::Remove(PathBuf::new()));
         assert!(watching.ready.is_empty());
         drop(watching);
+
+        #[cfg(windows)]
+        {
+            fs::create_dir(&root).unwrap();
+            let mut watching = start();
+            fs::remove_dir(&root).unwrap();
+            fs::create_dir(&root).unwrap();
+            watching.fail(denied(&watching));
+            let event = watching.ready.pop_front().unwrap();
+            assert_eq!(event.unwrap(), WatchEvent::Remove(PathBuf::new()));
+        }
         scope.close().await;
     }
 
