@@ -420,7 +420,10 @@ impl Shared {
                 let is_replaced = self.is_replaced(folder);
                 if INOTIFY || is_replaced || !is_watched(&watcher, folder) {
                     self.watch(&mut watcher, folder)?;
-                    notices.forget_errors_of(folder);
+                    // Elsewhere one can be of the new watch: inotify could not list the folder.
+                    if cfg!(windows) {
+                        notices.forget_errors_of(folder);
+                    }
                 }
                 if is_replaced {
                     self.readers.lost(folder);
@@ -759,6 +762,7 @@ mod tests {
         scope.close().await;
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn an_error_of_the_watch_before_does_not_end_a_new_one() {
         let scope = Scope::new();
