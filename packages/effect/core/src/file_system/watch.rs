@@ -267,12 +267,12 @@ impl Watching {
     fn fail(&mut self, error: Arc<notify::Error>) {
         self.ended = error.paths.iter().all(|path| self.is_watched(path));
         // Windows denies the next read of a folder deleted since the last one. One whose deletion
-        // is pending cannot be opened either.
+        // is pending cannot be opened either, and another one may have its name by now.
         if self.ended
             && error
                 .paths
                 .iter()
-                .any(|path| fs::canonicalize(path).is_err())
+                .any(|path| fs::canonicalize(path).is_err() || self.shared.is_replaced(path))
         {
             self.ready
                 .push_back(Ok(WatchEvent::Remove(self.name.clone())));
@@ -420,6 +420,7 @@ impl Shared {
                 let is_replaced = self.is_replaced(folder);
                 if INOTIFY || is_replaced || !is_watched(&watcher, folder) {
                     self.watch(&mut watcher, folder)?;
+                    notices.forget_errors_of(folder);
                 }
                 if is_replaced {
                     self.readers.lost(folder);
@@ -662,6 +663,14 @@ impl Notices {
         self.arrived.notify_one();
     }
 
+    /// For a folder that is watched anew: they are of the watch before.
+    fn forget_errors_of(&self, folder: &Path) {
+        lock(&self.waiting).retain(|notice| match notice {
+            Ok(_) => true,
+            Err(error) => error.paths.iter().all(|path| path != folder),
+        });
+    }
+
     /// Waits until there are some.
     async fn take(&self) -> VecDeque<Notice> {
         loop {
@@ -728,6 +737,17 @@ mod tests {
         assert!(watching.ready.pop_front().unwrap().is_err());
         drop(watching);
 
+        #[cfg(windows)]
+        {
+            let mut watching = start();
+            // Moved, since a deleted one keeps its name while notify has it open.
+            fs::rename(&root, root.with_file_name("moved")).unwrap();
+            fs::create_dir(&root).unwrap();
+            watching.fail(denied(&watching));
+            let event = watching.ready.pop_front().unwrap();
+            assert_eq!(event.unwrap(), WatchEvent::Remove(PathBuf::new()));
+        }
+
         let mut watching = start();
         fs::remove_dir(&root).unwrap();
         watching.fail(denied(&watching));
@@ -735,6 +755,34 @@ mod tests {
         let event = watching.ready.pop_front().unwrap();
         assert_eq!(event.unwrap(), WatchEvent::Remove(PathBuf::new()));
         assert!(watching.ready.is_empty());
+        drop(watching);
+        scope.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_error_of_the_watch_before_does_not_end_a_new_one() {
+        let scope = Scope::new();
+        let root = make_temp_directory_scoped(&scope, TempOptions::default())
+            .await
+            .unwrap();
+        let folder = fs::canonicalize(&root).unwrap();
+        let shared = Shared::get(RecursiveMode::NonRecursive).unwrap();
+
+        let watcher = lock(&shared.watcher);
+        let starting =
+            std::thread::spawn(move || Watching::start(root, WatchOptions::default()).unwrap());
+        while !shared.readers.has(&folder) {
+            std::thread::yield_now();
+        }
+        let denied = notify::Error::io(ErrorKind::PermissionDenied.into());
+        let user_data = key(&folder);
+        shared
+            .readers
+            .tell(Err(denied.add_path(folder).set_user_data(user_data)));
+        drop(watcher);
+
+        let watching = starting.join().unwrap();
+        assert!(lock(&watching.notices.waiting).iter().all(|it| it.is_ok()));
         drop(watching);
         scope.close().await;
     }
