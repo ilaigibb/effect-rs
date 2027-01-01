@@ -37,13 +37,29 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # In dependency order, each verified against the ones before it.
       - run: cargo publish --workspace --dry-run
-      # It needs rsfx-core on crates.io to be verified, which a rehearsal does not have.
-      - run: cargo package --no-verify --exclude-lockfile
-        working-directory: packages/platform/tauri
       - run: node scripts/try-packages.ts
 
+  # Cargo cannot verify this crate before rsfx-core is on crates.io, so this builds its package
+  # against the checkout's. On Windows, where its build script does more.
+  rehearse-tauri:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo package --no-verify --exclude-lockfile
+        working-directory: packages/platform/tauri
+      - run: |
+          mkdir packed
+          tar xzf packages/platform/tauri/target/package/rsfx-platform-tauri-*.crate -C packed --strip-components 1
+          mv packed "$RUNNER_TEMP/packed"
+          core="$(cygpath -m "$PWD")/packages/effect/core"
+          cd "$RUNNER_TEMP/packed"
+          cargo check --config "patch.crates-io.rsfx-core.path='$core'"
+
   publish:
-    needs: rehearse
+    needs: [rehearse, rehearse-tauri]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:

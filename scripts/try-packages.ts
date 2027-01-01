@@ -33,6 +33,7 @@ const tarball = (name: string) => `file:packed/rsfx-${name}-${version}.tgz`;
 
 const files = {
   "package.json": JSON.stringify({
+    name: "rsfx-app",
     private: true,
     type: "module",
     dependencies: {

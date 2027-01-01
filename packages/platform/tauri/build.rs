@@ -19,8 +19,10 @@ fn main() {
 
     // The dialog plugin calls `TaskDialogIndirect`, which exists only in Common Controls v6. An
     // app's `tauri-build` asks for it in the app's manifest; our example must too, or Windows
-    // refuses to start it.
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+    // refuses to start it. The published crate has no example, and Cargo fails a build script that
+    // links one that is not there.
+    let has_examples = Path::new(&manifest_dir).join("examples").exists();
+    if has_examples && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-examples=/MANIFEST:EMBED");
         println!(
             "cargo:rustc-link-arg-examples=/MANIFESTDEPENDENCY:type='win32' \

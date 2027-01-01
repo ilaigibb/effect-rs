@@ -33,7 +33,7 @@ The repository needs two secrets:
 
 ## Traps
 
-- A rehearsal cannot build `rsfx-platform-tauri` from its package, since the `rsfx-core` it needs is not on crates.io yet. Cargo builds it when it publishes, after the other crates are out.
+- Cargo cannot verify `rsfx-platform-tauri` before the `rsfx-core` it needs is on crates.io, so the rehearsal builds its package against the checkout's `rsfx-core`.
 - A second `cargo publish --dry-run` at the same version can verify against the first run's code: cargo never unpacks or rebuilds a registry crate version it already has, and the dry run's stand-in registry counts. Clear both first:
 
   ```sh
