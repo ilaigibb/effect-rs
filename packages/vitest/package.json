@@ -1,6 +1,6 @@
 {
   "name": "@rsfx/vitest",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "description": "Test helpers for rsfx, as @effect/vitest is for Effect: `RustProgram` runs a Rust program in a TypeScript test and drives its clock.",
   "license": "MIT OR Apache-2.0",
   "repository": {

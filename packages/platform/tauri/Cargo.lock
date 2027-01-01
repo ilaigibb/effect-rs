@@ -3186,7 +3186,7 @@ dependencies = [
 
 [[package]]
 name = "rsfx"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "rsfx-build",
  "rsfx-core",
@@ -3196,16 +3196,17 @@ dependencies = [
 
 [[package]]
 name = "rsfx-build"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "rsfx-core",
+ "rsfx-scan",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "rsfx-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "bytes",
  "chrono",
@@ -3234,16 +3235,17 @@ dependencies = [
 
 [[package]]
 name = "rsfx-macros"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "proc-macro2",
  "quote",
+ "rsfx-scan",
  "syn 3.0.10",
 ]
 
 [[package]]
 name = "rsfx-platform-tauri"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "futures-util",
  "getrandom 0.3.4",
@@ -3273,6 +3275,10 @@ dependencies = [
  "tauri-plugin-opener",
  "tokio",
 ]
+
+[[package]]
+name = "rsfx-scan"
+version = "0.0.1"
 
 [[package]]
 name = "rust-ini"

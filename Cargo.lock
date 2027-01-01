@@ -1438,7 +1438,7 @@ dependencies = [
 
 [[package]]
 name = "rsfx"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "rsfx-build",
  "rsfx-core",
@@ -1450,9 +1450,10 @@ dependencies = [
 
 [[package]]
 name = "rsfx-build"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "rsfx-core",
+ "rsfx-scan",
  "serde",
  "serde_json",
  "syn 3.0.10",
@@ -1460,7 +1461,7 @@ dependencies = [
 
 [[package]]
 name = "rsfx-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "bytes",
  "chrono",
@@ -1501,16 +1502,21 @@ dependencies = [
 
 [[package]]
 name = "rsfx-macros"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "proc-macro2",
  "quote",
+ "rsfx-scan",
  "syn 3.0.10",
 ]
 
 [[package]]
+name = "rsfx-scan"
+version = "0.0.1"
+
+[[package]]
 name = "rsfx-sql-sqlite"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "chrono",
  "futures-util",

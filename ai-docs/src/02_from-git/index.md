@@ -1,7 +1,7 @@
 ## Using rsfx from git
 
 Until rsfx is on crates.io and npm, take every half from GitHub, on the same
-commit. Every commit before the first release is `0.1.0`, so the version check
+commit. Commits between two releases share a version, so the version check
 cannot catch a mismatch.
 
 ```sh

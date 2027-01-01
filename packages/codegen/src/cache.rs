@@ -300,12 +300,12 @@ mod tests {
             std::fs::write(installed.join("package.json"), json).unwrap();
         };
         let contracts = root.join("packages/contracts");
-        manifest("0.0.1");
+        manifest("999.0.0");
         let version = env!("CARGO_PKG_VERSION");
         assert_eq!(
             find_codegen(std::slice::from_ref(&contracts)),
             Err(format!(
-                "rsfx crate is {version} but the npm package @rsfx/codegen is 0.0.1. Fix: pnpm add -D @rsfx/codegen@{version}"
+                "rsfx crate is {version} but the npm package @rsfx/codegen is 999.0.0. Fix: pnpm add -D @rsfx/codegen@{version}"
             ))
         );
         manifest(version);

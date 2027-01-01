@@ -7,13 +7,14 @@ members = [
   "packages/effect",
   "packages/effect/core",
   "packages/effect/macros",
+  "packages/effect/scan",
   "packages/sql/sqlite",
 ]
 # Reference sources contain their own Cargo workspaces. Keep cargo out of them.
 exclude = [".repos", ".test-repos", "conformance/import", "packages/platform/tauri"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -23,11 +24,12 @@ homepage = "https://github.com/ilaigibb/effect-rs"
 [workspace.dependencies]
 # rsfx's own crates name the runtime `rsfx`, as users do through `packages/effect`, so code and
 # macro output read `rsfx::...` everywhere. Users depend on `packages/effect` alone.
-rsfx = { package = "rsfx-core", path = "packages/effect/core", version = "0.1.0", default-features = false }
-rsfx-core = { path = "packages/effect/core", version = "0.1.0", default-features = false }
-rsfx-macros = { path = "packages/effect/macros", version = "0.1.0" }
-rsfx-sql-sqlite = { path = "packages/sql/sqlite", version = "0.1.0" }
-rsfx-build = { path = "packages/codegen", version = "0.1.0" }
+rsfx = { package = "rsfx-core", path = "packages/effect/core", version = "0.0.1", default-features = false }
+rsfx-core = { path = "packages/effect/core", version = "0.0.1", default-features = false }
+rsfx-macros = { path = "packages/effect/macros", version = "0.0.1" }
+rsfx-scan = { path = "packages/effect/scan", version = "0.0.1" }
+rsfx-sql-sqlite = { path = "packages/sql/sqlite", version = "0.0.1" }
+rsfx-build = { path = "packages/codegen", version = "0.0.1" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # No features: each crate asks for the ones it uses, so a user's build gets no more.

@@ -5,9 +5,6 @@
 mod cache;
 pub mod emit;
 mod resolve;
-// rsfx-macros finds a file's first `import!` with the same scan. The package does not carry it.
-#[path = "../../effect/macros/src/scan.rs"]
-mod scan;
 #[cfg(feature = "typescript")]
 pub mod typescript;
 pub mod world;
@@ -17,7 +14,7 @@ use std::path::{Path, PathBuf};
 pub use cache::{Config, Crate, Import, find_codegen, fresh, run_node, store, write_if_changed};
 pub use emit::{Generated, Hosted, RustFile, Specifier};
 pub use resolve::{package_dir, package_name, requests_file};
-pub use scan::{FoundImport, find_imports};
+pub use rsfx_scan::{FoundImport, find_imports};
 pub use world::World;
 
 /// A generation, written to the cache.
