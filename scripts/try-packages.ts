@@ -67,7 +67,7 @@ ${crates
   })
   .join("\n")}
 `,
-  "src/main.rs": `rsfx::import!({ Todo } from "../contract.ts");
+  "src/main.rs": `rsfx::import!({ Todo } from "./contract.ts");
 
 fn main() {
     let todo = Todo { id: "1".into(), title: "Ship rsfx".into() };
