@@ -1,5 +1,5 @@
-//! The `import!` calls of a Rust file, found by text. `import!` reads it for a file's first call,
-//! and rsfx-build, which includes this file, for every call in the workspace, so the two agree.
+//! The `import!` calls of a Rust file, found by text. `import!` asks it for a file's first call,
+//! and rsfx-build for every call in the workspace, so the two agree.
 
 pub struct FoundImport {
     pub line: usize,

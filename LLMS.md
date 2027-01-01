@@ -22,8 +22,8 @@ purposes. In practice, you would not include these comments in your code.
 
 rsfx ships as halves that always share one version, the way Tauri does: the
 `rsfx` crate for Rust, and on npm `@rsfx/codegen` (the codegen `import!` runs)
-and `@rsfx/vitest` (tests). `@rsfx/platform-tauri` and its crate come from git
-for now.
+and `@rsfx/vitest` (tests). Tauri apps add the `rsfx-platform-tauri` crate and
+`@rsfx/platform-tauri`.
 
 You need Rust 1.95 or newer, Node 22.18 or newer on `PATH` when cargo builds,
 and a JavaScript workspace (pnpm, npm, yarn or bun) that holds your TypeScript
@@ -69,7 +69,7 @@ TypeScript file it read changes. When the build stops, it says why:
 ## Using rsfx from git
 
 Until rsfx is on crates.io and npm, take every half from GitHub, on the same
-commit. Every commit before the first release is `0.1.0`, so the version check
+commit. Commits between two releases share a version, so the version check
 cannot catch a mismatch.
 
 ```sh

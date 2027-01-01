@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
+use rsfx_scan::{FoundImport, find_imports};
 use syn::parse::{Parse, ParseStream};
 use syn::{Ident, LitStr, Token, braced};
 
 use crate::module_name::module_name;
-use crate::scan::{FoundImport, find_imports};
 
 syn::custom_keyword!(from);
 

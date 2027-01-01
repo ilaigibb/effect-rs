@@ -2,8 +2,8 @@
 
 rsfx ships as halves that always share one version, the way Tauri does: the
 `rsfx` crate for Rust, and on npm `@rsfx/codegen` (the codegen `import!` runs)
-and `@rsfx/vitest` (tests). `@rsfx/platform-tauri` and its crate come from git
-for now.
+and `@rsfx/vitest` (tests). Tauri apps add the `rsfx-platform-tauri` crate and
+`@rsfx/platform-tauri`.
 
 You need Rust 1.95 or newer, Node 22.18 or newer on `PATH` when cargo builds,
 and a JavaScript workspace (pnpm, npm, yarn or bun) that holds your TypeScript
