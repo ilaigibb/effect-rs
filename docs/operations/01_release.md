@@ -22,7 +22,7 @@ Every crate and the npm packages `@rsfx/codegen`, `@rsfx/vitest`, `@rsfx/effect`
    git push origin v0.0.2
    ```
 
-The tag rehearses once more, then publishes the crates in dependency order, the Tauri crate, and the npm packages.
+The tag rehearses once more, then publishes the crates in dependency order, the Tauri crate, and the npm packages, and makes the GitHub release, whose notes list the merged pull requests.
 
 ## Secrets
 
@@ -41,4 +41,5 @@ The repository needs two secrets:
   cargo clean -p rs-effx -p rsfx-core -p rsfx-macros -p rsfx-scan -p rsfx-build -p rsfx-sql-sqlite
   ```
 
+- crates.io takes 5 new crate names at once, then one every 10 minutes, so the workflow cannot publish a version that adds more than 5. Publish those by hand first.
 - A crate version on crates.io can be yanked but never replaced. If a later step fails, fix it and publish only what is left, with that step's command from `release.yml`.
