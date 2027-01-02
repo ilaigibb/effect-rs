@@ -62,6 +62,8 @@ jobs:
     needs: [rehearse, rehearse-tauri]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -83,3 +85,7 @@ jobs:
       - run: pnpm publish --filter @rsfx/codegen --filter @rsfx/vitest --filter @rsfx/effect --filter @rsfx/platform-tauri --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      # Last, so a release never names a version nobody can install.
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "rsfx ${GITHUB_REF_NAME#v}"
+        env:
+          GH_TOKEN: ${{ github.token }}
