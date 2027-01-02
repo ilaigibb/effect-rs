@@ -5,7 +5,7 @@ commit. Commits between two releases share a version, so the version check
 cannot catch a mismatch.
 
 ```sh
-cargo add --git https://github.com/ilaigibb/effect-rs rsfx
+cargo add --git https://github.com/ilaigibb/effect-rs rs-effx
 pnpm add -D "@rsfx/codegen@github:ilaigibb/effect-rs#path:/packages/codegen" --allow-build=esbuild
 # The same way for the others: path:/packages/vitest, path:/packages/platform/tauri.
 pnpm add -D "@rsfx/vitest@github:ilaigibb/effect-rs#path:/packages/vitest"
@@ -25,5 +25,5 @@ To try a branch, name it on both sides: `branch = "my-branch"` in Cargo, and
 `rev = "<commit>"` and `#<commit>&path:/packages/codegen`.
 
 `Cargo.lock` and `pnpm-lock.yaml` each pin a commit, so a build never moves on
-its own. Update both together with `cargo update -p rsfx` and
+its own. Update both together with `cargo update -p rs-effx` and
 `pnpm update @rsfx/codegen`; pnpm's error then names the new `allowBuilds` key.

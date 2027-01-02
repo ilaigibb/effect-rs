@@ -3,7 +3,7 @@
 The bridge between Rust and TypeScript Effect: a TypeScript Effect app calls a Rust service like any other Effect service, Rust calls TypeScript the same way, and both share one set of contracts, written once in TypeScript.
 
 ```sh
-cargo add rsfx
+cargo add rs-effx
 pnpm add -D @rsfx/codegen --allow-build=esbuild
 ```
 

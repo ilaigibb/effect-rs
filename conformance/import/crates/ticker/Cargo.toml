@@ -6,5 +6,5 @@ publish.workspace = true
 
 [dependencies]
 futures-util = "0.3"
-rsfx = { workspace = true, features = ["websocket", "testing"] }
+rs-effx = { workspace = true, features = ["websocket", "testing"] }
 tokio.workspace = true

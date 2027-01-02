@@ -6,7 +6,7 @@ version = 4
 name = "acme-presence"
 version = "0.0.0"
 dependencies = [
- "rsfx",
+ "rs-effx",
  "serde",
 ]
 
@@ -15,7 +15,7 @@ name = "ai-docs"
 version = "0.0.0"
 dependencies = [
  "futures-util",
- "rsfx",
+ "rs-effx",
  "serde",
  "serde_json",
  "sqlx",
@@ -1437,7 +1437,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsfx"
+name = "rs-effx"
 version = "0.0.1"
 dependencies = [
  "rsfx-build",

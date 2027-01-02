@@ -8,7 +8,7 @@ publish.workspace = true
 engine = { path = "../engine" }
 futures-util = "0.3"
 presence = { path = "../presence" }
-rsfx = { workspace = true, features = ["websocket"] }
+rs-effx = { workspace = true, features = ["websocket"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

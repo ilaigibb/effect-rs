@@ -5,7 +5,7 @@ The codegen that [rsfx](https://github.com/ilaigibb/effect-rs)'s `import!` macro
 Install it next to the `rsfx` crates, at the same version:
 
 ```sh
-cargo add rsfx
+cargo add rs-effx
 pnpm add -D @rsfx/codegen --allow-build=esbuild
 ```
 

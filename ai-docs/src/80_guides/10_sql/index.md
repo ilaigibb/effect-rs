@@ -20,7 +20,7 @@ to paths into it.
 
 ```toml
 [dependencies]
-rsfx = { version = "0.1", features = ["sql-sqlite"] }
+rs-effx = { version = "0.0", features = ["sql-sqlite"] }
 sqlx = { version = "0.9", default-features = false, features = [
   "macros",
   "runtime-tokio",

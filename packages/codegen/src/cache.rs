@@ -171,7 +171,7 @@ pub fn find_codegen(packages: &[PathBuf]) -> Result<PathBuf, String> {
             let found = json["version"].as_str().unwrap_or("unknown");
             if found != version {
                 return Err(format!(
-                    "rsfx crate is {version} but the npm package @rsfx/codegen is {found}. Fix: {} @rsfx/codegen@{version}",
+                    "the crate rs-effx is {version} but the npm package @rsfx/codegen is {found}. Fix: {} @rsfx/codegen@{version}",
                     add_command(directory)
                 ));
             }
@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(
             find_codegen(std::slice::from_ref(&contracts)),
             Err(format!(
-                "rsfx crate is {version} but the npm package @rsfx/codegen is 999.0.0. Fix: pnpm add -D @rsfx/codegen@{version}"
+                "the crate rs-effx is {version} but the npm package @rsfx/codegen is 999.0.0. Fix: pnpm add -D @rsfx/codegen@{version}"
             ))
         );
         manifest(version);

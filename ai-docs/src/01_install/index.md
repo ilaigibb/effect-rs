@@ -1,9 +1,12 @@
 ## Installing rsfx
 
 rsfx ships as halves that always share one version, the way Tauri does: the
-`rsfx` crate for Rust, and on npm `@rsfx/codegen` (the codegen `import!` runs)
-and `@rsfx/vitest` (tests). Tauri apps add the `rsfx-platform-tauri` crate and
-`@rsfx/platform-tauri`.
+`rs-effx` crate for Rust, and on npm `@rsfx/codegen` (the codegen `import!`
+runs) and `@rsfx/vitest` (tests). Tauri apps add the `rsfx-platform-tauri` crate
+and `@rsfx/platform-tauri`.
+
+`rs-effx` is only the name in `Cargo.toml`. In code the crate is `rsfx`, as in
+`use rsfx::import;`. The crate called `rsfx` on crates.io is another project.
 
 You need Rust 1.95 or newer, Node 22.18 or newer on `PATH` when cargo builds,
 and a JavaScript workspace (pnpm, npm, yarn or bun) that holds your TypeScript
@@ -11,7 +14,7 @@ contracts. Until the first release, [install from git](#using-rsfx-from-git).
 
 ```sh
 # In the crate that imports contracts.
-cargo add rsfx --features websocket
+cargo add rs-effx --features websocket
 # At the root of the JavaScript workspace. `effect` is its peer, at `~4.2.2`.
 pnpm add -D @rsfx/codegen --allow-build=esbuild
 ```
@@ -40,7 +43,7 @@ TypeScript file it read changes. When the build stops, it says why:
 | Error                                                                                       | What to do                                                            |
 | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `` `@acme/shared` is new to rsfx, which generates it on the next build. Fix: build again `` | The first import of a package after a build. Build again.             |
-| `rsfx crate is 0.2.0 but the npm package @rsfx/codegen is 0.1.0. Fix: ...`                  | The two halves must be the same version. Run the command it names.    |
+| `the crate rs-effx is 0.2.0 but the npm package @rsfx/codegen is 0.1.0. Fix: ...`           | The two halves must be the same version. Run the command it names.    |
 | `cannot find the npm package @rsfx/codegen`                                                 | Run the command it names at the root of the JavaScript workspace.     |
 | `cannot run node`                                                                           | Install Node 22.18 or newer. The next build retries.                  |
 | `cannot find the package`                                                                   | Check the name, or install the package. The install reruns the build. |

@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "The runtime of rsfx, as the `effect` package: the core, and rpc, socket, http, http-api and sql behind features. Use it through the `rsfx` crate."
+description = "The runtime of rsfx, as the `effect` package: the core, and rpc, socket, http, http-api and sql behind features. Use it through the `rs-effx` crate."
 
 [features]
 default = ["derive"]

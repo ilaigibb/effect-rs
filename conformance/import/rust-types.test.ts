@@ -103,7 +103,7 @@ describe("a crate's package follows its source", () => {
     mkdirSync(project, { recursive: true });
     writeFileSync(
       join(crate, "Cargo.toml"),
-      `[package]\nname = "${name}"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\nrsfx.workspace = true\nserde.workspace = true\n`,
+      `[package]\nname = "${name}"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\nrs-effx.workspace = true\nserde.workspace = true\n`,
     );
     writeFileSync(join(project, "index.ts"), `export { Note } from "${name}";\n`);
     const note = (fields: string) =>

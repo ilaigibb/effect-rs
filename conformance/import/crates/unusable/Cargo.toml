@@ -25,4 +25,4 @@ http_serve = []
 http_clash = []
 
 [dependencies]
-rsfx = { workspace = true, features = ["http-api"] }
+rs-effx = { workspace = true, features = ["http-api"] }

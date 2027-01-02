@@ -6,4 +6,4 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "Finds the `rsfx::import!` calls in Rust source, for rsfx's macros and its build script. Use rsfx through the `rsfx` crate."
+description = "Finds the `rsfx::import!` calls in Rust source, for rsfx's macros and its build script. Use rsfx through the `rs-effx` crate."

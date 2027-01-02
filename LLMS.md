@@ -21,9 +21,12 @@ purposes. In practice, you would not include these comments in your code.
 ## Installing rsfx
 
 rsfx ships as halves that always share one version, the way Tauri does: the
-`rsfx` crate for Rust, and on npm `@rsfx/codegen` (the codegen `import!` runs)
-and `@rsfx/vitest` (tests). Tauri apps add the `rsfx-platform-tauri` crate and
-`@rsfx/platform-tauri`.
+`rs-effx` crate for Rust, and on npm `@rsfx/codegen` (the codegen `import!`
+runs) and `@rsfx/vitest` (tests). Tauri apps add the `rsfx-platform-tauri` crate
+and `@rsfx/platform-tauri`.
+
+`rs-effx` is only the name in `Cargo.toml`. In code the crate is `rsfx`, as in
+`use rsfx::import;`. The crate called `rsfx` on crates.io is another project.
 
 You need Rust 1.95 or newer, Node 22.18 or newer on `PATH` when cargo builds,
 and a JavaScript workspace (pnpm, npm, yarn or bun) that holds your TypeScript
@@ -31,7 +34,7 @@ contracts. Until the first release, [install from git](#using-rsfx-from-git).
 
 ```sh
 # In the crate that imports contracts.
-cargo add rsfx --features websocket
+cargo add rs-effx --features websocket
 # At the root of the JavaScript workspace. `effect` is its peer, at `~4.2.2`.
 pnpm add -D @rsfx/codegen --allow-build=esbuild
 ```
@@ -60,7 +63,7 @@ TypeScript file it read changes. When the build stops, it says why:
 | Error                                                                                       | What to do                                                            |
 | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `` `@acme/shared` is new to rsfx, which generates it on the next build. Fix: build again `` | The first import of a package after a build. Build again.             |
-| `rsfx crate is 0.2.0 but the npm package @rsfx/codegen is 0.1.0. Fix: ...`                  | The two halves must be the same version. Run the command it names.    |
+| `the crate rs-effx is 0.2.0 but the npm package @rsfx/codegen is 0.1.0. Fix: ...`           | The two halves must be the same version. Run the command it names.    |
 | `cannot find the npm package @rsfx/codegen`                                                 | Run the command it names at the root of the JavaScript workspace.     |
 | `cannot run node`                                                                           | Install Node 22.18 or newer. The next build retries.                  |
 | `cannot find the package`                                                                   | Check the name, or install the package. The install reruns the build. |
@@ -73,7 +76,7 @@ commit. Commits between two releases share a version, so the version check
 cannot catch a mismatch.
 
 ```sh
-cargo add --git https://github.com/ilaigibb/effect-rs rsfx
+cargo add --git https://github.com/ilaigibb/effect-rs rs-effx
 pnpm add -D "@rsfx/codegen@github:ilaigibb/effect-rs#path:/packages/codegen" --allow-build=esbuild
 # The same way for the others: path:/packages/vitest, path:/packages/platform/tauri.
 pnpm add -D "@rsfx/vitest@github:ilaigibb/effect-rs#path:/packages/vitest"
@@ -93,7 +96,7 @@ To try a branch, name it on both sides: `branch = "my-branch"` in Cargo, and
 `rev = "<commit>"` and `#<commit>&path:/packages/codegen`.
 
 `Cargo.lock` and `pnpm-lock.yaml` each pin a commit, so a build never moves on
-its own. Update both together with `cargo update -p rsfx` and
+its own. Update both together with `cargo update -p rs-effx` and
 `pnpm update @rsfx/codegen`; pnpm's error then names the new `allowBuilds` key.
 
 ## Importing TypeScript contracts
@@ -1420,7 +1423,7 @@ release builds.
 
 ```toml
 [features]
-testing = ["rsfx/testing"]
+testing = ["rs-effx/testing"]
 ```
 
 `program.settle` waits until the program is idle and what it sent has arrived.

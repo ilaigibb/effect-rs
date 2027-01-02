@@ -26,7 +26,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { identifier, toTypeScript, type ExportJson } from "./document.ts";
 
-/** A crate TypeScript can import: a workspace member that depends on `rsfx`. */
+/** A crate TypeScript can import: a workspace member that depends on `rs-effx`. */
 interface Crate {
   readonly name: string;
   /** The package name TypeScript imports it by. */
@@ -217,7 +217,7 @@ function resolveCrates(metadata: Metadata): Array<Crate> {
   const features = new Map(metadata.resolve.nodes.map((node) => [node.id, node.features]));
   return metadata.workspace_members.flatMap((id): Array<Crate> => {
     const pkg = byId.get(id)!;
-    const rsfx = deps.get(id)?.find((dep) => byId.get(dep.pkg)?.name === "rsfx");
+    const rsfx = deps.get(id)?.find((dep) => byId.get(dep.pkg)?.name === "rs-effx");
     const lib = library(pkg);
     if (rsfx === undefined || lib === undefined) return [];
     return [
@@ -500,7 +500,7 @@ publish = false
 
 [dependencies]
 krate = { package = ${toml(crate.name)}, path = ${toml(dirname(crate.manifest))}, default-features = false, features = ${JSON.stringify(crate.features)} }
-rsfx = { ${dependency(crate.rsfx)}, default-features = false }
+rs-effx = { ${dependency(crate.rsfx)}, default-features = false }
 
 [build-dependencies]
 rsfx-build = { ${dependency(build)}, features = ["typescript"] }

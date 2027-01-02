@@ -12,11 +12,11 @@ path = "lib.rs"
 
 [features]
 # What `@rsfx/vitest` needs: a test drives `rsfx::clock` and waits until the program is idle.
-testing = ["rsfx/testing"]
+testing = ["rs-effx/testing"]
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-rsfx = { path = "../packages/effect", features = ["websocket", "http", "http-api", "process", "sql-sqlite", "workflow"] }
+rs-effx = { path = "../packages/effect", features = ["websocket", "http", "http-api", "process", "sql-sqlite", "workflow"] }
 serde.workspace = true
 serde_json.workspace = true
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
@@ -24,7 +24,7 @@ tokio = { workspace = true, features = ["full"] }
 tracing.workspace = true
 
 [dev-dependencies]
-rsfx = { path = "../packages/effect", features = ["roundtrip"] }
+rs-effx = { path = "../packages/effect", features = ["roundtrip"] }
 
 [[example]]
 name = "contracts-import"

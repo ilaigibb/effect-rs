@@ -93,7 +93,7 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 name = "catalog"
 version = "0.1.0"
 dependencies = [
- "rsfx",
+ "rs-effx",
  "serde",
 ]
 
@@ -283,7 +283,7 @@ dependencies = [
  "catalog",
  "futures-util",
  "presence",
- "rsfx",
+ "rs-effx",
 ]
 
 [[package]]
@@ -534,7 +534,7 @@ dependencies = [
  "engine",
  "futures-util",
  "presence",
- "rsfx",
+ "rs-effx",
  "serde",
  "serde_json",
  "tokio",
@@ -767,7 +767,7 @@ dependencies = [
 name = "import-errors"
 version = "0.1.0"
 dependencies = [
- "rsfx",
+ "rs-effx",
 ]
 
 [[package]]
@@ -834,7 +834,7 @@ name = "live"
 version = "0.1.0"
 dependencies = [
  "futures-util",
- "rsfx",
+ "rs-effx",
  "tokio",
 ]
 
@@ -917,7 +917,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 name = "orders"
 version = "0.1.0"
 dependencies = [
- "rsfx",
+ "rs-effx",
  "tokio",
 ]
 
@@ -925,7 +925,7 @@ dependencies = [
 name = "owner"
 version = "0.1.0"
 dependencies = [
- "rsfx",
+ "rs-effx",
  "serde",
  "serde_json",
 ]
@@ -999,7 +999,7 @@ dependencies = [
 name = "presence"
 version = "0.1.0"
 dependencies = [
- "rsfx",
+ "rs-effx",
  "serde",
  "serde_json",
 ]
@@ -1085,7 +1085,7 @@ name = "reactive"
 version = "0.1.0"
 dependencies = [
  "futures-util",
- "rsfx",
+ "rs-effx",
  "sqlx",
  "tokio",
 ]
@@ -1109,7 +1109,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsfx"
+name = "rs-effx"
 version = "0.0.1"
 dependencies = [
  "rsfx-build",
@@ -1291,7 +1291,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 name = "shop"
 version = "0.1.0"
 dependencies = [
- "rsfx",
+ "rs-effx",
  "serde_json",
  "tokio",
 ]
@@ -1525,7 +1525,7 @@ name = "strict"
 version = "0.1.0"
 dependencies = [
  "catalog",
- "rsfx",
+ "rs-effx",
 ]
 
 [[package]]
@@ -1597,7 +1597,7 @@ name = "ticker"
 version = "0.1.0"
 dependencies = [
  "futures-util",
- "rsfx",
+ "rs-effx",
  "tokio",
 ]
 
@@ -1621,7 +1621,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 name = "todo-api"
 version = "0.1.0"
 dependencies = [
- "rsfx",
+ "rs-effx",
  "serde",
  "serde_json",
  "todo-store",
@@ -1632,7 +1632,7 @@ name = "todo-rpc"
 version = "0.1.0"
 dependencies = [
  "futures-util",
- "rsfx",
+ "rs-effx",
  "serde",
  "serde_json",
  "tokio",
@@ -1642,7 +1642,7 @@ dependencies = [
 name = "todo-store"
 version = "0.1.0"
 dependencies = [
- "rsfx",
+ "rs-effx",
 ]
 
 [[package]]
@@ -1808,7 +1808,7 @@ checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
 name = "unusable"
 version = "0.1.0"
 dependencies = [
- "rsfx",
+ "rs-effx",
 ]
 
 [[package]]

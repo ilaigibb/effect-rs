@@ -10,5 +10,5 @@ publish = false
 path = "../../02_typescript.rs"
 
 [dependencies]
-rsfx = { path = "../../../../../packages/effect" }
+rs-effx = { path = "../../../../../packages/effect" }
 serde.workspace = true

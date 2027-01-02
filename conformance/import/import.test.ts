@@ -571,7 +571,7 @@ describe("cargo rebuilds the rsfx crate only when TypeScript changes", () => {
   };
 
   it("is Fresh on a no-op build", () => {
-    expect(verbose()).toMatch(/Fresh rsfx v/);
+    expect(verbose()).toMatch(/Fresh rs-effx v/);
   }, 300_000);
 
   it("is Fresh after an edit to unrelated Rust", () => {
@@ -580,7 +580,7 @@ describe("cargo rebuilds the rsfx crate only when TypeScript changes", () => {
       (text) => `${text}\n// an unrelated edit\n`,
       () => {
         const log = verbose();
-        expect(log).toMatch(/Fresh rsfx v/);
+        expect(log).toMatch(/Fresh rs-effx v/);
         expect(log).toMatch(/Compiling todo-store/);
       },
     );
@@ -615,7 +615,7 @@ describe("a package imported after a build", () => {
     mkdirSync(join(crate, "src"), { recursive: true });
     writeFileSync(
       join(crate, "Cargo.toml"),
-      '[package]\nname = "late-import"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\nrsfx.workspace = true\n',
+      '[package]\nname = "late-import"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\nrs-effx.workspace = true\n',
     );
     const body = `pub fn extra_max() -> i64 {\n    import!({ EXTRA_MAX } from "@acme/${name}");\n    EXTRA_MAX\n}\n`;
     writeFileSync(join(crate, "src", "lib.rs"), body);
@@ -654,7 +654,7 @@ describe("a package imported after a build", () => {
       mkdirSync(join(outside, "src"), { recursive: true });
       writeFileSync(
         join(outside, "Cargo.toml"),
-        '[package]\nname = "outside-import"\nversion = "0.1.0"\nedition = "2024"\npublish = false\n\n[dependencies]\nrsfx = { path = "../../packages/effect" }\n',
+        '[package]\nname = "outside-import"\nversion = "0.1.0"\nedition = "2024"\npublish = false\n\n[dependencies]\nrs-effx = { path = "../../packages/effect" }\n',
       );
       writeFileSync(
         join(outside, "src", "lib.rs"),
@@ -709,7 +709,7 @@ describe("code held by a crate that is not a library", () => {
     }
   };
   const manifest = (name: string, dependencies = "") =>
-    `[package]\nname = "${name}"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\nrsfx.workspace = true\nserde.workspace = true\n${dependencies}`;
+    `[package]\nname = "${name}"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\nrs-effx.workspace = true\nserde.workspace = true\n${dependencies}`;
   // A Rust type of the package's own library, which its contract holds.
   const ownType = (name: string) =>
     `#[derive(Clone, Debug, PartialEq, rsfx::schema::Schema, serde::Serialize, serde::Deserialize)]\n#[serde(transparent)]\npub struct ${name}(pub String);\n`;
@@ -814,7 +814,7 @@ describe("a user crate depends on rsfx alone", () => {
     mkdirSync(join(crate, "src"), { recursive: true });
     writeFileSync(
       join(crate, "Cargo.toml"),
-      '[package]\nname = "rsfx-app"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\nrsfx.workspace = true\nserde.workspace = true\n',
+      '[package]\nname = "rsfx-app"\nversion = "0.1.0"\nedition.workspace = true\npublish.workspace = true\n\n[dependencies]\nrs-effx.workspace = true\nserde.workspace = true\n',
     );
     writeFileSync(
       join(crate, "src", "lib.rs"),
