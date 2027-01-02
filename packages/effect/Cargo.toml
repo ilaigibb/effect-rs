@@ -1,5 +1,5 @@
 [package]
-name = "rsfx"
+name = "rs-effx"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,10 @@ readme = "../../README.md"
 # Not the TypeScript half beside it.
 include = ["src/**/*.rs", "build.rs", "LICENSE-*"]
 description = "Rust Effects: Effect's patterns for Rust, and a bridge that lets Rust and TypeScript Effect call each other through one set of contracts."
+
+# `rsfx` is another project's crate on crates.io. Code names this one `rsfx` all the same.
+[lib]
+name = "rsfx"
 
 [features]
 # What an app that imports TypeScript contracts and serves or calls their RPC groups needs.

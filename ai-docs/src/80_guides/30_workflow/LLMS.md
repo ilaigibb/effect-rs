@@ -41,7 +41,7 @@ Turn on the `workflow` feature, which brings `sql-sqlite`:
 
 ```toml
 [dependencies]
-rsfx = { version = "0.1", features = ["workflow"] }
+rs-effx = { version = "0.0", features = ["workflow"] }
 ```
 
 `idempotencyKey` is a TypeScript function, so it cannot cross: pass the same

@@ -13,7 +13,7 @@ release builds.
 
 ```toml
 [features]
-testing = ["rsfx/testing"]
+testing = ["rs-effx/testing"]
 ```
 
 `program.settle` waits until the program is idle and what it sent has arrived.

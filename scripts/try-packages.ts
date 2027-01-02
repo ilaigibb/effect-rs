@@ -20,7 +20,7 @@ const packed = join(root, "target/package");
 const crates = readdirSync(packed, { withFileTypes: true })
   .filter((entry) => entry.isDirectory() && entry.name.endsWith(`-${version}`))
   .map((entry) => entry.name);
-if (!crates.includes(`rsfx-${version}`))
+if (!crates.includes(`rs-effx-${version}`))
   throw new Error(`no packed crates in ${packed}. Fix: cargo package --workspace`);
 
 const app = mkdtempSync(join(tmpdir(), "rsfx-app-"));
@@ -59,7 +59,7 @@ version = "0.0.0"
 edition = "2024"
 
 [dependencies]
-rsfx = { version = "${version}", features = ["workflow", "websocket", "http-api", "process", "watch"] }
+rs-effx = { version = "${version}", features = ["workflow", "websocket", "http-api", "process", "watch"] }
 
 [patch.crates-io]
 ${crates

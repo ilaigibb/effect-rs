@@ -3185,7 +3185,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rsfx"
+name = "rs-effx"
 version = "0.0.1"
 dependencies = [
  "rsfx-build",
@@ -3267,7 +3267,7 @@ name = "rsfx-platform-tauri-sample"
 version = "0.0.0"
 dependencies = [
  "futures-util",
- "rsfx",
+ "rs-effx",
  "rsfx-platform-tauri",
  "tauri",
  "tauri-build",

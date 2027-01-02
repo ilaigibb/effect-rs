@@ -16,4 +16,4 @@ missing_home = []
 name_clash = []
 
 [dependencies]
-rsfx.workspace = true
+rs-effx.workspace = true

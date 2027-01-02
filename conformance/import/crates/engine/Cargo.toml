@@ -8,4 +8,4 @@ publish.workspace = true
 catalog = { path = "../catalog" }
 futures-util = "0.3"
 presence = { path = "../presence" }
-rsfx.workspace = true
+rs-effx.workspace = true

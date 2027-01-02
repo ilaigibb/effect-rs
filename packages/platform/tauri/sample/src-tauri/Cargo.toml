@@ -8,7 +8,7 @@ workspace = "../.."
 
 [dependencies]
 futures-util = "0.3"
-rsfx = { path = "../../../../effect" }
+rs-effx = { path = "../../../../effect" }
 rsfx-platform-tauri = { path = "../.." }
 tauri = "2.11"
 tauri-plugin-dialog = "2.4"

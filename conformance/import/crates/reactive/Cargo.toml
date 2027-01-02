@@ -6,6 +6,6 @@ publish.workspace = true
 
 [dependencies]
 futures-util = "0.3"
-rsfx = { workspace = true, features = ["websocket", "testing", "sql-sqlite"] }
+rs-effx = { workspace = true, features = ["websocket", "testing", "sql-sqlite"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tokio.workspace = true

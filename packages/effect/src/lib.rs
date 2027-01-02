@@ -1,5 +1,6 @@
 //! Rust Effects (`rsfx`): the parts of Effect that Rust lacks, and a bridge that lets Rust and
-//! TypeScript Effect call each other through one set of contracts.
+//! TypeScript Effect call each other through one set of contracts. Add it with
+//! `cargo add rs-effx`; code names it `rsfx`.
 //!
 //! One crate, as `effect` is one package: the core sits at the root ([`Exit`], [`Cause`],
 //! [`Scope`], [`schema`]), and each Effect subpath is a module behind a feature of the same name:
