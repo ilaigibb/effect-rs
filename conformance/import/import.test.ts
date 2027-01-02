@@ -758,6 +758,24 @@ describe("code held by a crate that is not a library", () => {
     );
   }, 600_000);
 
+  it("a contract names a type of rsfx, whose package is rs-effx", () => {
+    withPackages(
+      {
+        "rsfx-type/Cargo.toml": manifest("rsfx-type"),
+        "rsfx-type/package.json": packageJson("rsfx-type"),
+        "rsfx-type/contract.ts": contract("rsfx::schema", "DateTimeUtc", {
+          Stamp: "at: DateTimeUtc",
+        }),
+        "rsfx-type/src/lib.rs": `rsfx::import!({ Stamp, DateTimeUtc } from "./contract.ts");\n\npub fn stamp(at: DateTimeUtc) -> Stamp {\n    Stamp { at }\n}\n`,
+      },
+      () => {
+        const result = build(["check", "-p", "rsfx-type"]);
+        expect(result.stderr).not.toContain("error");
+        expect(result.status).toBe(0);
+      },
+    );
+  }, 600_000);
+
   it("a library that stops importing gives up the code it held on the next build", () => {
     withPackages(
       {

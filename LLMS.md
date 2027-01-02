@@ -1444,7 +1444,7 @@ disallowed-methods = [
 ### Testing a Rust server from an Effect test
 
 `RustProgram.make` starts the program with `RSFX_TEST=1` and waits until it listens. Closing
-the test's scope stops it. Build it first with the feature that turns on `rsfx/testing`:
+the test's scope stops it. Build it first with the feature that turns on `rs-effx/testing`:
 `cargo build -p ai-docs --features testing --example streams`.
 
 ```ts

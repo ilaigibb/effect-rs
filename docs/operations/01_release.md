@@ -37,7 +37,7 @@ The repository needs two secrets:
 - A second `cargo publish --dry-run` at the same version can verify against the first run's code: cargo never unpacks or rebuilds a registry crate version it already has, and the dry run's stand-in registry counts. Clear both first:
 
   ```sh
-  rm -rf ~/.cargo/registry/src/*/{rs-effx,rsfx-*}-0.0.2
+  rm -rf ~/.cargo/registry/src/*/rs-effx-0.0.2 ~/.cargo/registry/src/*/rsfx-*-0.0.2
   cargo clean -p rs-effx -p rsfx-core -p rsfx-macros -p rsfx-scan -p rsfx-build -p rsfx-sql-sqlite
   ```
 

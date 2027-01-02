@@ -796,7 +796,10 @@ pub fn generate(world: &World, config: &Config) -> Result<Generated, String> {
                         package: crates
                             .iter()
                             .find(|own| own.lib && own.name == krate)
-                            .map_or_else(|| krate.to_string(), |own| own.package.clone()),
+                            .map_or_else(
+                                || crate::resolve::package_of(krate).to_string(),
+                                |own| own.package.clone(),
+                            ),
                         planned: Vec::new(),
                         root: None,
                         root_import: true,
@@ -3119,7 +3122,7 @@ impl Planner<'_> {
                 ));
             }
         };
-        let quoted = |names: &mut dyn Iterator<Item = &String>| {
+        let quoted = |names: &mut dyn Iterator<Item = &str>| {
             names
                 .map(|name| format!("`{name}`"))
                 .collect::<Vec<_>>()
@@ -3151,8 +3154,13 @@ impl Planner<'_> {
             let first = *importers.first().unwrap_or(&0);
             return failed(format!(
                 "its Rust code names the crates {}, so it lives in a crate that imports it and depends on them, and none does. Fix: add {} to [dependencies] in {}",
-                quoted(&mut needs.iter()),
-                quoted(&mut needs.iter().filter(|name| !can_name(first, name))),
+                quoted(&mut needs.iter().map(String::as_str)),
+                quoted(
+                    &mut needs
+                        .iter()
+                        .filter(|name| !can_name(first, name))
+                        .map(|name| crate::resolve::package_of(name))
+                ),
                 crates[first].dir.join("Cargo.toml").display()
             ));
         }

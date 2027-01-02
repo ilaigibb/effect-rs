@@ -116,11 +116,20 @@ fn workspace_crates(root: &Path) -> Result<(Vec<Crate>, PathBuf), String> {
     Ok((crates_of(&metadata), workspace))
 }
 
+/// The package an app adds for the library `rsfx`.
+const PACKAGE: &str = "rs-effx";
+
+/// The package to depend on for the crate `krate`, when it is not one of the workspace's.
+pub fn package_of(krate: &str) -> &str {
+    if krate == "rsfx" { PACKAGE } else { krate }
+}
+
 /// The crates of `cargo metadata`'s output, one per target that builds code.
 fn crates_of(metadata: &serde_json::Value) -> Vec<Crate> {
     let packages = metadata["packages"].as_array().cloned().unwrap_or_default();
     let crate_name = |name: &str| name.replace('-', "_");
-    // A workspace package's library can have a name of its own.
+    // A workspace package's library can have a name of its own. So does rsfx's, which an app's
+    // metadata does not list.
     let libraries: std::collections::HashMap<String, String> = packages
         .iter()
         .filter_map(|package| {
@@ -136,6 +145,7 @@ fn crates_of(metadata: &serde_json::Value) -> Vec<Crate> {
                 crate_name(lib["name"].as_str()?),
             ))
         })
+        .chain([(PACKAGE.to_string(), "rsfx".to_string())])
         .collect();
     let mut crates = Vec::new();
     for package in &packages {
@@ -622,6 +632,7 @@ mod tests {
               ],
               "dependencies": [
                 { "name": "modrinth-content", "rename": null, "kind": null },
+                { "name": "rs-effx", "rename": null, "kind": null },
                 { "name": "meta", "rename": "manifest", "kind": null },
                 { "name": "serde_json", "rename": null, "kind": "dev" },
                 { "name": "cc", "rename": null, "kind": "build" },
@@ -645,7 +656,7 @@ mod tests {
                     "theseus_engine",
                     "src/lib.rs",
                     true,
-                    vec!["manifest", "modrinth_content"]
+                    vec!["manifest", "modrinth_content", "rsfx"]
                 ),
                 (
                     "flows",
@@ -654,6 +665,7 @@ mod tests {
                     vec![
                         "manifest",
                         "modrinth_content",
+                        "rsfx",
                         "serde_json",
                         "theseus_engine"
                     ]
